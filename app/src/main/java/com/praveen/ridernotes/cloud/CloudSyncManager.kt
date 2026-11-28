@@ -115,11 +115,24 @@ object CloudSyncManager {
         } else runCatching {
             SyncState.valueOf(prefs.getString(KEY_SYNC_STATE, SyncState.DISABLED.name)!!)
         }.getOrDefault(SyncState.DISABLED)
+        val primaryUpload = destinationStatus(context, Destination.PRIMARY, uri != null)
+        val secondaryUpload = destinationStatus(
+            context,
+            Destination.SECONDARY,
+            secondaryUri != null
+        )
+        val destinationFailed = primaryUpload.state == DestinationSyncState.FAILED ||
+            secondaryUpload.state == DestinationSyncState.FAILED
+        val destinationPending = primaryUpload.state == DestinationSyncState.PENDING ||
+            secondaryUpload.state == DestinationSyncState.PENDING
         val effectiveState = when {
             uri == null || selectedMode == Mode.OFF -> SyncState.DISABLED
             SyncRevisionStore.pendingRemote(context) != null -> SyncState.CLOUD_UPDATE_AVAILABLE
-            storedState == SyncState.FAILED -> SyncState.FAILED
+            storedState == SyncState.FAILED || destinationFailed -> SyncState.FAILED
             dirty && storedState !in setOf(SyncState.QUEUED, SyncState.SYNCING) ->
+                if (isNetworkReady(context, selectedMode)) SyncState.RECOMMENDED
+                else SyncState.OFFLINE_PENDING
+            destinationPending && storedState !in setOf(SyncState.QUEUED, SyncState.SYNCING) ->
                 if (isNetworkReady(context, selectedMode)) SyncState.RECOMMENDED
                 else SyncState.OFFLINE_PENDING
             !dirty && storedState in setOf(
@@ -149,12 +162,8 @@ object CloudSyncManager {
             localRevision = SyncRevisionStore.localRevisionForDisplay(context),
             cloudRevision = SyncRevisionStore.cloudRevisionForDisplay(context),
             syncState = effectiveState,
-            primaryUpload = destinationStatus(context, Destination.PRIMARY, uri != null),
-            secondaryUpload = destinationStatus(
-                context,
-                Destination.SECONDARY,
-                secondaryUri != null
-            )
+            primaryUpload = primaryUpload,
+            secondaryUpload = secondaryUpload
         )
     }
 

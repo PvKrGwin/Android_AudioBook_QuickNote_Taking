@@ -2272,6 +2272,17 @@ private fun DetectorScreen(
                                             }
                                         }
                                     }
+                                    if (cloudSyncStatus.value.secondaryDestinationName == null) {
+                                        Text(
+                                            "If OneDrive is absent from Android's folder menu, its app is " +
+                                                "not exposing a writable folder to Rider Notes. Cloud 1 can " +
+                                                "still upload from this phone and the PC app can mirror it to " +
+                                                "OneDrive. Direct phone-to-OneDrive sync requires Microsoft " +
+                                                "account/API integration.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF8A6D00)
+                                        )
+                                    }
                                     Text(
                                         cloudSyncStatus.value.secondaryDestinationName?.let {
                                             "Cloud 2 (secondary mirror): $it"
@@ -2344,6 +2355,12 @@ private fun DetectorScreen(
                                         }
                                     }
                                     val syncState = cloudSyncStatus.value.syncState
+                                    val destinationUploadPending = listOf(
+                                        cloudSyncStatus.value.primaryUpload,
+                                        cloudSyncStatus.value.secondaryUpload
+                                    ).any {
+                                        it.state == CloudSyncManager.DestinationSyncState.PENDING
+                                    }
                                     val syncEnabled = syncState in setOf(
                                         CloudSyncManager.SyncState.RECOMMENDED,
                                         CloudSyncManager.SyncState.OFFLINE_PENDING,
@@ -2360,7 +2377,14 @@ private fun DetectorScreen(
                                     }
                                     val syncLabel = when (syncState) {
                                         CloudSyncManager.SyncState.UP_TO_DATE -> "Local changes uploaded — up to date"
-                                        CloudSyncManager.SyncState.RECOMMENDED -> "Upload local changes — recommended"
+                                        CloudSyncManager.SyncState.RECOMMENDED ->
+                                            if (destinationUploadPending &&
+                                                !cloudSyncStatus.value.syncRecommended
+                                            ) {
+                                                "Verify pending cloud upload"
+                                            } else {
+                                                "Upload local changes — recommended"
+                                            }
                                         CloudSyncManager.SyncState.OFFLINE_PENDING -> "Upload local changes — offline"
                                         CloudSyncManager.SyncState.QUEUED -> "Upload queued…"
                                         CloudSyncManager.SyncState.SYNCING -> "Uploading local changes…"

@@ -13,6 +13,38 @@ import kotlin.io.path.createTempDirectory
 
 class BackupEditingTest {
     @Test
+    fun secondaryOnlyRetryFallsBackToCloudOneWhenLocalDeltasAreFound() {
+        val temp = createTempDirectory("rider-notes-secondary-fallback-").toFile()
+        val primary = File(temp, "primary/RiderNotes_Full_Backup.zip")
+        primary.parentFile.mkdirs()
+        ZipOutputStream(primary.outputStream()).use { output ->
+            output.entry(
+                "library.json",
+                """{"version":2,"groups":[],"items":[],"placements":[],"colorLegend":{}}"""
+            )
+            output.entry("rider_notes_backup.json", """{"formatVersion":1,"backupType":"FULL"}""")
+        }
+        val secondary = File(temp, "secondary/RiderNotes_Full_Backup.zip")
+        val previousSecondary = DesktopDeviceIdentity.secondaryBackupPath()
+        try {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(null)
+            val initial = BackupPublisher.publishDetailed(BackupImporter.import(primary)).snapshot
+            val changed = BackupEditor.createGroup(initial, "Pending PC change", null)
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(secondary.absolutePath)
+
+            val result = BackupPublisher.publishDetailed(changed, secondaryOnly = true)
+
+            assertTrue(result.primaryUpdated)
+            assertTrue(result.secondaryMirrored)
+            assertEquals(null, result.secondaryError)
+            assertTrue(secondary.isFile)
+            assertEquals("Pending PC change", result.snapshot.groups.single().name)
+        } finally {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(previousSecondary)
+        }
+    }
+
+    @Test
     fun publishSeedsSecondaryCheckpointAndMirrorsDeltaState() {
         val temp = createTempDirectory("rider-notes-dual-cloud-").toFile()
         val primary = File(temp, "primary/RiderNotes_Full_Backup.zip")

@@ -41,6 +41,10 @@ only missing objects.
 - If Cloud 2 repair fails, Cloud 1 and the local journal remain acknowledged at the successful
   Cloud 1 revision. The separate Cloud 2 failure indicator stays visible, and Retry rebuilds the
   mirror without creating unnecessary Cloud 1 revisions while Cloud 2 is disconnected.
+- A Cloud-2-only retry is automatically promoted to a normal Cloud-1-first synchronization when
+  reconciliation discovers pending local revisions. The mirror can never block those changes.
+- Upgraded mobile installations whose saved cloud folder predates per-cloud status tracking expose
+  a usable **Verify pending cloud upload** action instead of leaving Cloud 1 permanently Pending.
 - Android reports completion only after each configured document-provider write returns
   successfully. The PC reports when each local synchronized folder is written; Google Drive or
   OneDrive must still report **Up to date** before another device begins editing.

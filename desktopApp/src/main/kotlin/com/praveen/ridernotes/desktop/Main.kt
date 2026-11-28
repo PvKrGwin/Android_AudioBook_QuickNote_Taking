@@ -301,7 +301,7 @@ private fun RiderNotesDesktopApp(
                 showSyncPrompt = false
                 DesktopDeviceIdentity.rememberPrimaryCloudStatus(
                     DesktopDestinationSyncState.COMPLETED,
-                    if (retryingSecondaryOnly) {
+                    if (!result.primaryUpdated) {
                         "Cloud 1 remained current while Cloud 2 was retried"
                     } else {
                         "Local Cloud 1 folder updated; verify the provider client reports Up to date"
@@ -328,7 +328,7 @@ private fun RiderNotesDesktopApp(
                 }
                 if (result.secondaryError != null) showBackupStatus = true
                 status = when {
-                    retryingSecondaryOnly && result.secondaryError != null ->
+                    !result.primaryUpdated && result.secondaryError != null ->
                         "Cloud 1 remains current, but Cloud 2 repair failed: ${result.secondaryError}"
                     result.secondaryError != null ->
                         "Cloud 1 updated, but Cloud 2 mirror failed: ${result.secondaryError}"

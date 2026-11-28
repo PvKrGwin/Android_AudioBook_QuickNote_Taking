@@ -6,6 +6,7 @@ object BackupPublisher {
     data class PublishResult(
         val snapshot: BackupSnapshot,
         val secondaryMirrored: Boolean,
+        val primaryUpdated: Boolean = true,
         val secondaryRepaired: Boolean = false,
         val secondaryError: String? = null
     )
@@ -28,11 +29,11 @@ object BackupPublisher {
                 "Reopen it before publishing so those changes are not overwritten."
         }
         val entries = DesktopDeltaJournal.reconcile(snapshot)
-        val manifest = if (secondaryOnly) {
-            require(forceAgainstRemote == null) { "Cloud 2-only retry cannot force a Cloud 1 revision" }
-            require(entries.none { it.pendingUpload }) {
-                "Local changes were found; Cloud 1 must be updated before Cloud 2"
-            }
+        val effectiveSecondaryOnly = secondaryOnly &&
+            forceAgainstRemote == null &&
+            entries.none { it.pendingUpload } &&
+            (snapshot.syncManifest ?: remote) != null
+        val manifest = if (effectiveSecondaryOnly) {
             requireNotNull(snapshot.syncManifest ?: remote) {
                 "Cloud 1 has no revision baseline yet; run a normal synchronization"
             }
@@ -50,7 +51,7 @@ object BackupPublisher {
             entries = entries,
             manifest = manifest,
             secondaryZip = DesktopDeviceIdentity.secondaryBackupPath()?.let(::File),
-            primaryAlreadyCurrent = secondaryOnly
+            primaryAlreadyCurrent = effectiveSecondaryOnly
         )
         DesktopDeltaJournal.write(
             File(snapshot.extractedRoot, DesktopDeltaJournal.FILE_NAME),
@@ -66,6 +67,7 @@ object BackupPublisher {
         return PublishResult(
             snapshot = BackupImporter.reload(snapshot),
             secondaryMirrored = secondary != null && deltaResult.secondaryMirrored,
+            primaryUpdated = !effectiveSecondaryOnly,
             secondaryRepaired = secondary != null && deltaResult.secondaryRepaired,
             secondaryError = deltaResult.secondaryError
         )
