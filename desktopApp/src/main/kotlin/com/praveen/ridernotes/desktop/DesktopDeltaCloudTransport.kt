@@ -16,6 +16,7 @@ object DesktopDeltaCloudTransport {
         val uploadedObjects: Int,
         val unchangedObjects: Int,
         val secondaryMirrored: Boolean,
+        val secondaryRepaired: Boolean = false,
         val secondaryError: String? = null
     )
 
@@ -23,36 +24,64 @@ object DesktopDeltaCloudTransport {
         snapshot: BackupSnapshot,
         entries: List<DesktopDeltaJournal.Entry>,
         manifest: SyncManifest,
-        secondaryZip: File?
+        secondaryZip: File?,
+        primaryAlreadyCurrent: Boolean = false
     ): Result {
         val canonical = entries.map { it.copy(pendingUpload = false) }
         val primaryRoot = snapshot.sourceZip.absoluteFile.parentFile
             ?: error("Cloud 1 folder is unavailable")
         val initializingStore = !File(primaryRoot, INDEX_FILE).isFile
-        val primaryStats = writeStore(
-            primaryRoot,
-            snapshot,
-            entries,
-            manifest,
-            initializingStore
-        )
+        val primaryStats = if (primaryAlreadyCurrent) {
+            0 to 0
+        } else {
+            writeStore(
+                primaryRoot,
+                snapshot,
+                entries,
+                manifest,
+                initializingStore
+            )
+        }
+        var secondaryRepaired = false
         val secondaryResult = secondaryZip?.absoluteFile?.let { targetZip ->
             runCatching {
                 val secondaryRoot = targetZip.parentFile
                     ?: error("Cloud 2 folder is unavailable")
                 secondaryRoot.mkdirs()
-                if (!targetZip.exists() || !File(secondaryRoot, INDEX_FILE).isFile) {
-                    // A newly added/legacy secondary needs the same checkpoint baseline
-                    // before the shared delta index can safely reference checkpoint files.
+                val secondaryManifest = SyncManifestCodec.read(
+                    File(secondaryRoot, SyncManifestCodec.SIBLING_FILE_NAME)
+                )
+                val expectedBaseRevision = if (primaryAlreadyCurrent) {
+                    manifest.revisionId
+                } else {
+                    manifest.parentRevisionId
+                }
+                val revisionMatches = secondaryManifest?.revisionId == expectedBaseRevision ||
+                    secondaryManifest?.revisionId == manifest.revisionId
+                val baselinePresent = targetZip.isFile &&
+                    File(secondaryRoot, INDEX_FILE).isFile
+                secondaryRepaired = !baselinePresent || !revisionMatches
+                if (secondaryRepaired) {
+                    // Cloud 1 is authoritative. Re-seed a missing, stale, or unrelated mirror
+                    // from its checkpoint, then copy every required delta object below.
                     atomicCopy(snapshot.sourceZip, targetZip)
                 }
-                mirrorStore(primaryRoot, secondaryRoot, canonical, manifest)
+                val repairedObjects = mirrorStore(
+                    primaryRoot = primaryRoot,
+                    secondaryRoot = secondaryRoot,
+                    secondaryZip = targetZip,
+                    entries = canonical,
+                    manifest = manifest,
+                    verifyCompleteMirror = secondaryRepaired
+                )
+                secondaryRepaired = secondaryRepaired || repairedObjects
             }
         }
         return Result(
             uploadedObjects = primaryStats.first,
             unchangedObjects = primaryStats.second,
             secondaryMirrored = secondaryResult?.isSuccess == true,
+            secondaryRepaired = secondaryResult?.isSuccess == true && secondaryRepaired,
             secondaryError = secondaryResult?.exceptionOrNull()?.let { error ->
                 error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
             }
@@ -123,11 +152,17 @@ object DesktopDeltaCloudTransport {
     private fun mirrorStore(
         primaryRoot: File,
         secondaryRoot: File,
+        secondaryZip: File,
         entries: List<DesktopDeltaJournal.Entry>,
-        manifest: SyncManifest
-    ) {
+        manifest: SyncManifest,
+        verifyCompleteMirror: Boolean
+    ): Boolean {
         val primaryObjects = File(primaryRoot, OBJECT_DIRECTORY)
         val secondaryObjects = File(secondaryRoot, OBJECT_DIRECTORY).apply { mkdirs() }
+        val checkpointRevisionIds = if (verifyCompleteMirror) {
+            checkpointRevisionIds(secondaryZip, entries, pendingOnly = false)
+        } else emptySet()
+        var repairedObjects = false
         entries.map(DesktopDeltaJournal.Entry::revision)
             .filter {
                 it.operation == DeltaOperation.UPSERT &&
@@ -137,10 +172,22 @@ object DesktopDeltaCloudTransport {
                 val name = objectName(revision)
                 val target = File(secondaryObjects, name)
                 val source = File(primaryObjects, name)
-                if (!target.exists() && source.isFile) atomicCopy(source, target)
+                val targetValid = objectMatches(target, revision)
+                if (!targetValid && objectMatches(source, revision)) {
+                    atomicCopy(source, target)
+                    repairedObjects = true
+                } else if (verifyCompleteMirror &&
+                    !targetValid && revision.revisionId !in checkpointRevisionIds
+                ) {
+                    error(
+                        "Cloud 1 recovery data is incomplete for ${revision.relativePath}; " +
+                            "Cloud 2 was left marked failed"
+                    )
+                }
             }
         DesktopDeltaJournal.write(File(secondaryRoot, INDEX_FILE), entries)
         SyncManifestCodec.write(File(secondaryRoot, SyncManifestCodec.SIBLING_FILE_NAME), manifest)
+        return repairedObjects
     }
 
     private fun applyTopicPayloads(root: File, revisions: List<DeltaEntityRevision>) {
@@ -208,12 +255,13 @@ object DesktopDeltaCloudTransport {
 
     private fun checkpointRevisionIds(
         zip: File,
-        entries: List<DesktopDeltaJournal.Entry>
+        entries: List<DesktopDeltaJournal.Entry>,
+        pendingOnly: Boolean = true
     ): Set<String> {
         if (!zip.isFile) return emptySet()
         return ZipFile(zip).use { archive ->
             entries.asSequence()
-                .filter(DesktopDeltaJournal.Entry::pendingUpload)
+                .filter { !pendingOnly || it.pendingUpload }
                 .map(DesktopDeltaJournal.Entry::revision)
                 .filter { revision ->
                     val relativePath = revision.relativePath ?: return@filter false
@@ -236,6 +284,10 @@ object DesktopDeltaCloudTransport {
             ?.takeIf(String::isNotBlank)
         return revision.sha256.orEmpty() + extension?.let { ".$it" }.orEmpty()
     }
+
+    private fun objectMatches(file: File, revision: DeltaEntityRevision): Boolean =
+        file.isFile && file.length() == revision.sizeBytes &&
+            DeltaContentHash.sha256(file) == revision.sha256
 
     private fun atomicCopy(source: File, target: File) {
         target.parentFile?.mkdirs()

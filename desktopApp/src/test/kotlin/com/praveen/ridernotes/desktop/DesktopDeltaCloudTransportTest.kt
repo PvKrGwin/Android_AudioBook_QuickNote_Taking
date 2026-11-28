@@ -88,6 +88,56 @@ class DesktopDeltaCloudTransportTest {
         assertTrue(result.secondaryError!!.isNotBlank())
     }
 
+    @Test
+    fun staleSecondaryIsRebuiltFromAuthoritativePrimary() {
+        val root = createTempDirectory("rider-stale-secondary-").toFile()
+        val primary = File(root, "primary").apply { mkdirs() }
+        val secondary = File(root, "secondary").apply { mkdirs() }
+        val primaryZip = File(primary, "RiderNotes_Full_Backup.zip")
+        ZipOutputStream(primaryZip.outputStream()).use { output ->
+            output.entry(
+                "library.json",
+                """{"version":2,"groups":[],"items":[],"placements":[],"colorLegend":{}}"""
+            )
+            output.entry("recordings/n1.m4a", "authoritative-audio")
+        }
+        val secondaryZip = File(secondary, "RiderNotes_Full_Backup.zip")
+        ZipOutputStream(secondaryZip.outputStream()).use { output ->
+            output.entry("library.json", """{"version":2,"groups":[],"items":[],"placements":[],"colorLegend":{}}""")
+            output.entry("recordings/n1.m4a", "stale-audio")
+        }
+        DesktopDeltaJournal.write(File(secondary, DesktopDeltaCloudTransport.INDEX_FILE), emptyList())
+        SyncManifestCodec.write(
+            File(secondary, SyncManifestCodec.SIBLING_FILE_NAME),
+            SyncManifest(
+                revisionId = "unrelated-cloud-2-revision",
+                parentRevisionId = null,
+                modifiedAtEpochMs = 1L,
+                deviceId = "old-device",
+                deviceName = "Old device",
+                deviceType = "WINDOWS_PC"
+            )
+        )
+        val snapshot = BackupImporter.import(primaryZip)
+        val entries = DesktopDeltaJournal.reconcile(snapshot)
+        val manifest = SyncManifestCodec.next(snapshot.syncManifest)
+
+        val result = DesktopDeltaCloudTransport.publish(
+            snapshot = snapshot,
+            entries = entries,
+            manifest = manifest,
+            secondaryZip = secondaryZip
+        )
+
+        assertTrue(result.secondaryMirrored)
+        assertTrue(result.secondaryRepaired)
+        assertEquals(sha256(primaryZip), sha256(secondaryZip))
+        assertEquals(
+            manifest.revisionId,
+            SyncManifestCodec.read(File(secondary, SyncManifestCodec.SIBLING_FILE_NAME))?.revisionId
+        )
+    }
+
     private fun sha256(file: File): String = MessageDigest.getInstance("SHA-256")
         .digest(file.readBytes())
         .joinToString("") { "%02x".format(it) }

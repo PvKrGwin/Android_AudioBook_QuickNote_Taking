@@ -6,6 +6,7 @@ object BackupPublisher {
     data class PublishResult(
         val snapshot: BackupSnapshot,
         val secondaryMirrored: Boolean,
+        val secondaryRepaired: Boolean = false,
         val secondaryError: String? = null
     )
 
@@ -16,7 +17,8 @@ object BackupPublisher {
 
     fun publishDetailed(
         snapshot: BackupSnapshot,
-        forceAgainstRemote: SyncManifest? = null
+        forceAgainstRemote: SyncManifest? = null,
+        secondaryOnly: Boolean = false
     ): PublishResult {
         val remote = remoteManifestFor(snapshot.sourceZip)
         val openedRevision = snapshot.syncManifest?.revisionId
@@ -25,18 +27,30 @@ object BackupPublisher {
             "The Drive backup changed after it was opened (${remote?.deviceName ?: "another device"}). " +
                 "Reopen it before publishing so those changes are not overwritten."
         }
-        val nextManifest = SyncManifestCodec.next(forceAgainstRemote ?: snapshot.syncManifest)
-        SyncManifestCodec.write(
-            File(snapshot.extractedRoot, SyncManifestCodec.FILE_NAME),
-            nextManifest
-        )
         val entries = DesktopDeltaJournal.reconcile(snapshot)
+        val manifest = if (secondaryOnly) {
+            require(forceAgainstRemote == null) { "Cloud 2-only retry cannot force a Cloud 1 revision" }
+            require(entries.none { it.pendingUpload }) {
+                "Local changes were found; Cloud 1 must be updated before Cloud 2"
+            }
+            requireNotNull(snapshot.syncManifest ?: remote) {
+                "Cloud 1 has no revision baseline yet; run a normal synchronization"
+            }
+        } else {
+            SyncManifestCodec.next(forceAgainstRemote ?: snapshot.syncManifest).also { next ->
+                SyncManifestCodec.write(
+                    File(snapshot.extractedRoot, SyncManifestCodec.FILE_NAME),
+                    next
+                )
+            }
+        }
         val source = snapshot.sourceZip.absoluteFile
         val deltaResult = DesktopDeltaCloudTransport.publish(
             snapshot = snapshot,
             entries = entries,
-            manifest = nextManifest,
-            secondaryZip = DesktopDeviceIdentity.secondaryBackupPath()?.let(::File)
+            manifest = manifest,
+            secondaryZip = DesktopDeviceIdentity.secondaryBackupPath()?.let(::File),
+            primaryAlreadyCurrent = secondaryOnly
         )
         DesktopDeltaJournal.write(
             File(snapshot.extractedRoot, DesktopDeltaJournal.FILE_NAME),
@@ -52,6 +66,7 @@ object BackupPublisher {
         return PublishResult(
             snapshot = BackupImporter.reload(snapshot),
             secondaryMirrored = secondary != null && deltaResult.secondaryMirrored,
+            secondaryRepaired = secondary != null && deltaResult.secondaryRepaired,
             secondaryError = deltaResult.secondaryError
         )
     }

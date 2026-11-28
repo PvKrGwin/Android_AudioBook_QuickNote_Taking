@@ -175,6 +175,7 @@ private fun RiderNotesDesktopApp(
     var secondaryUploadStatus by remember {
         mutableStateOf(DesktopDeviceIdentity.secondaryCloudStatus())
     }
+    var secondaryRetryOnly by remember { mutableStateOf(false) }
     var pendingCloudZip by remember {
         mutableStateOf<Pair<DesktopCloudDestination, File>?>(null)
     }
@@ -190,7 +191,9 @@ private fun RiderNotesDesktopApp(
                 snapshot = it
                 baseSnapshot = runCatching { BackupImporter.import(zip) }.getOrDefault(it)
                 selectedTab = 0
-                dirty = false
+                secondaryRetryOnly = secondaryZipPath != null &&
+                    secondaryUploadStatus.state == DesktopDestinationSyncState.FAILED
+                dirty = secondaryRetryOnly
                 localChangedAt = null
                 syncSucceeded = false
                 undoReturnsDirty = false
@@ -209,6 +212,7 @@ private fun RiderNotesDesktopApp(
     }
 
     fun markChanged(updated: BackupSnapshot) {
+        secondaryRetryOnly = false
         undoReturnsDirty = dirty
         syncSucceeded = false
         DesktopDeviceIdentity.rememberPrimaryCloudStatus(
@@ -254,9 +258,18 @@ private fun RiderNotesDesktopApp(
 
     fun publishNow(forceAgainstRemote: SyncManifest? = null) {
         val current = snapshot ?: return
+        val retryingSecondaryOnly = secondaryRetryOnly && forceAgainstRemote == null
         DesktopDeviceIdentity.rememberPrimaryCloudStatus(
-            DesktopDestinationSyncState.SYNCING,
-            "Writing Cloud 1 synchronized folder…"
+            if (retryingSecondaryOnly) {
+                DesktopDestinationSyncState.COMPLETED
+            } else {
+                DesktopDestinationSyncState.SYNCING
+            },
+            if (retryingSecondaryOnly) {
+                "Cloud 1 is already current; rebuilding Cloud 2 from it"
+            } else {
+                "Writing Cloud 1 synchronized folder…"
+            }
         )
         primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
         if (secondaryZipPath != null) {
@@ -266,7 +279,13 @@ private fun RiderNotesDesktopApp(
             )
             secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
         }
-        runCatching { BackupPublisher.publishDetailed(current, forceAgainstRemote) }
+        runCatching {
+            BackupPublisher.publishDetailed(
+                snapshot = current,
+                forceAgainstRemote = forceAgainstRemote,
+                secondaryOnly = retryingSecondaryOnly
+            )
+        }
             .onSuccess { result ->
                 val published = result.snapshot
                 snapshot = published
@@ -274,6 +293,7 @@ private fun RiderNotesDesktopApp(
                     BackupImporter.import(published.sourceZip)
                 }.getOrDefault(published)
                 dirty = result.secondaryError != null
+                secondaryRetryOnly = result.secondaryError != null
                 localChangedAt = if (dirty) System.currentTimeMillis() else null
                 syncSucceeded = result.secondaryError == null
                 undoReturnsDirty = false
@@ -281,14 +301,22 @@ private fun RiderNotesDesktopApp(
                 showSyncPrompt = false
                 DesktopDeviceIdentity.rememberPrimaryCloudStatus(
                     DesktopDestinationSyncState.COMPLETED,
-                    "Local Cloud 1 folder updated; verify the provider client reports Up to date"
+                    if (retryingSecondaryOnly) {
+                        "Cloud 1 remained current while Cloud 2 was retried"
+                    } else {
+                        "Local Cloud 1 folder updated; verify the provider client reports Up to date"
+                    }
                 )
                 primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
                 if (secondaryZipPath != null) {
                     if (result.secondaryError == null && result.secondaryMirrored) {
                         DesktopDeviceIdentity.rememberSecondaryCloudStatus(
                             DesktopDestinationSyncState.COMPLETED,
-                            "Local Cloud 2 folder updated; verify the provider client reports Up to date"
+                            if (result.secondaryRepaired) {
+                                "Deviation repaired from Cloud 1; verify the provider client reports Up to date"
+                            } else {
+                                "Local Cloud 2 folder updated; verify the provider client reports Up to date"
+                            }
                         )
                     } else {
                         DesktopDeviceIdentity.rememberSecondaryCloudStatus(
@@ -300,8 +328,13 @@ private fun RiderNotesDesktopApp(
                 }
                 if (result.secondaryError != null) showBackupStatus = true
                 status = when {
+                    retryingSecondaryOnly && result.secondaryError != null ->
+                        "Cloud 1 remains current, but Cloud 2 repair failed: ${result.secondaryError}"
                     result.secondaryError != null ->
                         "Cloud 1 updated, but Cloud 2 mirror failed: ${result.secondaryError}"
+                    secondaryZipPath != null && result.secondaryRepaired ->
+                        "Cloud 2 was behind or incomplete and was repaired from Cloud 1; " +
+                            "verify both provider clients report Up to date"
                     secondaryZipPath != null && result.secondaryMirrored ->
                         "Cloud 1 and Cloud 2 updated by ${DesktopDeviceIdentity.name()} at " +
                             formatTime(System.currentTimeMillis())
@@ -354,6 +387,7 @@ private fun RiderNotesDesktopApp(
             DesktopDeviceIdentity.rememberSecondaryBackupPath(absolute.path)
             secondaryZipPath = absolute.path
             if (snapshot != null) {
+                secondaryRetryOnly = !dirty && snapshot?.syncManifest != null
                 dirty = true
                 localChangedAt = System.currentTimeMillis()
                 syncSucceeded = false
@@ -926,6 +960,11 @@ private fun RiderNotesDesktopApp(
                                     DesktopDeviceIdentity.rememberSecondaryBackupPath(null)
                                     DesktopDeviceIdentity.clearSecondaryCloudStatus()
                                     secondaryZipPath = null
+                                    if (secondaryRetryOnly) {
+                                        secondaryRetryOnly = false
+                                        dirty = false
+                                        localChangedAt = null
+                                    }
                                     secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
                                     status = "Cloud 2 mirror removed. Cloud 1 remains unchanged."
                                 }) { Text("Remove Cloud 2") }

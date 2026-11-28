@@ -124,6 +124,18 @@ object DeltaCloudTransport {
         )
     }
 
+    /** Verifies that a destination's canonical index describes the current local revision set. */
+    fun indexMatches(context: Context, root: DocumentFile): Boolean {
+        val index = root.findFile(INDEX_FILE) ?: return false
+        val remoteText = context.contentResolver.openInputStream(index.uri)
+            ?.bufferedReader()?.use { it.readText() }
+            ?: return false
+        val remote = DeltaChangeJournal.decode(remoteText)
+        val local = DeltaChangeJournal.entries(context)
+            .map { it.copy(pendingUpload = false) }
+        return remote == local
+    }
+
     fun overlayRemoteOnBackup(
         context: Context,
         destination: CloudSyncManager.Destination,

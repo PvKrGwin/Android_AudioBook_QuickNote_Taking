@@ -33,6 +33,14 @@ only missing objects.
   silently supersedes Cloud 1.
 - Cloud 1 and Cloud 2 keep independent persistent upload states. A partial failure identifies
   the failed destination, leaves the overall sync incomplete, and keeps a safe retry available.
+  Cloud 1 still completes when only Cloud 2 is unavailable.
+- Before writing Cloud 2, each app compares its revision/baseline with the last authoritative
+  Cloud 1 base. A missing, stale, or previously failed Cloud 2 is re-seeded from Cloud 1 and its
+  required content-addressed objects are verified or recopied. Cloud 2 drift is repair work,
+  never a data conflict and never a reason to roll Cloud 1 backward.
+- If Cloud 2 repair fails, Cloud 1 and the local journal remain acknowledged at the successful
+  Cloud 1 revision. The separate Cloud 2 failure indicator stays visible, and Retry rebuilds the
+  mirror without creating unnecessary Cloud 1 revisions while Cloud 2 is disconnected.
 - Android reports completion only after each configured document-provider write returns
   successfully. The PC reports when each local synchronized folder is written; Google Drive or
   OneDrive must still report **Up to date** before another device begins editing.
