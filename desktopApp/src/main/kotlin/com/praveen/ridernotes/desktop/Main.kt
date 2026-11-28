@@ -184,9 +184,11 @@ private fun RiderNotesDesktopApp(
     val audioPlayer = remember { DesktopAudioPlayer() }
     DisposableEffect(audioPlayer) { onDispose { audioPlayer.close() } }
 
-    fun loadBackup(zip: File) {
+    fun loadBackup(zip: File): Boolean {
+        var loaded = false
         runCatching { BackupImporter.import(zip) }
             .onSuccess {
+                loaded = true
                 audioPlayer.stop()
                 snapshot = it
                 baseSnapshot = runCatching { BackupImporter.import(zip) }.getOrDefault(it)
@@ -208,6 +210,89 @@ private fun RiderNotesDesktopApp(
             }
             .onFailure { error ->
                 status = "Import failed: ${error.message ?: error.javaClass.simpleName}"
+            }
+        return loaded
+    }
+
+    fun loadCloudOneAndMirror(zip: File) {
+        if (!loadBackup(zip)) return
+        val accepted = snapshot ?: return
+        DesktopDeviceIdentity.rememberPrimaryCloudStatus(
+            DesktopDestinationSyncState.COMPLETED,
+            "Accepted the current Cloud 1 revision; verify the provider client reports Up to date"
+        )
+        primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
+        if (secondaryZipPath.isNullOrBlank()) return
+
+        DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+            DesktopDestinationSyncState.SYNCING,
+            "Comparing Cloud 2 with the accepted Cloud 1 revision…"
+        )
+        secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+        runCatching { BackupPublisher.mirrorSecondaryFromPrimary(accepted) }
+            .onSuccess { result ->
+                val mirrored = result.snapshot
+                snapshot = mirrored
+                baseSnapshot = runCatching {
+                    BackupImporter.import(mirrored.sourceZip)
+                }.getOrDefault(mirrored)
+                dirty = result.secondaryError != null
+                secondaryRetryOnly = result.secondaryError != null
+                localChangedAt = if (dirty) System.currentTimeMillis() else null
+                syncSucceeded = result.secondaryError == null
+                if (result.secondaryError == null && result.secondaryMirrored) {
+                    DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                        DesktopDestinationSyncState.COMPLETED,
+                        if (result.secondaryRepaired) {
+                            "Cloud 2 deviation repaired from the accepted Cloud 1 revision; " +
+                                "verify the provider client reports Up to date"
+                        } else {
+                            "Cloud 2 matches the accepted Cloud 1 revision; " +
+                                "verify the provider client reports Up to date"
+                        }
+                    )
+                } else {
+                    DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                        DesktopDestinationSyncState.FAILED,
+                        result.secondaryError ?: "Cloud 2 mirror was not written"
+                    )
+                }
+                secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+                if (result.secondaryError != null) showBackupStatus = true
+                status = when {
+                    result.secondaryError != null ->
+                        "Cloud 1 was loaded, but Cloud 2 mirror failed: ${result.secondaryError}"
+                    result.secondaryRepaired ->
+                        "Cloud 1 was loaded and its newer revision repaired Cloud 2; " +
+                            "verify both provider clients report Up to date"
+                    else ->
+                        "Cloud 1 was loaded and Cloud 2 already matches it; " +
+                            "verify both provider clients report Up to date"
+                }
+                syncObservation = DesktopSyncMonitor.inspect(mirrored)
+                tray.notify(
+                    if (result.secondaryError == null) {
+                        "Rider Notes cloud mirror checked"
+                    } else {
+                        "Rider Notes Cloud 2 incomplete"
+                    },
+                    status
+                )
+            }
+            .onFailure { error ->
+                val message = error.message ?: error.javaClass.simpleName
+                dirty = true
+                secondaryRetryOnly = true
+                localChangedAt = System.currentTimeMillis()
+                syncSucceeded = false
+                DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                    DesktopDestinationSyncState.FAILED,
+                    message
+                )
+                secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+                showBackupStatus = true
+                status = "Cloud 1 was loaded and remains authoritative, but Cloud 2 could not be checked: $message"
+                tray.notify("Rider Notes Cloud 2 incomplete", status)
             }
     }
 
@@ -418,7 +503,7 @@ private fun RiderNotesDesktopApp(
             ?: DesktopDeviceIdentity.lastBackupPath()?.let(::File)?.absoluteFile
         when (destination) {
             DesktopCloudDestination.PRIMARY -> {
-                if (primary?.isFile == true) loadBackup(primary)
+                if (primary?.isFile == true) loadCloudOneAndMirror(primary)
                 else status = "Cloud 1 does not contain RiderNotes_Full_Backup.zip yet."
             }
             DesktopCloudDestination.SECONDARY -> {
@@ -474,7 +559,7 @@ private fun RiderNotesDesktopApp(
         DesktopDeviceIdentity.lastBackupPath()
             ?.let { File(it) }
             ?.takeIf(File::isFile)
-            ?.let(::loadBackup)
+            ?.let(::loadCloudOneAndMirror)
     }
 
     LaunchedEffect(externalMediaNoteRequest) {
@@ -514,7 +599,7 @@ private fun RiderNotesDesktopApp(
                 TextButton(onClick = {
                     pendingCloudZip = null
                     if (destination == DesktopCloudDestination.PRIMARY) {
-                        loadBackup(file)
+                        loadCloudOneAndMirror(file)
                     } else {
                         pendingRestoreSource = DesktopCloudDestination.SECONDARY
                     }
@@ -610,7 +695,7 @@ private fun RiderNotesDesktopApp(
                 TextButton(onClick = {
                     pendingOfflineSnapshot = null
                     showOfflineEditWarning = false
-                    snapshot?.sourceZip?.takeIf(File::isFile)?.let(::loadBackup)
+                    snapshot?.sourceZip?.takeIf(File::isFile)?.let(::loadCloudOneAndMirror)
                 }) { Text("Discard this edit") }
             }
         )
@@ -675,7 +760,7 @@ private fun RiderNotesDesktopApp(
                             publishNow(observation?.remoteRevision)
                         }.onFailure { status = "Merge stopped safely: ${it.message}" }
                     } else {
-                        current?.sourceZip?.takeIf(File::isFile)?.let(::loadBackup)
+                        current?.sourceZip?.takeIf(File::isFile)?.let(::loadCloudOneAndMirror)
                         showCloudChangeDialog = false
                         if (deferredMediaNoteRequest) {
                             deferredMediaNoteRequest = false
@@ -689,7 +774,7 @@ private fun RiderNotesDesktopApp(
                 Row {
                     if (dirty) {
                         TextButton(onClick = {
-                            snapshot?.sourceZip?.takeIf(File::isFile)?.let(::loadBackup)
+                            snapshot?.sourceZip?.takeIf(File::isFile)?.let(::loadCloudOneAndMirror)
                             showCloudChangeDialog = false
                             if (deferredMediaNoteRequest) {
                                 deferredMediaNoteRequest = false

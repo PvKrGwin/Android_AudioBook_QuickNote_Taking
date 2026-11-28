@@ -13,6 +13,57 @@ import kotlin.io.path.createTempDirectory
 
 class BackupEditingTest {
     @Test
+    fun acceptedCloudOneRevisionRepairsCloudTwoWithoutAdvancingCloudOne() {
+        val temp = createTempDirectory("rider-notes-accepted-cloud-one-").toFile()
+        val primary = File(temp, "primary/RiderNotes_Full_Backup.zip")
+        primary.parentFile.mkdirs()
+        ZipOutputStream(primary.outputStream()).use { output ->
+            output.entry(
+                "library.json",
+                """{"version":2,"groups":[],"items":[],"placements":[],"colorLegend":{}}"""
+            )
+            output.entry("rider_notes_backup.json", """{"formatVersion":1,"backupType":"FULL"}""")
+        }
+        val secondary = File(temp, "secondary/RiderNotes_Full_Backup.zip")
+        val previousSecondary = DesktopDeviceIdentity.secondaryBackupPath()
+        try {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(secondary.absolutePath)
+            val seeded = BackupPublisher.publishDetailed(BackupImporter.import(primary)).snapshot
+            val staleSecondaryRevision = BackupPublisher.remoteManifestFor(secondary)?.revisionId
+
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(null)
+            val changed = BackupEditor.createGroup(seeded, "Arrived from Cloud 1", null)
+            val accepted = BackupPublisher.publishDetailed(changed).snapshot
+            val primaryRevisionBeforeMirror = requireNotNull(
+                BackupPublisher.remoteManifestFor(primary)
+            ).revisionId
+            assertTrue(primaryRevisionBeforeMirror != staleSecondaryRevision)
+
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(secondary.absolutePath)
+            val result = BackupPublisher.mirrorSecondaryFromPrimary(accepted)
+
+            assertTrue(!result.primaryUpdated)
+            assertTrue(result.secondaryMirrored)
+            assertTrue(result.secondaryRepaired)
+            assertEquals(null, result.secondaryError)
+            assertEquals(
+                primaryRevisionBeforeMirror,
+                requireNotNull(BackupPublisher.remoteManifestFor(primary)).revisionId
+            )
+            assertEquals(
+                primaryRevisionBeforeMirror,
+                requireNotNull(BackupPublisher.remoteManifestFor(secondary)).revisionId
+            )
+            assertEquals(
+                "Arrived from Cloud 1",
+                BackupImporter.import(secondary).groups.single().name
+            )
+        } finally {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(previousSecondary)
+        }
+    }
+
+    @Test
     fun secondaryOnlyRetryFallsBackToCloudOneWhenLocalDeltasAreFound() {
         val temp = createTempDirectory("rider-notes-secondary-fallback-").toFile()
         val primary = File(temp, "primary/RiderNotes_Full_Backup.zip")

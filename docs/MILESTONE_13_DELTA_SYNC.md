@@ -31,6 +31,9 @@ only missing objects.
 - Cloud 1 remains the sole authority for routine reading, revision checks, and startup.
 - Cloud 2 is an optional write-through mirror and explicit disaster-recovery source. It never
   silently supersedes Cloud 1.
+- When the PC accepts a newer Cloud 1 revision during startup, Reload cloud version, Use cloud,
+  or replacement from Cloud 1, it immediately compares and repairs Cloud 2 from that accepted
+  revision. This follow-up is Cloud-2-only: it never advances or rewrites Cloud 1.
 - Cloud 1 and Cloud 2 keep independent persistent upload states. A partial failure identifies
   the failed destination, leaves the overall sync incomplete, and keeps a safe retry available.
   Cloud 1 still completes when only Cloud 2 is unavailable.

@@ -73,6 +73,53 @@ object BackupPublisher {
         )
     }
 
+    /**
+     * Mirrors an already accepted Cloud 1 revision to Cloud 2 without writing Cloud 1 or
+     * creating a new revision. This is used after the PC reloads a revision produced by the
+     * phone or another PC.
+     */
+    fun mirrorSecondaryFromPrimary(snapshot: BackupSnapshot): PublishResult {
+        val source = snapshot.sourceZip.absoluteFile
+        val acceptedManifest = requireNotNull(snapshot.syncManifest) {
+            "Cloud 1 has no revision baseline yet; run a normal synchronization"
+        }
+        val remote = requireNotNull(remoteManifestFor(source)) {
+            "Cloud 1 revision metadata is unavailable; wait for the provider to finish syncing"
+        }
+        require(remote.revisionId == acceptedManifest.revisionId) {
+            "Cloud 1 changed while it was being accepted. Reload the newest cloud version before mirroring Cloud 2."
+        }
+        val entries = DesktopDeltaJournal.reconcile(snapshot)
+        require(entries.none { it.pendingUpload }) {
+            "The accepted copy contains unpublished PC changes; use normal Sync now instead"
+        }
+        val deltaResult = DesktopDeltaCloudTransport.publish(
+            snapshot = snapshot,
+            entries = entries,
+            manifest = acceptedManifest,
+            secondaryZip = DesktopDeviceIdentity.secondaryBackupPath()?.let(::File),
+            primaryAlreadyCurrent = true
+        )
+        DesktopDeltaJournal.write(
+            File(snapshot.extractedRoot, DesktopDeltaJournal.FILE_NAME),
+            entries.map { it.copy(pendingUpload = false) }
+        )
+        DesktopDeviceIdentity.rememberBackupPath(source.absolutePath)
+        val secondary = DesktopDeviceIdentity.secondaryBackupPath()
+            ?.let(::File)
+            ?.absoluteFile
+            ?.takeUnless { target ->
+                runCatching { target.canonicalFile == source.canonicalFile }.getOrDefault(false)
+            }
+        return PublishResult(
+            snapshot = BackupImporter.reload(snapshot),
+            secondaryMirrored = secondary != null && deltaResult.secondaryMirrored,
+            primaryUpdated = false,
+            secondaryRepaired = secondary != null && deltaResult.secondaryRepaired,
+            secondaryError = deltaResult.secondaryError
+        )
+    }
+
     fun remoteManifestFor(zipFile: File): SyncManifest? =
         SyncManifestCodec.read(File(zipFile.parentFile, SyncManifestCodec.SIBLING_FILE_NAME))
 
