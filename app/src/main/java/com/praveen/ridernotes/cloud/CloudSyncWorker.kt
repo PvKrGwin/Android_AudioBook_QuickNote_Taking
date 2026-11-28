@@ -28,16 +28,34 @@ class CloudSyncWorker(
                 destination to DocumentFile.fromTreeUri(applicationContext, uri)
             }
         if (destinations.isEmpty()) return Result.success()
-        val unavailable = destinations.firstOrNull { (_, folder) ->
+        val unavailable = destinations.filter { (_, folder) ->
             folder == null || !folder.canWrite()
         }
-        if (unavailable != null) {
+        if (unavailable.isNotEmpty()) {
+            val unavailableDestinations = unavailable.map { it.first }.toSet()
+            destinations.forEach { (destination, _) ->
+                if (destination in unavailableDestinations) {
+                    CloudSyncManager.updateDestinationSyncState(
+                        applicationContext,
+                        destination,
+                        CloudSyncManager.DestinationSyncState.FAILED,
+                        "Folder is unavailable or not writable"
+                    )
+                } else {
+                    CloudSyncManager.updateDestinationSyncState(
+                        applicationContext,
+                        destination,
+                        CloudSyncManager.DestinationSyncState.PENDING,
+                        "Not attempted because another destination is unavailable"
+                    )
+                }
+            }
             CloudSyncManager.prepareCompleteRetry(applicationContext)
+            val failedNames = unavailable.joinToString { it.first.label }
             CloudSyncManager.updateSyncState(
                 applicationContext,
                 CloudSyncManager.SyncState.FAILED,
-                "Upload failed: ${unavailable.first.label} is unavailable. " +
-                    "Press retry to mirror everything again."
+                "Upload failed: $failedNames unavailable. Press retry after restoring access."
             )
             return Result.failure()
         }
@@ -87,6 +105,14 @@ class CloudSyncWorker(
                 CloudSyncManager.SyncState.SYNCING,
                 "Uploading Rider Notes changes…"
             )
+            writableDestinations.forEach { (destination, _) ->
+                CloudSyncManager.updateDestinationSyncState(
+                    applicationContext,
+                    destination,
+                    CloudSyncManager.DestinationSyncState.SYNCING,
+                    "Uploading…"
+                )
+            }
             val needsDeltaBaseline = writableDestinations.any { (_, folder) ->
                 folder.findFile(DeltaCloudTransport.INDEX_FILE) == null
             }
@@ -109,6 +135,14 @@ class CloudSyncWorker(
                     folder.findFile(DeltaCloudTransport.INDEX_FILE) != null
                 }
             ) {
+                writableDestinations.forEach { (destination, _) ->
+                    CloudSyncManager.updateDestinationSyncState(
+                        applicationContext,
+                        destination,
+                        CloudSyncManager.DestinationSyncState.COMPLETED,
+                        "Already up to date"
+                    )
+                }
                 CloudSyncManager.updateSyncState(
                     applicationContext,
                     CloudSyncManager.SyncState.UP_TO_DATE,
@@ -125,31 +159,81 @@ class CloudSyncWorker(
             } else null
             val localRevision = checkpoint?.let(SyncRevisionStore::revisionInside)
                 ?: SyncRevisionStore.currentOrNextRevision(applicationContext)
-            val stats = DeltaCloudTransport.upload(
-                applicationContext,
-                writableDestinations,
-                checkpoint
-            )
+            val destinationStats = mutableMapOf<CloudSyncManager.Destination, DeltaCloudTransport.Stats>()
+            val destinationFailures = mutableMapOf<CloudSyncManager.Destination, Throwable>()
             writableDestinations.forEach { (destination, folder) ->
-                val stateTarget = folder.findFile(SyncRevisionStore.REMOTE_STATE_FILE)
-                    ?: folder.createFile("application/json", SyncRevisionStore.REMOTE_STATE_FILE)
-                    ?: error("Could not create sync state in ${destination.label}")
-                applicationContext.contentResolver.openOutputStream(stateTarget.uri, "wt").use { output ->
-                    requireNotNull(output)
-                    output.write(SyncRevisionStore.toJson(localRevision).toString(2).toByteArray())
+                runCatching {
+                    val stats = DeltaCloudTransport.uploadDestination(
+                        applicationContext,
+                        folder,
+                        checkpoint
+                    )
+                    val stateTarget = folder.findFile(SyncRevisionStore.REMOTE_STATE_FILE)
+                        ?: folder.createFile("application/json", SyncRevisionStore.REMOTE_STATE_FILE)
+                        ?: error("Could not create sync state marker")
+                    applicationContext.contentResolver.openOutputStream(stateTarget.uri, "wt")
+                        .use { output ->
+                            requireNotNull(output)
+                            output.write(
+                                SyncRevisionStore.toJson(localRevision)
+                                    .toString(2)
+                                    .toByteArray()
+                            )
+                        }
+                    stats
+                }.onSuccess { stats ->
+                    destinationStats[destination] = stats
+                    CloudSyncManager.updateDestinationSyncState(
+                        applicationContext,
+                        destination,
+                        CloudSyncManager.DestinationSyncState.COMPLETED,
+                        buildString {
+                            append("Upload completed: ${stats.uploadedObjects} object(s) uploaded")
+                            if (stats.checkpointUploads > 0) append(", full checkpoint updated")
+                        }
+                    )
+                }.onFailure { error ->
+                    destinationFailures[destination] = error
+                    CloudSyncManager.updateDestinationSyncState(
+                        applicationContext,
+                        destination,
+                        CloudSyncManager.DestinationSyncState.FAILED,
+                        error.message?.takeIf(String::isNotBlank)
+                            ?: error.javaClass.simpleName
+                    )
                 }
             }
+
+            if (destinationFailures.isNotEmpty()) {
+                CloudSyncManager.prepareCompleteRetry(applicationContext)
+                val succeeded = destinationStats.keys.joinToString { it.label }
+                val failed = destinationFailures.keys.joinToString { it.label }
+                CloudSyncManager.updateSyncState(
+                    applicationContext,
+                    CloudSyncManager.SyncState.FAILED,
+                    buildString {
+                        if (succeeded.isNotBlank()) append("Completed: $succeeded. ")
+                        append("Failed: $failed. Tap retry to safely mirror all destinations again.")
+                    }
+                )
+                return Result.failure()
+            }
+
+            DeltaCloudTransport.acknowledgeUploaded(applicationContext)
             if (checkpoint != null) CloudSyncManager.markFullCheckpointUploaded(applicationContext)
             val fullySynced = SyncRevisionStore.markSynced(applicationContext, localRevision)
             if (fullySynced) {
+                val uploadedObjects = destinationStats.values.sumOf { it.uploadedObjects }
+                val unchangedObjects = destinationStats.values.sumOf { it.unchangedObjects }
+                val checkpointUploads = destinationStats.values.sumOf { it.checkpointUploads }
                 CloudSyncManager.updateSyncState(
                     applicationContext,
                     CloudSyncManager.SyncState.COMPLETED,
                     "Delta sync complete across ${writableDestinations.size} cloud folder(s): " +
-                        "${stats.uploadedObjects} object(s) uploaded, " +
-                        "${stats.unchangedObjects} unchanged" +
-                        if (stats.checkpointUploads > 0) {
-                            ", ${stats.checkpointUploads} full checkpoint(s) updated"
+                        "$uploadedObjects object(s) uploaded, " +
+                        "$unchangedObjects unchanged" +
+                        if (checkpointUploads > 0) {
+                            ", $checkpointUploads full checkpoint(s) updated"
                         } else ""
                 )
             } else {
@@ -157,6 +241,14 @@ class CloudSyncWorker(
             }
             Result.success()
         } catch (error: Exception) {
+            writableDestinations.forEach { (destination, _) ->
+                CloudSyncManager.updateDestinationSyncState(
+                    applicationContext,
+                    destination,
+                    CloudSyncManager.DestinationSyncState.FAILED,
+                    "Upload preparation failed: ${error.message ?: error.javaClass.simpleName}"
+                )
+            }
             CloudSyncManager.prepareCompleteRetry(applicationContext)
             CloudSyncManager.updateSyncState(
                 applicationContext,

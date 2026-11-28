@@ -31,6 +31,11 @@ only missing objects.
 - Cloud 1 remains the sole authority for routine reading, revision checks, and startup.
 - Cloud 2 is an optional write-through mirror and explicit disaster-recovery source. It never
   silently supersedes Cloud 1.
+- Cloud 1 and Cloud 2 keep independent persistent upload states. A partial failure identifies
+  the failed destination, leaves the overall sync incomplete, and keeps a safe retry available.
+- Android reports completion only after each configured document-provider write returns
+  successfully. The PC reports when each local synchronized folder is written; Google Drive or
+  OneDrive must still report **Up to date** before another device begins editing.
 - Replacing local data from either cloud always requires choosing the source and confirming
   the destructive replacement. Existing local data receives a safety backup first.
 - A newly configured cloud location is inspected for `RiderNotes_Full_Backup.zip`; the app

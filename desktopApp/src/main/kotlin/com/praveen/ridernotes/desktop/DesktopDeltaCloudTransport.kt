@@ -53,7 +53,9 @@ object DesktopDeltaCloudTransport {
             uploadedObjects = primaryStats.first,
             unchangedObjects = primaryStats.second,
             secondaryMirrored = secondaryResult?.isSuccess == true,
-            secondaryError = secondaryResult?.exceptionOrNull()?.message
+            secondaryError = secondaryResult?.exceptionOrNull()?.let { error ->
+                error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
+            }
         )
     }
 

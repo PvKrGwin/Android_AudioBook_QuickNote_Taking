@@ -18,6 +18,11 @@ revision marker. Cloud 1 remains the only
 normal read/update-check source; Cloud 2 is used only when you explicitly choose it for a full
 restore.
 
+**Backup & cloud** keeps a separate persistent result for Cloud 1 and Cloud 2. If Cloud 1 is
+written but Cloud 2 fails, Cloud 1 stays marked complete, Cloud 2 shows the failure, and **Sync
+now** becomes a retry action. On Windows, completion means the local synchronized folder was
+updated; wait until the Google Drive or OneDrive client also reports **Up to date**.
+
 The PC checks the local Drive-synchronized revision periodically, immediately before accepting an edit, and again before publishing. A cloud change can be detected only after Google Drive for Desktop downloads it.
 
 Ordinary **Sync now** does not rebuild or replace the large recovery ZIP. It publishes

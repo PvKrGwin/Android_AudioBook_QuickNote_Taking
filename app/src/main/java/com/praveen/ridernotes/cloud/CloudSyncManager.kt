@@ -41,6 +41,21 @@ object CloudSyncManager {
         CLOUD_UPDATE_AVAILABLE
     }
 
+    enum class DestinationSyncState {
+        NOT_CONFIGURED,
+        PENDING,
+        QUEUED,
+        SYNCING,
+        COMPLETED,
+        FAILED
+    }
+
+    data class DestinationStatus(
+        val state: DestinationSyncState,
+        val message: String,
+        val updatedAtEpochMs: Long? = null
+    )
+
     data class Status(
         val destinationName: String?,
         val mode: Mode,
@@ -54,7 +69,15 @@ object CloudSyncManager {
         val pendingRemote: CloudRevision? = null,
         val localRevision: CloudRevision? = null,
         val cloudRevision: CloudRevision? = null,
-        val syncState: SyncState = SyncState.DISABLED
+        val syncState: SyncState = SyncState.DISABLED,
+        val primaryUpload: DestinationStatus = DestinationStatus(
+            DestinationSyncState.NOT_CONFIGURED,
+            "Not configured"
+        ),
+        val secondaryUpload: DestinationStatus = DestinationStatus(
+            DestinationSyncState.NOT_CONFIGURED,
+            "Not configured"
+        )
     )
 
     fun destinationUri(
@@ -125,7 +148,13 @@ object CloudSyncManager {
             pendingRemote = SyncRevisionStore.pendingRemote(context),
             localRevision = SyncRevisionStore.localRevisionForDisplay(context),
             cloudRevision = SyncRevisionStore.cloudRevisionForDisplay(context),
-            syncState = effectiveState
+            syncState = effectiveState,
+            primaryUpload = destinationStatus(context, Destination.PRIMARY, uri != null),
+            secondaryUpload = destinationStatus(
+                context,
+                Destination.SECONDARY,
+                secondaryUri != null
+            )
         )
     }
 
@@ -152,12 +181,23 @@ object CloudSyncManager {
         val previous = destinationUri(context, destination)
         preferences(context).edit()
             .putString(treeUriKey(destination), uri.toString())
-            .putString(KEY_STATUS, "${destination.label} folder selected")
-            .putString(KEY_SYNC_STATE, SyncState.UP_TO_DATE.name)
+            .putString(
+                KEY_STATUS,
+                "${destination.label} selected — upload the baseline to finish setup"
+            )
+            .putString(KEY_SYNC_STATE, SyncState.RECOMMENDED.name)
             .apply()
         if (previous != uri) {
             preferences(context).edit().remove(webUrlKey(destination)).apply()
             clearUploadMarkers(context, destination)
+            updateDestinationSyncState(
+                context,
+                destination,
+                DestinationSyncState.PENDING,
+                "Baseline upload required"
+            )
+            requestFullCheckpointUpload(context)
+            SyncRevisionStore.markLocalModified(context)
         }
         schedule(context)
     }
@@ -169,6 +209,9 @@ object CloudSyncManager {
         preferences(context).edit()
             .remove(treeUriKey(destination))
             .remove(webUrlKey(destination))
+            .remove(destinationStateKey(destination))
+            .remove(destinationMessageKey(destination))
+            .remove(destinationUpdatedAtKey(destination))
             .apply()
         clearUploadMarkers(context, destination)
         if (configuredDestinations(context).isEmpty()) {
@@ -211,8 +254,24 @@ object CloudSyncManager {
             request
         )
         if (isNetworkReady(context, selectedMode)) {
+            configuredDestinations(context).forEach { (destination, _) ->
+                updateDestinationSyncState(
+                    context,
+                    destination,
+                    DestinationSyncState.QUEUED,
+                    "Upload queued"
+                )
+            }
             updateSyncState(context, SyncState.QUEUED, "Sync queued")
         } else {
+            configuredDestinations(context).forEach { (destination, _) ->
+                updateDestinationSyncState(
+                    context,
+                    destination,
+                    DestinationSyncState.PENDING,
+                    "Waiting for the required network"
+                )
+            }
             updateSyncState(
                 context,
                 SyncState.OFFLINE_PENDING,
@@ -260,6 +319,20 @@ object CloudSyncManager {
             .apply()
     }
 
+    internal fun updateDestinationSyncState(
+        context: Context,
+        destination: Destination,
+        state: DestinationSyncState,
+        message: String,
+        updatedAtEpochMs: Long = System.currentTimeMillis()
+    ) {
+        preferences(context).edit()
+            .putString(destinationStateKey(destination), state.name)
+            .putString(destinationMessageKey(destination), message)
+            .putLong(destinationUpdatedAtKey(destination), updatedAtEpochMs)
+            .apply()
+    }
+
     /**
      * Keeps the green completion acknowledgement visible briefly, then returns the idle
      * control to the ordinary up-to-date state. A new local edit always wins and prevents
@@ -302,6 +375,17 @@ object CloudSyncManager {
     fun markLocalChange(context: Context) {
         val selectedMode = mode(context)
         if (destinationUri(context, Destination.PRIMARY) == null || selectedMode == Mode.OFF) return
+        configuredDestinations(context).forEach { (destination, _) ->
+            val current = destinationStatus(context, destination, configured = true)
+            if (current.state != DestinationSyncState.FAILED) {
+                updateDestinationSyncState(
+                    context,
+                    destination,
+                    DestinationSyncState.PENDING,
+                    "Local changes are waiting for upload"
+                )
+            }
+        }
         updateSyncState(
             context,
             if (isNetworkReady(context, selectedMode)) SyncState.RECOMMENDED
@@ -445,6 +529,41 @@ object CloudSyncManager {
 
     private fun markerKey(destination: Destination, fileName: String): String =
         "$MARKER_PREFIX${destination.key}:$fileName"
+
+    private fun destinationStatus(
+        context: Context,
+        destination: Destination,
+        configured: Boolean
+    ): DestinationStatus {
+        if (!configured) {
+            return DestinationStatus(DestinationSyncState.NOT_CONFIGURED, "Not configured")
+        }
+        val prefs = preferences(context)
+        val state = runCatching {
+            DestinationSyncState.valueOf(
+                prefs.getString(
+                    destinationStateKey(destination),
+                    DestinationSyncState.PENDING.name
+                )!!
+            )
+        }.getOrDefault(DestinationSyncState.PENDING)
+        return DestinationStatus(
+            state = state,
+            message = prefs.getString(destinationMessageKey(destination), null)
+                ?: if (state == DestinationSyncState.COMPLETED) "Upload completed" else "Upload pending",
+            updatedAtEpochMs = prefs.getLong(destinationUpdatedAtKey(destination), 0L)
+                .takeIf { it > 0L }
+        )
+    }
+
+    private fun destinationStateKey(destination: Destination): String =
+        "destination_state:${destination.key}"
+
+    private fun destinationMessageKey(destination: Destination): String =
+        "destination_message:${destination.key}"
+
+    private fun destinationUpdatedAtKey(destination: Destination): String =
+        "destination_updated_at:${destination.key}"
 
     private fun treeUriKey(destination: Destination): String = when (destination) {
         Destination.PRIMARY -> KEY_TREE_URI

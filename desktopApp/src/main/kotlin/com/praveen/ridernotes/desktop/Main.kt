@@ -169,6 +169,12 @@ private fun RiderNotesDesktopApp(
     var secondaryZipPath by remember {
         mutableStateOf(DesktopDeviceIdentity.secondaryBackupPath())
     }
+    var primaryUploadStatus by remember {
+        mutableStateOf(DesktopDeviceIdentity.primaryCloudStatus())
+    }
+    var secondaryUploadStatus by remember {
+        mutableStateOf(DesktopDeviceIdentity.secondaryCloudStatus())
+    }
     var pendingCloudZip by remember {
         mutableStateOf<Pair<DesktopCloudDestination, File>?>(null)
     }
@@ -205,6 +211,18 @@ private fun RiderNotesDesktopApp(
     fun markChanged(updated: BackupSnapshot) {
         undoReturnsDirty = dirty
         syncSucceeded = false
+        DesktopDeviceIdentity.rememberPrimaryCloudStatus(
+            DesktopDestinationSyncState.PENDING,
+            "Local PC changes are waiting for Sync now"
+        )
+        primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
+        if (secondaryZipPath != null) {
+            DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                DesktopDestinationSyncState.PENDING,
+                "Local PC changes are waiting for Sync now"
+            )
+            secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+        }
         // Re-check at the exact moment an edit is committed. The background watcher is useful
         // for passive viewing, but this closes the small gap between two polling cycles.
         val immediateObservation = snapshot?.let(DesktopSyncMonitor::inspect)
@@ -236,6 +254,18 @@ private fun RiderNotesDesktopApp(
 
     fun publishNow(forceAgainstRemote: SyncManifest? = null) {
         val current = snapshot ?: return
+        DesktopDeviceIdentity.rememberPrimaryCloudStatus(
+            DesktopDestinationSyncState.SYNCING,
+            "Writing Cloud 1 synchronized folder…"
+        )
+        primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
+        if (secondaryZipPath != null) {
+            DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                DesktopDestinationSyncState.SYNCING,
+                "Writing Cloud 2 synchronized folder…"
+            )
+            secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+        }
         runCatching { BackupPublisher.publishDetailed(current, forceAgainstRemote) }
             .onSuccess { result ->
                 val published = result.snapshot
@@ -249,6 +279,26 @@ private fun RiderNotesDesktopApp(
                 undoReturnsDirty = false
                 DesktopUndoStore.clear()
                 showSyncPrompt = false
+                DesktopDeviceIdentity.rememberPrimaryCloudStatus(
+                    DesktopDestinationSyncState.COMPLETED,
+                    "Local Cloud 1 folder updated; verify the provider client reports Up to date"
+                )
+                primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
+                if (secondaryZipPath != null) {
+                    if (result.secondaryError == null && result.secondaryMirrored) {
+                        DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                            DesktopDestinationSyncState.COMPLETED,
+                            "Local Cloud 2 folder updated; verify the provider client reports Up to date"
+                        )
+                    } else {
+                        DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                            DesktopDestinationSyncState.FAILED,
+                            result.secondaryError ?: "Cloud 2 mirror was not written"
+                        )
+                    }
+                    secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+                }
+                if (result.secondaryError != null) showBackupStatus = true
                 status = when {
                     result.secondaryError != null ->
                         "Cloud 1 updated, but Cloud 2 mirror failed: ${result.secondaryError}"
@@ -268,7 +318,21 @@ private fun RiderNotesDesktopApp(
                 }
             }
             .onFailure { error ->
+                DesktopDeviceIdentity.rememberPrimaryCloudStatus(
+                    DesktopDestinationSyncState.FAILED,
+                    error.message ?: error.javaClass.simpleName
+                )
+                primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
+                if (secondaryZipPath != null) {
+                    DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                        DesktopDestinationSyncState.PENDING,
+                        "Not attempted because Cloud 1 did not complete"
+                    )
+                    secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+                }
+                showBackupStatus = true
                 status = "Sync stopped safely: ${error.message ?: error.javaClass.simpleName}"
+                tray.notify("Rider Notes sync incomplete", status)
             }
     }
 
@@ -289,6 +353,22 @@ private fun RiderNotesDesktopApp(
         if (destination == DesktopCloudDestination.SECONDARY) {
             DesktopDeviceIdentity.rememberSecondaryBackupPath(absolute.path)
             secondaryZipPath = absolute.path
+            if (snapshot != null) {
+                dirty = true
+                localChangedAt = System.currentTimeMillis()
+                syncSucceeded = false
+            }
+            DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                DesktopDestinationSyncState.PENDING,
+                "Initial mirror upload required"
+            )
+            secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+        } else {
+            DesktopDeviceIdentity.rememberPrimaryCloudStatus(
+                DesktopDestinationSyncState.PENDING,
+                "Cloud 1 selected; write status not yet verified"
+            )
+            primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
         }
         if (absolute.isFile && runCatching { BackupImporter.import(absolute) }.isSuccess) {
             pendingCloudZip = destination to absolute
@@ -737,6 +817,10 @@ private fun RiderNotesDesktopApp(
                 ) {
                     Text(
                         when {
+                            dirty && (
+                                primaryUploadStatus.state == DesktopDestinationSyncState.FAILED ||
+                                    secondaryUploadStatus.state == DesktopDestinationSyncState.FAILED
+                                ) -> "Retry incomplete cloud upload"
                             dirty -> "Sync now — recommended"
                             syncSucceeded -> "✓ Delta saved — verify Drive upload"
                             else -> "Sync now — no local changes"
@@ -827,6 +911,8 @@ private fun RiderNotesDesktopApp(
                             "Cloud 2 mirror: ${secondaryZipPath ?: "Not configured"}",
                             fontSize = 12.sp
                         )
+                        DesktopCloudStatusCard("Cloud 1", primaryUploadStatus)
+                        DesktopCloudStatusCard("Cloud 2", secondaryUploadStatus)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
                                 chooseSecondaryBackup(secondaryZipPath)?.let {
@@ -838,7 +924,9 @@ private fun RiderNotesDesktopApp(
                             if (secondaryZipPath != null) {
                                 OutlinedButton(onClick = {
                                     DesktopDeviceIdentity.rememberSecondaryBackupPath(null)
+                                    DesktopDeviceIdentity.clearSecondaryCloudStatus()
                                     secondaryZipPath = null
+                                    secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
                                     status = "Cloud 2 mirror removed. Cloud 1 remains unchanged."
                                 }) { Text("Remove Cloud 2") }
                             }
@@ -851,6 +939,12 @@ private fun RiderNotesDesktopApp(
                             "Sync writes the same backup to both configured locations. Reading, " +
                                 "revision checks, and normal startup always use Cloud 1.",
                             fontSize = 12.sp
+                        )
+                        Text(
+                            "A green PC status confirms the synchronized folder was written. " +
+                                "Google Drive or OneDrive must also report Up to date before another device edits.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(status, color = MaterialTheme.colorScheme.primary)
                         syncObservation?.let { observation ->
@@ -3006,6 +3100,45 @@ private fun topicColor(name: String): Color = when (name.uppercase(Locale.ROOT))
     "BLUE" -> Color(0xFFE4F0FF)
     "PURPLE" -> Color(0xFFF1E7FF)
     else -> Color(0xFFF5F5F5)
+}
+
+@Composable
+private fun DesktopCloudStatusCard(
+    label: String,
+    status: DesktopDestinationStatus
+) {
+    val (icon, color) = when (status.state) {
+        DesktopDestinationSyncState.COMPLETED -> "✓" to Color(0xFF2E7D32)
+        DesktopDestinationSyncState.FAILED -> "✕" to Color(0xFFC62828)
+        DesktopDestinationSyncState.SYNCING -> "↥" to Color(0xFFD81B60)
+        DesktopDestinationSyncState.PENDING -> "!" to Color(0xFF8A6D00)
+        DesktopDestinationSyncState.NOT_CONFIGURED -> "○" to
+            MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val stateLabel = when (status.state) {
+        DesktopDestinationSyncState.COMPLETED -> "Folder updated"
+        DesktopDestinationSyncState.FAILED -> "Failed"
+        DesktopDestinationSyncState.SYNCING -> "Writing"
+        DesktopDestinationSyncState.PENDING -> "Pending"
+        DesktopDestinationSyncState.NOT_CONFIGURED -> "Not configured"
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.08f))
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Text(
+                "$icon $label: $stateLabel" +
+                    status.updatedAtEpochMs?.let { " · ${formatTime(it)}" }.orEmpty(),
+                color = color,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp
+            )
+            if (status.state != DesktopDestinationSyncState.NOT_CONFIGURED) {
+                Text(status.message, color = color, fontSize = 11.sp)
+            }
+        }
+    }
 }
 
 private fun formatTime(epochMs: Long): String =

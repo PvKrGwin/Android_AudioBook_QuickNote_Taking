@@ -29,6 +29,29 @@ object DeltaCloudTransport {
         destinations: List<Pair<CloudSyncManager.Destination, DocumentFile>>,
         checkpoint: File?
     ): Stats {
+        var uploaded = 0
+        var unchanged = 0
+        var checkpoints = 0
+        destinations.forEach { (_, root) ->
+            val stats = uploadDestination(context, root, checkpoint)
+            uploaded += stats.uploadedObjects
+            unchanged += stats.unchangedObjects
+            checkpoints += stats.checkpointUploads
+        }
+        acknowledgeUploaded(context)
+        return Stats(uploaded, unchanged, checkpoints)
+    }
+
+    /**
+     * Writes one destination without acknowledging the shared local journal. The worker uses
+     * this operation so Cloud 1 and Cloud 2 can report independent results while local changes
+     * remain pending until every configured destination succeeds.
+     */
+    fun uploadDestination(
+        context: Context,
+        root: DocumentFile,
+        checkpoint: File?
+    ): Stats {
         val entries = DeltaChangeJournal.entries(context)
         val canonical = entries.map { it.copy(pendingUpload = false) }
         val indexText = DeltaChangeJournal.encode(canonical)
@@ -36,66 +59,69 @@ object DeltaCloudTransport {
         var unchanged = 0
         var checkpoints = 0
 
-        destinations.forEach { (_, root) ->
-            val existingCheckpoint = root.findFile(FULL_BACKUP_NAME)
-            if (checkpoint != null || existingCheckpoint == null) {
-                val source = checkpoint
-                    ?: error("Cloud has no full checkpoint; create a fresh full backup first")
-                val target = existingCheckpoint
-                    ?: root.createFile("application/zip", FULL_BACKUP_NAME)
-                    ?: error("Could not create $FULL_BACKUP_NAME")
+        val existingCheckpoint = root.findFile(FULL_BACKUP_NAME)
+        if (checkpoint != null || existingCheckpoint == null) {
+            val source = checkpoint
+                ?: error("Cloud has no full checkpoint; create a fresh full backup first")
+            val target = existingCheckpoint
+                ?: root.createFile("application/zip", FULL_BACKUP_NAME)
+                ?: error("Could not create $FULL_BACKUP_NAME")
+            context.contentResolver.openOutputStream(target.uri, "wt").use { output ->
+                requireNotNull(output)
+                source.inputStream().use { it.copyTo(output) }
+            }
+            checkpoints += 1
+        }
+        val usingFreshCheckpoint = checkpoint != null
+        val objects = root.findFile(OBJECT_DIRECTORY)
+            ?: root.createDirectory(OBJECT_DIRECTORY)
+            ?: error("Could not create $OBJECT_DIRECTORY")
+        val writtenObjectNames = mutableSetOf<String>()
+        entries.asSequence()
+            .filter(DeltaChangeJournal.Entry::pendingUpload)
+            .map(DeltaChangeJournal.Entry::revision)
+            .filter {
+                it.operation == DeltaOperation.UPSERT &&
+                    it.sha256 != null && it.relativePath != null
+            }
+            .forEach { revision ->
+                if (usingFreshCheckpoint) {
+                    unchanged += 1
+                    return@forEach
+                }
+                val objectName = objectName(revision)
+                if (!writtenObjectNames.add(objectName)) {
+                    unchanged += 1
+                    return@forEach
+                }
+                val existing = objects.findFile(objectName)
+                val local = localFile(context, revision)
+                    ?: error("Local delta file is missing: ${revision.relativePath}")
+                val target = existing
+                    ?: objects.createFile("application/octet-stream", objectName)
+                    ?: error("Could not create delta object $objectName")
                 context.contentResolver.openOutputStream(target.uri, "wt").use { output ->
                     requireNotNull(output)
-                    source.inputStream().use { it.copyTo(output) }
+                    local.inputStream().use { it.copyTo(output) }
                 }
-                checkpoints += 1
+                uploaded += 1
             }
-            val usingFreshCheckpoint = checkpoint != null
-            val objects = root.findFile(OBJECT_DIRECTORY)
-                ?: root.createDirectory(OBJECT_DIRECTORY)
-                ?: error("Could not create $OBJECT_DIRECTORY")
-            val writtenObjectNames = mutableSetOf<String>()
-            entries.asSequence()
-                .filter(DeltaChangeJournal.Entry::pendingUpload)
-                .map(DeltaChangeJournal.Entry::revision)
-                .filter {
-                    it.operation == DeltaOperation.UPSERT &&
-                        it.sha256 != null && it.relativePath != null
-                }
-                .forEach { revision ->
-                    if (usingFreshCheckpoint) {
-                        unchanged += 1
-                        return@forEach
-                    }
-                    val objectName = objectName(revision)
-                    if (!writtenObjectNames.add(objectName)) {
-                        unchanged += 1
-                        return@forEach
-                    }
-                    val existing = objects.findFile(objectName)
-                    val local = localFile(context, revision)
-                        ?: error("Local delta file is missing: ${revision.relativePath}")
-                    val target = existing
-                        ?: objects.createFile("application/octet-stream", objectName)
-                        ?: error("Could not create delta object $objectName")
-                    context.contentResolver.openOutputStream(target.uri, "wt").use { output ->
-                        requireNotNull(output)
-                        local.inputStream().use { it.copyTo(output) }
-                    }
-                    uploaded += 1
-                }
-            writeText(context, root, INDEX_FILE, indexText)
-            if (usingFreshCheckpoint) {
-                // Every active file revision is now present inside the freshly uploaded
-                // checkpoint, so older immutable delta objects are safe to compact away.
-                objects.listFiles().forEach { it.delete() }
-            }
+        writeText(context, root, INDEX_FILE, indexText)
+        if (usingFreshCheckpoint) {
+            // Every active file revision is now present inside the freshly uploaded
+            // checkpoint, so older immutable delta objects are safe to compact away.
+            objects.listFiles().forEach { it.delete() }
         }
+        return Stats(uploaded, unchanged, checkpoints)
+    }
+
+    fun acknowledgeUploaded(context: Context) {
+        val canonical = DeltaChangeJournal.entries(context)
+            .map { it.copy(pendingUpload = false) }
         DeltaChangeJournal.acknowledge(
             context,
             canonical.mapTo(mutableSetOf()) { it.revision.revisionId }
         )
-        return Stats(uploaded, unchanged, checkpoints)
     }
 
     fun overlayRemoteOnBackup(

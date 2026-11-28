@@ -1941,7 +1941,7 @@ private fun DetectorScreen(
                         "⚠ Phone changes not uploaded · offline · tap to retry"
                     CloudSyncManager.SyncState.QUEUED -> "Upload queued…"
                     CloudSyncManager.SyncState.SYNCING -> "Uploading local changes…"
-                    CloudSyncManager.SyncState.FAILED -> "Upload failed · tap to retry"
+                    CloudSyncManager.SyncState.FAILED -> "Cloud upload incomplete · tap to retry"
                     CloudSyncManager.SyncState.COMPLETED -> "✓ Upload completed"
                     else -> ""
                 }
@@ -2202,6 +2202,10 @@ private fun DetectorScreen(
                                             "Cloud 1 (primary): $it"
                                         } ?: "Cloud 1 (primary): not selected"
                                     )
+                                    CloudDestinationStatus(
+                                        label = "Cloud 1",
+                                        status = cloudSyncStatus.value.primaryUpload
+                                    )
                                     val revisionFormatter = SimpleDateFormat(
                                         "dd MMM yyyy, h:mm a",
                                         Locale.getDefault()
@@ -2273,6 +2277,10 @@ private fun DetectorScreen(
                                             "Cloud 2 (secondary mirror): $it"
                                         } ?: "Cloud 2 (secondary mirror): not selected",
                                         fontWeight = FontWeight.SemiBold
+                                    )
+                                    CloudDestinationStatus(
+                                        label = "Cloud 2",
+                                        status = cloudSyncStatus.value.secondaryUpload
                                     )
                                     cloudSyncStatus.value.secondaryDestinationWebUrl?.let { webUrl ->
                                         TextButton(onClick = onOpenSecondaryCloudFolder) {
@@ -2356,7 +2364,7 @@ private fun DetectorScreen(
                                         CloudSyncManager.SyncState.OFFLINE_PENDING -> "Upload local changes — offline"
                                         CloudSyncManager.SyncState.QUEUED -> "Upload queued…"
                                         CloudSyncManager.SyncState.SYNCING -> "Uploading local changes…"
-                                        CloudSyncManager.SyncState.FAILED -> "Upload failed — retry"
+                                        CloudSyncManager.SyncState.FAILED -> "Retry incomplete cloud upload"
                                         CloudSyncManager.SyncState.COMPLETED -> "Upload completed"
                                         CloudSyncManager.SyncState.CLOUD_UPDATE_AVAILABLE -> "Cloud update available"
                                         CloudSyncManager.SyncState.DISABLED -> "Upload local changes"
@@ -3109,6 +3117,54 @@ private fun StatusCard(enabled: Boolean, onOpenSettings: () -> Unit) {
                 Button(onClick = onOpenSettings) {
                     Text("Open Accessibility settings")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudDestinationStatus(
+    label: String,
+    status: CloudSyncManager.DestinationStatus
+) {
+    val (icon, color) = when (status.state) {
+        CloudSyncManager.DestinationSyncState.COMPLETED -> "✓" to Color(0xFF2E7D32)
+        CloudSyncManager.DestinationSyncState.FAILED -> "✕" to Color(0xFFC62828)
+        CloudSyncManager.DestinationSyncState.SYNCING -> "↥" to Color(0xFFD81B60)
+        CloudSyncManager.DestinationSyncState.QUEUED -> "…" to Color(0xFFD81B60)
+        CloudSyncManager.DestinationSyncState.PENDING -> "!" to Color(0xFF8A6D00)
+        CloudSyncManager.DestinationSyncState.NOT_CONFIGURED -> "○" to
+            MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val stateLabel = when (status.state) {
+        CloudSyncManager.DestinationSyncState.COMPLETED -> "Completed"
+        CloudSyncManager.DestinationSyncState.FAILED -> "Failed"
+        CloudSyncManager.DestinationSyncState.SYNCING -> "Uploading"
+        CloudSyncManager.DestinationSyncState.QUEUED -> "Queued"
+        CloudSyncManager.DestinationSyncState.PENDING -> "Pending"
+        CloudSyncManager.DestinationSyncState.NOT_CONFIGURED -> "Not configured"
+    }
+    val updatedAt = status.updatedAtEpochMs?.let {
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(it))
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.08f))
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Text(
+                "$icon $label: $stateLabel${updatedAt?.let { " · $it" }.orEmpty()}",
+                color = color,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (status.message.isNotBlank() &&
+                status.state != CloudSyncManager.DestinationSyncState.NOT_CONFIGURED
+            ) {
+                Text(
+                    status.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = color
+                )
             }
         }
     }

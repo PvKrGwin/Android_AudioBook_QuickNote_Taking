@@ -7,6 +7,8 @@ import java.util.zip.ZipOutputStream
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class DesktopDeltaCloudTransportTest {
@@ -54,6 +56,36 @@ class DesktopDeltaCloudTransportTest {
                 .listFiles().orEmpty().isEmpty(),
             "a metadata-only edit must not duplicate baseline recordings"
         )
+    }
+
+    @Test
+    fun secondaryFailureIsReportedWhilePrimaryStoreRemainsAvailable() {
+        val root = createTempDirectory("rider-partial-cloud-").toFile()
+        val primary = File(root, "primary").apply { mkdirs() }
+        val zip = File(primary, "RiderNotes_Full_Backup.zip")
+        ZipOutputStream(zip.outputStream()).use { output ->
+            output.entry(
+                "library.json",
+                """{"version":2,"groups":[],"items":[],"placements":[],"colorLegend":{}}"""
+            )
+        }
+        val snapshot = BackupImporter.import(zip)
+        val entries = DesktopDeltaJournal.reconcile(snapshot)
+        val manifest = SyncManifestCodec.next(snapshot.syncManifest)
+        val blockedParent = File(root, "not-a-folder").apply { writeText("blocked") }
+        val impossibleSecondary = File(blockedParent, "RiderNotes_Full_Backup.zip")
+
+        val result = DesktopDeltaCloudTransport.publish(
+            snapshot = snapshot,
+            entries = entries,
+            manifest = manifest,
+            secondaryZip = impossibleSecondary
+        )
+
+        assertTrue(File(primary, DesktopDeltaCloudTransport.INDEX_FILE).isFile)
+        assertFalse(result.secondaryMirrored)
+        assertNotNull(result.secondaryError)
+        assertTrue(result.secondaryError!!.isNotBlank())
     }
 
     private fun sha256(file: File): String = MessageDigest.getInstance("SHA-256")
