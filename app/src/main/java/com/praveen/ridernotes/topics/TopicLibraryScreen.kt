@@ -110,6 +110,8 @@ fun TopicLibraryScreen(
     var searchQuery by remember { mutableStateOf("") }
     var toolsExpanded by remember { mutableStateOf(false) }
 
+    var selectedPlacementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingPointDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(readOnly) {
         if (readOnly) {
             dialog = null
@@ -121,8 +123,6 @@ fun TopicLibraryScreen(
             renameGroupTarget = null
         }
     }
-    var selectedPlacementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var pendingPointDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingItemId by remember { mutableStateOf<String?>(null) }
     var editTitle by remember { mutableStateOf("") }
     var editUrl by remember { mutableStateOf("") }

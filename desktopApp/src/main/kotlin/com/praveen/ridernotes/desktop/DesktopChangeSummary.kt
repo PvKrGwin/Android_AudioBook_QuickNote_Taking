@@ -21,7 +21,7 @@ object DesktopChangeSummaryBuilder {
         val oldNotes = base.notes.associateBy(DesktopNote::id)
         val newNotes = current.notes.associateBy(DesktopNote::id)
         (newNotes.keys - oldNotes.keys).sorted().forEach { id ->
-            newNotes[id]?.let { noteChanges += "Added ${note.label()}" }
+            newNotes[id]?.let { noteChanges += "Added ${it.label()}" }
         }
         (oldNotes.keys - newNotes.keys).sorted().forEach { id ->
             oldNotes[id]?.let { noteChanges += "Deleted ${it.label()}" }
