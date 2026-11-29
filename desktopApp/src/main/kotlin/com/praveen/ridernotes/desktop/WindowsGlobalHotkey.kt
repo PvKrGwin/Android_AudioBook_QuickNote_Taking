@@ -38,7 +38,7 @@ class WindowsGlobalHotkey(
             val message = WinUser.MSG()
             try {
                 while (running) {
-                    while (user32.PeekMessage(message, null, 0, 0, WinUser.PM_REMOVE)) {
+                    while (user32.PeekMessage(message, null, 0, 0, REMOVE_MESSAGE)) {
                         if (message.message == WinUser.WM_HOTKEY &&
                             message.wParam.toInt() == HOTKEY_ID
                         ) {
@@ -74,6 +74,7 @@ class WindowsGlobalHotkey(
     companion object {
         const val DISPLAY_SHORTCUT = "Ctrl+Alt+N"
         private const val HOTKEY_ID = 0x524E
+        private const val REMOVE_MESSAGE = 0x0001
         private const val POLL_INTERVAL_MS = 25L
         private const val REGISTER_TIMEOUT_SECONDS = 2L
 
