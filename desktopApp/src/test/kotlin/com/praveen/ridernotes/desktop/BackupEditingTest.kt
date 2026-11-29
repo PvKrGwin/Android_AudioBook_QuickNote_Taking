@@ -64,6 +64,79 @@ class BackupEditingTest {
     }
 
     @Test
+    fun acceptedAndroidIndexMirrorsWithoutCreatingFalsePcRevision() {
+        val temp = createTempDirectory("rider-notes-android-index-").toFile()
+        val primary = File(temp, "primary/RiderNotes_Full_Backup.zip")
+        primary.parentFile.mkdirs()
+        ZipOutputStream(primary.outputStream()).use { output ->
+            output.entry(
+                "library.json",
+                """{"version":2,"groups":[{"id":"g1","name":"Phone group","parentId":null,"order":0}],"items":[],"placements":[],"colorLegend":{}}"""
+            )
+            output.entry("rider_notes_backup.json", """{"formatVersion":1,"backupType":"FULL"}""")
+        }
+        val mobileManifest = SyncManifest(
+            revisionId = "android-revision",
+            parentRevisionId = "previous-revision",
+            modifiedAtEpochMs = 1_795_958_460_000L,
+            deviceId = "phone-id",
+            deviceName = "OPPO",
+            deviceType = "ANDROID"
+        )
+        SyncManifestCodec.write(File(primary.parentFile, SyncManifestCodec.SIBLING_FILE_NAME), mobileManifest)
+        DesktopDeltaJournal.write(
+            File(primary.parentFile, DesktopDeltaCloudTransport.INDEX_FILE),
+            listOf(
+                DesktopDeltaJournal.Entry(
+                    DeltaEntityRevision(
+                        entityId = "topic-group:g1",
+                        kind = DeltaEntityKind.TOPIC_GROUP,
+                        revisionId = "phone-entity-revision",
+                        parentRevisionId = null,
+                        modifiedAtEpochMs = mobileManifest.modifiedAtEpochMs,
+                        deviceId = mobileManifest.deviceId,
+                        deviceName = mobileManifest.deviceName,
+                        deviceType = mobileManifest.deviceType,
+                        operation = DeltaOperation.UPSERT,
+                        payloadJson = """{"id":"g1","name":"Phone group","parentId":null,"order":0}"""
+                    ),
+                    pendingUpload = false
+                )
+            )
+        )
+        val secondary = File(temp, "secondary/RiderNotes_Full_Backup.zip")
+        val previousSecondary = DesktopDeviceIdentity.secondaryBackupPath()
+        try {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(secondary.absolutePath)
+            val accepted = BackupImporter.import(primary)
+            // Simulate a serializer mismatch which local reconciliation would classify as a
+            // fresh PC edit. The accepted Cloud 1 index must still remain authoritative.
+            accepted.groups.single().let { group ->
+                File(accepted.libraryRoot, "library.json").writeText(
+                    """{"version":2,"groups":[{"id":"${group.id}","name":"${group.name}","order":0,"parentId":null}],"items":[],"placements":[],"colorLegend":{}}"""
+                )
+            }
+
+            val result = BackupPublisher.mirrorSecondaryFromPrimary(accepted)
+
+            assertTrue(result.secondaryMirrored)
+            assertEquals(null, result.secondaryError)
+            assertEquals(
+                mobileManifest.revisionId,
+                requireNotNull(BackupPublisher.remoteManifestFor(secondary)).revisionId
+            )
+            assertEquals(
+                "phone-entity-revision",
+                DesktopDeltaJournal.read(
+                    File(secondary.parentFile, DesktopDeltaCloudTransport.INDEX_FILE)
+                ).single().revision.revisionId
+            )
+        } finally {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(previousSecondary)
+        }
+    }
+
+    @Test
     fun secondaryOnlyRetryFallsBackToCloudOneWhenLocalDeltasAreFound() {
         val temp = createTempDirectory("rider-notes-secondary-fallback-").toFile()
         val primary = File(temp, "primary/RiderNotes_Full_Backup.zip")

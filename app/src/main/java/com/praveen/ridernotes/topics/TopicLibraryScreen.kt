@@ -78,7 +78,8 @@ fun TopicLibraryScreen(
     onSeekRecording: (Long) -> Unit,
     onStopPlayback: () -> Unit,
     onRefreshNotes: () -> Unit,
-    onGoToOriginalNote: (SavedVoiceNote) -> Unit
+    onGoToOriginalNote: (SavedVoiceNote) -> Unit,
+    readOnly: Boolean = false
 ) {
     val context = LocalContext.current
     var library by remember { mutableStateOf(TopicLibraryRepository.load(context)) }
@@ -108,6 +109,18 @@ fun TopicLibraryScreen(
     var showFilterColorDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var toolsExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(readOnly) {
+        if (readOnly) {
+            dialog = null
+            addMenuExpanded = false
+            groupActionTarget = null
+            actionPlacement = null
+            pendingPointDeleteIds = emptySet()
+            deleteGroupTarget = null
+            renameGroupTarget = null
+        }
+    }
     var selectedPlacementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingPointDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingItemId by remember { mutableStateOf<String?>(null) }
@@ -642,6 +655,15 @@ fun TopicLibraryScreen(
     }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (readOnly) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE5E5))) {
+                Text(
+                    "Read-only until the newer Cloud 1 revision is resolved. Browsing and playback remain available.",
+                    color = Color(0xFFC62828),
+                    modifier = Modifier.fillMaxWidth().padding(10.dp)
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (currentGroup != null) OutlinedButton(onClick = { currentGroupId = currentGroup.parentId }) { Text("← Back", fontSize = 11.sp) }
             Text(
@@ -691,30 +713,30 @@ fun TopicLibraryScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(onClick = { inputTitle = ""; dialog = "group" }) {
+                        Button(enabled = !readOnly, onClick = { inputTitle = ""; dialog = "group" }) {
                             Text(if (currentGroup == null) "+ Group" else "+ Subgroup", fontSize = 11.sp)
                         }
                         OutlinedButton(onClick = { onRefreshNotes(); refresh() }) {
                             Text("Refresh", fontSize = 11.sp)
                         }
                         if (currentGroup == null) {
-                            OutlinedButton(onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) {
+                            OutlinedButton(enabled = !readOnly, onClick = { restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) {
                                 Text("Restore backup", fontSize = 11.sp)
                             }
                         } else {
-                            OutlinedButton(onClick = { addMenuExpanded = true }) {
+                            OutlinedButton(enabled = !readOnly, onClick = { addMenuExpanded = true }) {
                                 Text("＋ Add point", fontSize = 11.sp)
                             }
                         }
                     }
                     if (currentGroup != null) {
-                        OutlinedButton(onClick = {
+                        OutlinedButton(enabled = !readOnly, onClick = {
                             renameGroupTarget = currentGroup
                             renameGroupName = currentGroup.name
                         }) {
                             Text("Rename folder", fontSize = 11.sp)
                         }
-                        TextButton(onClick = { legendExpanded = true }) {
+                        TextButton(enabled = !readOnly, onClick = { legendExpanded = true }) {
                             Text("🎨 Legend", fontSize = 11.sp)
                         }
                     }
@@ -764,7 +786,7 @@ fun TopicLibraryScreen(
                                 onClick = { selectedPlacementIds = emptySet() }
                             ) { Text("Clear", fontSize = 11.sp) }
                             Button(
-                                enabled = selectedPlacementIds.isNotEmpty(),
+                                enabled = !readOnly && selectedPlacementIds.isNotEmpty(),
                                 onClick = { pendingPointDeleteIds = selectedPlacementIds }
                             ) { Text("Delete selected", fontSize = 11.sp) }
                         }
@@ -801,7 +823,7 @@ fun TopicLibraryScreen(
         restoreStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
             items(childGroups, key = { "group-${it.id}" }) { group ->
-                Card(Modifier.fillMaxWidth().combinedClickable(onClick = { currentGroupId = group.id }, onLongClick = { groupActionTarget = group })) {
+                Card(Modifier.fillMaxWidth().combinedClickable(onClick = { currentGroupId = group.id }, onLongClick = { if (!readOnly) groupActionTarget = group })) {
                     Text("📁 ${group.name}", fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
                 }
             }
@@ -831,7 +853,7 @@ fun TopicLibraryScreen(
                     ),
                     modifier = Modifier.fillMaxWidth().combinedClickable(
                     onClick = { expandedPlacements = if (expanded) expandedPlacements - placement.id else expandedPlacements + placement.id },
-                    onLongClick = { actionPlacement = placement }
+                    onLongClick = { if (!readOnly) actionPlacement = placement }
                 )) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import com.praveen.ridernotes.input.BleButtonAccessibilityService
 import com.praveen.ridernotes.cloud.CloudSyncManager
 import com.praveen.ridernotes.cloud.CloudRevision
+import com.praveen.ridernotes.cloud.PendingChangeSummaryBuilder
 import com.praveen.ridernotes.cloud.SyncRevisionStore
 import com.praveen.ridernotes.input.ButtonEvent
 import com.praveen.ridernotes.input.ButtonEventStore
@@ -676,12 +677,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshSavedNotes() {
-        SavedVoiceNoteRepository.synchronizeYouTubeLinks(this)
+        if (SyncRevisionStore.pendingRemote(this) == null) {
+            SavedVoiceNoteRepository.synchronizeYouTubeLinks(this)
+        }
         savedNotes.value = SavedVoiceNoteRepository.load(this)
         topicNotes.value = SavedVoiceNoteRepository.load(this, includeTopicOnly = true)
     }
 
     private fun deleteNotes(notes: List<SavedVoiceNote>) {
+        if (blockWriteForPendingCloud("deleting notes")) return
         if (notes.any { it.audioFile.name == playingFileName.value }) {
             stopNotePlayback()
         }
@@ -920,6 +924,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun createFreshBackup() {
+        if (blockWriteForPendingCloud("creating a new backup")) return
         if (backupStatus.value.startsWith("Creating fresh full backup")) return
         backupStatus.value = "Creating fresh full backup… Please keep Rider Notes open."
         CloudSyncManager.requestFullCheckpointUpload(this)
@@ -1021,6 +1026,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun retryTranscription(note: SavedVoiceNote) {
+        if (blockWriteForPendingCloud("retrying transcription")) return
         backupStatus.value = ScribTranscriber.retry(this, note.audioFile)
         refreshSavedNotes()
     }
@@ -1144,10 +1150,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestImport() {
+        if (blockWriteForPendingCloud("importing a backup")) return
         importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
     }
 
     private fun importBackup(source: android.net.Uri) {
+        if (blockWriteForPendingCloud("importing a backup")) return
         var importedFiles = 0
         var importedNotes = 0
         try {
@@ -1253,6 +1261,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun setManualSourceLink(note: SavedVoiceNote, enteredUrl: String): Boolean {
+        if (blockWriteForPendingCloud("editing a media link")) return false
         val canonicalUrl = YouTubeSourceLink.canonicalUrl(note.sourceApp, enteredUrl)
         if (canonicalUrl == null) {
             backupStatus.value = "Please enter a valid ${note.sourceApp} video link."
@@ -1282,6 +1291,14 @@ class MainActivity : ComponentActivity() {
         } else {
             "This link is already saved for the title and channel."
         }
+        return true
+    }
+
+    private fun blockWriteForPendingCloud(action: String): Boolean {
+        val revision = SyncRevisionStore.pendingRemote(this) ?: return false
+        cloudConflict.value = revision
+        backupStatus.value =
+            "Read-only: resolve the newer cloud version from ${revision.deviceName} before $action"
         return true
     }
 
@@ -1469,8 +1486,11 @@ private fun DetectorScreen(
     val cloudWebLinkText = remember { mutableStateOf("") }
     val cloudWebLinkError = remember { mutableStateOf(false) }
     val addToTopicNote = remember { mutableStateOf<SavedVoiceNote?>(null) }
+    val showTopChanges = remember { mutableStateOf(false) }
     val notesSearchQuery = remember { mutableStateOf("") }
     val context = LocalContext.current
+    val cloudWriteLocked = cloudSyncStatus.value.pendingRemote != null ||
+        cloudSyncStatus.value.syncState == CloudSyncManager.SyncState.CLOUD_UPDATE_AVAILABLE
     val topicPickerLibrary = remember { mutableStateOf(TopicLibraryRepository.load(context)) }
     val topicPickerGroupId = remember { mutableStateOf<String?>(null) }
     val topicPickerCreatingFolder = remember { mutableStateOf(false) }
@@ -1656,11 +1676,13 @@ private fun DetectorScreen(
             onOpenSource = { onOpenSource(note) },
             onSearchSource = { onSearchSource(note) },
             onLongPress = {
-                topicPickerLibrary.value = TopicLibraryRepository.load(context)
-                topicPickerGroupId.value = null
-                topicPickerCreatingFolder.value = false
-                topicPickerNewFolderName.value = ""
-                addToTopicNote.value = note
+                if (!cloudWriteLocked) {
+                    topicPickerLibrary.value = TopicLibraryRepository.load(context)
+                    topicPickerGroupId.value = null
+                    topicPickerCreatingFolder.value = false
+                    topicPickerNewFolderName.value = ""
+                    addToTopicNote.value = note
+                }
             }
         )
     }
@@ -1680,6 +1702,7 @@ private fun DetectorScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (currentFolder != null) {
                         Button(
+                            enabled = !cloudWriteLocked,
                             onClick = {
                                 TopicLibraryRepository.addRecording(
                                     context, currentFolder.id, note.audioFile.name, note.title
@@ -1701,7 +1724,7 @@ private fun DetectorScreen(
                             label = { Text(if (currentFolder == null) "New main folder" else "New subfolder") }
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(enabled = folderNameAvailable, onClick = {
+                            Button(enabled = !cloudWriteLocked && folderNameAvailable, onClick = {
                                 if (topicPickerNewFolderName.value.isNotBlank()) {
                                     val created = TopicLibraryRepository.createGroup(
                                         context,
@@ -1725,7 +1748,7 @@ private fun DetectorScreen(
                             )
                         }
                     } else {
-                        TextButton(onClick = { topicPickerCreatingFolder.value = true }) {
+                        TextButton(enabled = !cloudWriteLocked, onClick = { topicPickerCreatingFolder.value = true }) {
                             Text(if (currentFolder == null) "+ New main folder" else "+ New subfolder")
                         }
                     }
@@ -1764,6 +1787,7 @@ private fun DetectorScreen(
             },
             confirmButton = {
                 TextButton(
+                    enabled = !cloudWriteLocked,
                     onClick = {
                         onDeleteNotes(selectedNotes)
                         selectedNotePaths.value = emptySet()
@@ -1843,6 +1867,7 @@ private fun DetectorScreen(
             },
             confirmButton = {
                 TextButton(
+                    enabled = !cloudWriteLocked,
                     onClick = {
                         if (onSetManualSourceLink(note, manualLinkText.value)) {
                             manualLinkTarget.value = null
@@ -1912,6 +1937,20 @@ private fun DetectorScreen(
                 }
             }
 
+            if (cloudWriteLocked) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE5E5))
+                ) {
+                    Text(
+                        "Read-only until the newer Cloud 1 revision is resolved. Reading, navigation and playback remain available.",
+                        color = Color(0xFFC62828),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.fillMaxWidth().padding(10.dp)
+                    )
+                }
+            }
+
             val topSyncState = cloudSyncStatus.value.syncState
             val showTopSyncAction = topSyncState in setOf(
                 CloudSyncManager.SyncState.RECOMMENDED,
@@ -1945,20 +1984,62 @@ private fun DetectorScreen(
                     CloudSyncManager.SyncState.COMPLETED -> "✓ Upload completed"
                     else -> ""
                 }
-                Button(
-                    onClick = onSyncNow,
-                    enabled = topSyncEnabled,
+                Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = topSyncColor,
-                        contentColor = if (topSyncState == CloudSyncManager.SyncState.OFFLINE_PENDING) {
-                            Color(0xFF1F1F1F)
-                        } else Color.White,
-                        disabledContainerColor = topSyncColor,
-                        disabledContentColor = Color.White
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = onSyncNow,
+                        enabled = topSyncEnabled,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = topSyncColor,
+                            contentColor = if (topSyncState == CloudSyncManager.SyncState.OFFLINE_PENDING) {
+                                Color(0xFF1F1F1F)
+                            } else Color.White,
+                            disabledContainerColor = topSyncColor,
+                            disabledContentColor = Color.White
+                        )
+                    ) {
+                        Text(topSyncLabel)
+                    }
+                    OutlinedButton(
+                        enabled = topSyncState in setOf(
+                            CloudSyncManager.SyncState.RECOMMENDED,
+                            CloudSyncManager.SyncState.FAILED
+                        ),
+                        onClick = { showTopChanges.value = !showTopChanges.value }
+                    ) {
+                        Text(if (showTopChanges.value) "▴" else "▾")
+                    }
+                }
+                if (showTopChanges.value && topSyncState in setOf(
+                        CloudSyncManager.SyncState.RECOMMENDED,
+                        CloudSyncManager.SyncState.FAILED
                     )
                 ) {
-                    Text(topSyncLabel)
+                    val changes = PendingChangeSummaryBuilder.build(context)
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1F3))
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("Changes waiting for upload", fontWeight = FontWeight.Bold)
+                            if (changes.isEmpty) Text("No visible Note or Topic change was found.")
+                            if (changes.notes.isNotEmpty()) {
+                                Text("Notes", fontWeight = FontWeight.SemiBold)
+                                changes.notes.forEach { Text("• $it") }
+                            }
+                            if (changes.topics.isNotEmpty()) {
+                                Text("Topics", fontWeight = FontWeight.SemiBold)
+                                changes.topics.forEach { Text("• $it") }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2623,7 +2704,7 @@ private fun DetectorScreen(
                                 selectedNotePaths.value = emptySet()
                                 onRefreshNotes()
                             }) { Text("Refresh") }
-                            OutlinedButton(onClick = onImportBackup) {
+                            OutlinedButton(enabled = !cloudWriteLocked, onClick = onImportBackup) {
                                 Text("Import backup")
                             }
                         }
@@ -2634,7 +2715,7 @@ private fun DetectorScreen(
                         ) {
                             Button(
                                 onClick = { onExportNotes(selectedNotes) },
-                                enabled = selectedNotes.isNotEmpty()
+                                enabled = !cloudWriteLocked && selectedNotes.isNotEmpty()
                             ) {
                                 Text("Export (${selectedNotes.size})")
                             }
@@ -2742,6 +2823,7 @@ private fun DetectorScreen(
                                                     }
                                                     if (YouTubeSourceLink.isSupportedSourceApp(source)) {
                                                         TextButton(
+                                                            enabled = !cloudWriteLocked,
                                                             onClick = {
                                                                 val target = titleNotes.first()
                                                                 manualLinkTarget.value = target
@@ -2811,7 +2893,9 @@ private fun DetectorScreen(
                             }
                             requestedOriginalNotePath.value = note.audioFile.absolutePath
                             selectedTab.value = 1
-                        }
+                        },
+                        readOnly = cloudSyncStatus.value.pendingRemote != null ||
+                            cloudSyncStatus.value.syncState == CloudSyncManager.SyncState.CLOUD_UPDATE_AVAILABLE
                     )
                 }
 

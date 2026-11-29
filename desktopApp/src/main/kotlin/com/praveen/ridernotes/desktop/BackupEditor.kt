@@ -18,6 +18,7 @@ data class CapturedMedia(
 
 object BackupEditor {
     fun deleteNotes(snapshot: BackupSnapshot, noteIds: Set<String>): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         val existingIds = snapshot.notes.mapTo(mutableSetOf()) { it.id }
         val targets = noteIds.intersect(existingIds)
         if (targets.isEmpty()) return snapshot
@@ -39,6 +40,7 @@ object BackupEditor {
         media: CapturedMedia,
         noteText: String
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         require(noteText.isNotBlank()) { "The note is empty" }
         DesktopUndoStore.capture(snapshot)
         val inheritedUrl = DesktopYouTubeLinks.canonicalUrl(media.sourceApp, media.sourceUrl)
@@ -100,6 +102,7 @@ object BackupEditor {
         media: CapturedMedia,
         sourceUrl: String
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         val canonical = DesktopYouTubeLinks.canonicalUrl(media.sourceApp, sourceUrl)
             ?: return snapshot
         val matchingIds = snapshot.notes.asSequence()
@@ -125,6 +128,7 @@ object BackupEditor {
     }
 
     fun createGroup(snapshot: BackupSnapshot, name: String, parentId: String?): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         val trimmedName = name.trim()
         require(trimmedName.isNotBlank()) { "Folder name is empty" }
         require(isGroupNameAvailable(snapshot, trimmedName, parentId)) {
@@ -142,6 +146,7 @@ object BackupEditor {
     }
 
     fun renameGroup(snapshot: BackupSnapshot, groupId: String, name: String): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         val trimmedName = name.trim()
         require(trimmedName.isNotBlank()) { "Folder name is empty" }
         val existing = snapshot.groups.firstOrNull { it.id == groupId } ?: return snapshot
@@ -173,6 +178,7 @@ object BackupEditor {
     }
 
     fun deleteGroup(snapshot: BackupSnapshot, groupId: String): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         DesktopUndoStore.capture(snapshot)
         val ids = mutableSetOf(groupId)
         do {
@@ -197,6 +203,7 @@ object BackupEditor {
         text: String,
         richText: String? = null
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         DesktopUndoStore.capture(snapshot)
         return addPoint(
             snapshot,
@@ -215,6 +222,7 @@ object BackupEditor {
         url: String,
         notes: String? = null
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         DesktopUndoStore.capture(snapshot)
         return addPoint(
             snapshot,
@@ -232,6 +240,7 @@ object BackupEditor {
         source: File,
         notes: String? = null
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         require(source.isFile) { "Attachment was not found" }
         DesktopUndoStore.capture(snapshot)
         val itemId = id()
@@ -254,6 +263,7 @@ object BackupEditor {
         groupId: String,
         note: DesktopNote
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         DesktopUndoStore.capture(snapshot)
         val audioName = note.audioFile?.name ?: "${note.id}.m4a".also { name ->
             File(snapshot.extractedRoot, "recordings/$name").apply {
@@ -277,6 +287,7 @@ object BackupEditor {
         placementId: String,
         targetGroupId: String
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         val source = snapshot.placements.firstOrNull { it.id == placementId } ?: return snapshot
         require(snapshot.groups.any { it.id == targetGroupId }) { "Topic folder no longer exists" }
         if (snapshot.placements.any { it.itemId == source.itemId && it.groupId == targetGroupId }) {
@@ -295,6 +306,7 @@ object BackupEditor {
     }
 
     fun removePlacements(snapshot: BackupSnapshot, placementIds: Set<String>): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         val existingIds = snapshot.placements.mapTo(mutableSetOf()) { it.id }
         val targets = placementIds.intersect(existingIds)
         if (targets.isEmpty()) return snapshot
@@ -310,6 +322,7 @@ object BackupEditor {
     }
 
     fun movePlacement(snapshot: BackupSnapshot, placementId: String, delta: Int): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         DesktopUndoStore.capture(snapshot)
         val selected = snapshot.placements.firstOrNull { it.id == placementId } ?: return snapshot
         val siblings = snapshot.placements.filter { it.groupId == selected.groupId }
@@ -330,6 +343,7 @@ object BackupEditor {
         important: Boolean? = null,
         color: String? = null
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         return updatePlacements(snapshot, setOf(placementId), important, color)
     }
 
@@ -339,6 +353,7 @@ object BackupEditor {
         important: Boolean? = null,
         color: String? = null
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         val existingIds = snapshot.placements.mapTo(mutableSetOf()) { it.id }
         val targets = placementIds.intersect(existingIds)
         if (targets.isEmpty()) return snapshot
@@ -355,6 +370,7 @@ object BackupEditor {
     }
 
     fun updateLegend(snapshot: BackupSnapshot, color: String, meaning: String): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         DesktopUndoStore.capture(snapshot)
         val legend = snapshot.colorLegend.toMutableMap()
         if (meaning.isBlank()) legend.remove(color) else legend[color] = meaning.trim()
@@ -366,6 +382,7 @@ object BackupEditor {
         itemId: String,
         notes: String
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         if (snapshot.items.none { it.id == itemId }) return snapshot
         DesktopUndoStore.capture(snapshot)
         val normalized = notes.trim().takeIf(String::isNotBlank)
@@ -388,6 +405,7 @@ object BackupEditor {
         linkUrl: String? = null,
         richText: String? = null
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         if (snapshot.items.none { it.id == itemId }) return snapshot
         DesktopUndoStore.capture(snapshot)
         return saveLibrary(snapshot, items = snapshot.items.map { item ->
@@ -408,6 +426,7 @@ object BackupEditor {
         itemId: String,
         source: File
     ): BackupSnapshot {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot
         require(source.isFile) { "Replacement attachment was not found" }
         val item = snapshot.items.firstOrNull { it.id == itemId && it.type == "ATTACHMENT" }
             ?: return snapshot

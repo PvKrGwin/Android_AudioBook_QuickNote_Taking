@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -160,6 +161,7 @@ private fun RiderNotesDesktopApp(
     var syncSucceeded by remember { mutableStateOf(false) }
     var undoReturnsDirty by remember { mutableStateOf(false) }
     var showSyncPrompt by remember { mutableStateOf(false) }
+    var showPendingChanges by remember { mutableStateOf(false) }
     var showMediaNoteDialog by remember { mutableStateOf(false) }
     var mediaDraft by remember { mutableStateOf<CapturedMedia?>(null) }
     var mediaNoteText by remember { mutableStateOf("") }
@@ -198,6 +200,9 @@ private fun RiderNotesDesktopApp(
     var pendingRestoreSource by remember { mutableStateOf<DesktopCloudDestination?>(null) }
     val audioPlayer = remember { DesktopAudioPlayer() }
     DisposableEffect(audioPlayer) { onDispose { audioPlayer.close() } }
+    val cloudWriteLocked = syncObservation?.health == DesktopSyncHealth.NEW_CLOUD_VERSION
+    SideEffect { DesktopWriteGate.readOnly = cloudWriteLocked }
+    DisposableEffect(Unit) { onDispose { DesktopWriteGate.readOnly = false } }
 
     fun loadBackup(zip: File): Boolean {
         var loaded = false
@@ -321,6 +326,11 @@ private fun RiderNotesDesktopApp(
     }
 
     fun markChanged(updated: BackupSnapshot) {
+        if (DesktopWriteGate.readOnly) {
+            showCloudChangeDialog = true
+            status = "Read-only until the newer Cloud 1 revision is resolved"
+            return
+        }
         secondaryRetryOnly = false
         undoReturnsDirty = dirty
         syncSucceeded = false
@@ -988,6 +998,12 @@ private fun RiderNotesDesktopApp(
                         }
                     )
                 }
+                TextButton(
+                    enabled = dirty,
+                    onClick = { showPendingChanges = !showPendingChanges }
+                ) {
+                    Text(if (showPendingChanges) "▴ Changes" else "▾ Changes")
+                }
                 if (WindowsStartupManager.isSupported()) {
                     OutlinedButton(onClick = {
                         val target = !startupEnabled
@@ -1005,6 +1021,39 @@ private fun RiderNotesDesktopApp(
                 }
             }
             Spacer(Modifier.height(6.dp))
+            if (showPendingChanges && dirty) {
+                val changes = DesktopChangeSummaryBuilder.build(baseSnapshot, snapshot)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1F3)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("Changes waiting for synchronization", fontWeight = FontWeight.Bold)
+                        if (changes.isEmpty) {
+                            Text(
+                                if (secondaryRetryOnly) {
+                                    "No content changes — Cloud 2 mirror repair is waiting."
+                                } else {
+                                    "The local revision metadata changed; no visible Note or Topic difference was found."
+                                },
+                                fontSize = 12.sp
+                            )
+                        }
+                        if (changes.notes.isNotEmpty()) {
+                            Text("Notes", fontWeight = FontWeight.SemiBold)
+                            changes.notes.forEach { Text("• $it", fontSize = 12.sp) }
+                        }
+                        if (changes.topics.isNotEmpty()) {
+                            Text("Topics", fontWeight = FontWeight.SemiBold)
+                            changes.topics.forEach { Text("• $it", fontSize = 12.sp) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             if (snapshot == null) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE5E5)),
@@ -1173,6 +1222,29 @@ private fun RiderNotesDesktopApp(
                 }
             }
             Spacer(Modifier.height(5.dp))
+
+            if (cloudWriteLocked) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE5E5)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Read-only: a newer Cloud 1 revision must be resolved. Reading, navigation and playback remain available.",
+                            color = Color(0xFFC62828),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(onClick = { showCloudChangeDialog = true }) {
+                            Text("Review")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(5.dp))
+            }
 
             TabRow(selectedTabIndex = selectedTab) {
                 Tab(

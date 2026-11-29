@@ -89,9 +89,16 @@ object BackupPublisher {
         require(remote.revisionId == acceptedManifest.revisionId) {
             "Cloud 1 changed while it was being accepted. Reload the newest cloud version before mirroring Cloud 2."
         }
-        val entries = DesktopDeltaJournal.reconcile(snapshot)
-        require(entries.none { it.pendingUpload }) {
-            "The accepted copy contains unpublished PC changes; use normal Sync now instead"
+        // The Cloud 1 index is the canonical state of an accepted remote revision. Re-running
+        // local reconciliation here can create false PC changes when Android and Windows
+        // serialize an otherwise equivalent entity slightly differently. That used to reject
+        // the automatic Cloud 2 mirror and could create a needless PC revision on retry.
+        val primaryIndex = File(source.parentFile, DesktopDeltaCloudTransport.INDEX_FILE)
+        val entries = if (primaryIndex.isFile) {
+            DesktopDeltaJournal.read(primaryIndex).map { it.copy(pendingUpload = false) }
+        } else {
+            // Legacy checkpoint without a delta index: establish a non-pending mirror baseline.
+            DesktopDeltaJournal.reconcile(snapshot).map { it.copy(pendingUpload = false) }
         }
         val deltaResult = DesktopDeltaCloudTransport.publish(
             snapshot = snapshot,
@@ -102,7 +109,7 @@ object BackupPublisher {
         )
         DesktopDeltaJournal.write(
             File(snapshot.extractedRoot, DesktopDeltaJournal.FILE_NAME),
-            entries.map { it.copy(pendingUpload = false) }
+            entries
         )
         DesktopDeviceIdentity.rememberBackupPath(source.absolutePath)
         val secondary = DesktopDeviceIdentity.secondaryBackupPath()
