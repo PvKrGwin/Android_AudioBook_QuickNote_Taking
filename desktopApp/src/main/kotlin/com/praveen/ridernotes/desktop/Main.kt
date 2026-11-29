@@ -66,6 +66,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import kotlinx.coroutines.delay
 import java.awt.Desktop
+import java.awt.Frame
 import java.awt.Image
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -129,6 +130,19 @@ fun main() = application {
         visible = windowVisible,
         title = "Rider Notes PC"
     ) {
+        LaunchedEffect(windowVisible, mediaNoteRequest) {
+            if (windowVisible && mediaNoteRequest > 0) {
+                // Showing a hidden Compose window does not necessarily activate it on
+                // Windows. Restore it first, then briefly use always-on-top while
+                // requesting focus so a global-hotkey note appears above the current
+                // media application instead of silently opening behind it.
+                window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
+                window.isAlwaysOnTop = true
+                window.toFront()
+                window.requestFocus()
+                window.isAlwaysOnTop = false
+            }
+        }
         LaunchedEffect(window, appIcon) {
             // AWT safely decodes this icon for the title bar/taskbar. Using Compose's
             // painterResource here caused Skia to reject the same packaged artwork.
