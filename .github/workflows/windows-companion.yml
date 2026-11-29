@@ -8,6 +8,7 @@ on:
       - milestone-12-bidirectional-companion-sync
       - milestone-13-delta-sync-foundation
       - milestone-14-conflict-readonly-change-preview
+      - milestone-14-conflict-readonly-change-preview
     paths:
       - "app/**"
       - "desktopApp/**"
