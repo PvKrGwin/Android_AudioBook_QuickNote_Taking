@@ -34,6 +34,12 @@ only missing objects.
 - When the PC accepts a newer Cloud 1 revision during startup, Reload cloud version, Use cloud,
   or replacement from Cloud 1, it immediately compares and repairs Cloud 2 from that accepted
   revision. This follow-up is Cloud-2-only: it never advances or rewrites Cloud 1.
+- PC automatic Cloud 2 mirroring is enabled by default and can be disabled with its Backup &
+  cloud checkbox when both the Android and PC apps have independent direct Cloud 2 access.
+- The Windows companion registers **Ctrl+Alt+N** as a global Add media note shortcut, including
+  while its window is minimized to the notification area.
+- Each newly detected Cloud 1 revision produces at most one tray notification. Loading, merging,
+  publishing, or explicitly postponing that revision acknowledges it and stops repeated alerts.
 - Cloud 1 and Cloud 2 keep independent persistent upload states. A partial failure identifies
   the failed destination, leaves the overall sync incomplete, and keeps a safe retry available.
   Cloud 1 still completes when only Cloud 2 is unavailable.

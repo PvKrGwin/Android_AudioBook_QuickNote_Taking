@@ -55,6 +55,14 @@ object DesktopDeviceIdentity {
         preferences.flush()
     }
 
+    fun automaticCloud2MirrorEnabled(): Boolean =
+        preferences.getBoolean(KEY_AUTOMATIC_CLOUD_2_MIRROR, true)
+
+    fun rememberAutomaticCloud2MirrorEnabled(enabled: Boolean) {
+        preferences.putBoolean(KEY_AUTOMATIC_CLOUD_2_MIRROR, enabled)
+        preferences.flush()
+    }
+
     fun primaryCloudStatus(): DesktopDestinationStatus = cloudStatus(PRIMARY)
 
     fun secondaryCloudStatus(): DesktopDestinationStatus =
@@ -118,6 +126,7 @@ object DesktopDeviceIdentity {
     private const val KEY_DEVICE_NAME = "device_name"
     private const val KEY_BACKUP_PATH = "backup_path"
     private const val KEY_SECONDARY_BACKUP_PATH = "secondary_backup_path"
+    private const val KEY_AUTOMATIC_CLOUD_2_MIRROR = "automatic_cloud_2_mirror"
     private const val PRIMARY = "primary"
     private const val SECONDARY = "secondary"
 }

@@ -92,6 +92,7 @@ fun main() = application {
     var windowVisible by remember { mutableStateOf(true) }
     var mediaNoteRequest by remember { mutableStateOf(0) }
     var trayAvailable by remember { mutableStateOf(false) }
+    var globalHotkeyAvailable by remember { mutableStateOf(false) }
     val tray = remember {
         DesktopTrayController(
             onOpen = { windowVisible = true },
@@ -105,6 +106,16 @@ fun main() = application {
     DisposableEffect(Unit) {
         trayAvailable = runCatching { tray.install() }.getOrDefault(false)
         onDispose { tray.close() }
+    }
+    val globalHotkey = remember {
+        WindowsGlobalHotkey {
+            windowVisible = true
+            mediaNoteRequest += 1
+        }
+    }
+    DisposableEffect(Unit) {
+        globalHotkeyAvailable = runCatching { globalHotkey.install() }.getOrDefault(false)
+        onDispose { globalHotkey.close() }
     }
     val appIcon = remember {
         requireNotNull(object {}.javaClass.getResourceAsStream("/rider_notes_logo.png")).use {
@@ -124,7 +135,7 @@ fun main() = application {
             window.iconImage = appIcon
         }
         MaterialTheme {
-            RiderNotesDesktopApp(mediaNoteRequest, tray, appIcon)
+            RiderNotesDesktopApp(mediaNoteRequest, tray, appIcon, globalHotkeyAvailable)
         }
     }
 }
@@ -133,7 +144,8 @@ fun main() = application {
 private fun RiderNotesDesktopApp(
     externalMediaNoteRequest: Int,
     tray: DesktopTrayController,
-    appIcon: BufferedImage
+    appIcon: BufferedImage,
+    globalHotkeyAvailable: Boolean
 ) {
     var snapshot by remember { mutableStateOf<BackupSnapshot?>(null) }
     var baseSnapshot by remember { mutableStateOf<BackupSnapshot?>(null) }
@@ -161,13 +173,16 @@ private fun RiderNotesDesktopApp(
     var deferredMediaNoteRequest by remember { mutableStateOf(false) }
     var syncObservation by remember { mutableStateOf<DesktopSyncObservation?>(null) }
     var showCloudChangeDialog by remember { mutableStateOf(false) }
-    var dismissedCloudRevision by remember { mutableStateOf<String?>(null) }
+    val revisionNotifications = remember { DesktopRevisionNotificationGate() }
     var showOfflineEditWarning by remember { mutableStateOf(false) }
     var pendingOfflineSnapshot by remember { mutableStateOf<BackupSnapshot?>(null) }
     var offlineEditAcknowledged by remember { mutableStateOf(false) }
     var startupEnabled by remember { mutableStateOf(WindowsStartupManager.isEnabled()) }
     var secondaryZipPath by remember {
         mutableStateOf(DesktopDeviceIdentity.secondaryBackupPath())
+    }
+    var automaticCloud2MirrorEnabled by remember {
+        mutableStateOf(DesktopDeviceIdentity.automaticCloud2MirrorEnabled())
     }
     var primaryUploadStatus by remember {
         mutableStateOf(DesktopDeviceIdentity.primaryCloudStatus())
@@ -205,6 +220,7 @@ private fun RiderNotesDesktopApp(
                 showSyncPrompt = false
                 showMediaNoteDialog = false
                 syncObservation = DesktopSyncMonitor.inspect(it)
+                revisionNotifications.acknowledge(it.syncManifest?.revisionId)
                 DesktopDeviceIdentity.rememberBackupPath(zip.absolutePath)
                 status = "Loaded ${it.notes.size} notes and ${it.groups.size} topic folders from ${zip.name}"
             }
@@ -223,6 +239,13 @@ private fun RiderNotesDesktopApp(
         )
         primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
         if (secondaryZipPath.isNullOrBlank()) return
+        if (!automaticCloud2MirrorEnabled) {
+            secondaryRetryOnly = false
+            dirty = false
+            localChangedAt = null
+            status = "Cloud 1 loaded. Automatic Cloud 2 mirroring is off; Cloud 2 remains independently managed."
+            return
+        }
 
         DesktopDeviceIdentity.rememberSecondaryCloudStatus(
             DesktopDestinationSyncState.SYNCING,
@@ -269,6 +292,7 @@ private fun RiderNotesDesktopApp(
                         "Cloud 1 was loaded and Cloud 2 already matches it; " +
                             "verify both provider clients report Up to date"
                 }
+                revisionNotifications.acknowledge(mirrored.syncManifest?.revisionId)
                 syncObservation = DesktopSyncMonitor.inspect(mirrored)
                 tray.notify(
                     if (result.secondaryError == null) {
@@ -384,6 +408,8 @@ private fun RiderNotesDesktopApp(
                 undoReturnsDirty = false
                 DesktopUndoStore.clear()
                 showSyncPrompt = false
+                showCloudChangeDialog = false
+                revisionNotifications.acknowledge(published.syncManifest?.revisionId)
                 DesktopDeviceIdentity.rememberPrimaryCloudStatus(
                     DesktopDestinationSyncState.COMPLETED,
                     if (!result.primaryUpdated) {
@@ -572,13 +598,8 @@ private fun RiderNotesDesktopApp(
             val current = snapshot ?: continue
             val observation = DesktopSyncMonitor.inspect(current)
             syncObservation = observation
-            val revisionKey = observation.remoteRevision?.revisionId
-                ?: if (observation.health == DesktopSyncHealth.NEW_CLOUD_VERSION) {
-                    "zip:${current.sourceZip.lastModified()}:${current.sourceZip.length()}"
-                } else null
-            if (observation.health == DesktopSyncHealth.NEW_CLOUD_VERSION &&
-                revisionKey != dismissedCloudRevision
-            ) {
+            val revisionKey = DesktopRevisionNotificationGate.revisionKey(observation, current)
+            if (revisionNotifications.shouldNotify(observation.health, revisionKey)) {
                 showCloudChangeDialog = true
                 tray.notify("New Rider Notes backup", observation.message)
             }
@@ -711,7 +732,11 @@ private fun RiderNotesDesktopApp(
         AlertDialog(
             onDismissRequest = {
                 if (!deferredMediaNoteRequest) {
-                    dismissedCloudRevision = observation?.remoteRevision?.revisionId
+                    revisionNotifications.acknowledge(
+                        observation?.let { current ->
+                            snapshot?.let { DesktopRevisionNotificationGate.revisionKey(current, it) }
+                        }
+                    )
                     showCloudChangeDialog = false
                 }
             },
@@ -788,7 +813,13 @@ private fun RiderNotesDesktopApp(
                         }) { Text("Keep PC as base") }
                     } else if (!deferredMediaNoteRequest) {
                         TextButton(onClick = {
-                            dismissedCloudRevision = observation?.remoteRevision?.revisionId
+                            revisionNotifications.acknowledge(
+                                observation?.let { current ->
+                                    snapshot?.let {
+                                        DesktopRevisionNotificationGate.revisionKey(current, it)
+                                    }
+                                }
+                            )
                             showCloudChangeDialog = false
                         }) { Text("Later") }
                     }
@@ -902,10 +933,21 @@ private fun RiderNotesDesktopApp(
                     },
                     modifier = Modifier.width(94.dp).height(76.dp)
                 )
-                OutlinedButton(
-                    enabled = snapshot != null,
-                    onClick = ::requestMediaNote
-                ) { Text("✎ Add media note") }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    OutlinedButton(
+                        enabled = snapshot != null,
+                        onClick = ::requestMediaNote
+                    ) { Text("✎ Add media note") }
+                    Text(
+                        if (globalHotkeyAvailable) {
+                            WindowsGlobalHotkey.DISPLAY_SHORTCUT
+                        } else {
+                            "Shortcut unavailable"
+                        },
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 OutlinedButton(
                     enabled = DesktopUndoStore.canUndo(snapshot),
                     onClick = {
@@ -1030,6 +1072,36 @@ private fun RiderNotesDesktopApp(
                             "Cloud 2 mirror: ${secondaryZipPath ?: "Not configured"}",
                             fontSize = 12.sp
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Checkbox(
+                                checked = automaticCloud2MirrorEnabled,
+                                onCheckedChange = { enabled ->
+                                    automaticCloud2MirrorEnabled = enabled
+                                    DesktopDeviceIdentity.rememberAutomaticCloud2MirrorEnabled(enabled)
+                                    if (!enabled && secondaryRetryOnly) {
+                                        secondaryRetryOnly = false
+                                        dirty = false
+                                        localChangedAt = null
+                                    }
+                                    status = if (enabled) {
+                                        "PC automatic Cloud 2 mirroring enabled."
+                                    } else {
+                                        "PC automatic Cloud 2 mirroring disabled; both apps manage Cloud 2 independently."
+                                    }
+                                }
+                            )
+                            Column {
+                                Text("Automatically mirror accepted Cloud 1 revisions to Cloud 2")
+                                Text(
+                                    "Recommended and enabled by default. Turn off when mobile has direct Cloud 2 access.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                         DesktopCloudStatusCard("Cloud 1", primaryUploadStatus)
                         DesktopCloudStatusCard("Cloud 2", secondaryUploadStatus)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

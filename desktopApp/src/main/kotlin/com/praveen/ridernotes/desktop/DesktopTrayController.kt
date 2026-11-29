@@ -20,7 +20,9 @@ class DesktopTrayController(
     fun install(): Boolean {
         if (!SystemTray.isSupported()) return false
         val menu = PopupMenu().apply {
-            add(MenuItem("Add media note").apply { addActionListener { onAddMediaNote() } })
+            add(MenuItem("Add media note (Ctrl+Alt+N)").apply {
+                addActionListener { onAddMediaNote() }
+            })
             add(MenuItem("Open Rider Notes").apply { addActionListener { onOpen() } })
             addSeparator()
             add(MenuItem("Exit").apply { addActionListener { onExit() } })
