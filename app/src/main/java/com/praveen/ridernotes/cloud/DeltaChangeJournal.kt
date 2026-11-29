@@ -18,7 +18,8 @@ object DeltaChangeJournal {
 
     data class Entry(
         val revision: DeltaEntityRevision,
-        val pendingUpload: Boolean
+        val pendingUpload: Boolean,
+        val summary: String? = null
     )
 
     @Synchronized
@@ -27,7 +28,8 @@ object DeltaChangeJournal {
         entityId: String,
         kind: DeltaEntityKind,
         payloadJson: String,
-        relativePath: String? = null
+        relativePath: String? = null,
+        summary: String? = null
     ): DeltaEntityRevision? = runCatching {
         record(
             context = context,
@@ -37,7 +39,8 @@ object DeltaChangeJournal {
             relativePath = relativePath,
             sizeBytes = payloadJson.toByteArray(Charsets.UTF_8).size.toLong(),
             sha256 = DeltaContentHash.sha256(payloadJson),
-            payloadJson = payloadJson
+            payloadJson = payloadJson,
+            summary = summary
         )
     }.getOrNull()
 
@@ -47,7 +50,8 @@ object DeltaChangeJournal {
         entityId: String,
         kind: DeltaEntityKind,
         file: File,
-        relativePath: String
+        relativePath: String,
+        summary: String? = null
     ): DeltaEntityRevision? {
         if (!file.isFile) return null
         return runCatching {
@@ -59,7 +63,8 @@ object DeltaChangeJournal {
                 relativePath = relativePath,
                 sizeBytes = file.length(),
                 sha256 = DeltaContentHash.sha256(file),
-                payloadJson = null
+                payloadJson = null,
+                summary = summary
             )
         }.getOrNull()
     }
@@ -69,7 +74,8 @@ object DeltaChangeJournal {
         context: Context,
         entityId: String,
         kind: DeltaEntityKind,
-        relativePath: String? = null
+        relativePath: String? = null,
+        summary: String? = null
     ): DeltaEntityRevision? = runCatching {
         record(
             context = context,
@@ -79,7 +85,8 @@ object DeltaChangeJournal {
             relativePath = relativePath,
             sizeBytes = null,
             sha256 = null,
-            payloadJson = null
+            payloadJson = null,
+            summary = summary
         )
     }.getOrNull()
 
@@ -95,6 +102,9 @@ object DeltaChangeJournal {
     fun pending(context: Context): List<DeltaEntityRevision> = read(context)
         .filter(Entry::pendingUpload)
         .map(Entry::revision)
+
+    @Synchronized
+    fun pendingEntries(context: Context): List<Entry> = read(context).filter(Entry::pendingUpload)
 
     @Synchronized
     fun acknowledge(context: Context, revisionIds: Set<String>) {
@@ -121,7 +131,14 @@ object DeltaChangeJournal {
             after.groups.associateBy(TopicGroup::id),
             DeltaEntityKind.TOPIC_GROUP,
             { "topic-group:$it" },
-            ::groupPayload
+            ::groupPayload,
+            { old, new -> when {
+                old == null -> "Folder added: ${new?.name.orEmpty()}"
+                new == null -> "Folder deleted: ${old.name}"
+                old.name != new.name -> "Folder renamed: ${old.name} → ${new.name}"
+                old.parentId != new.parentId -> "Folder moved: ${new.name}"
+                else -> "Folder updated: ${new.name}"
+            } }
         )
         reconcile(
             context,
@@ -129,7 +146,12 @@ object DeltaChangeJournal {
             after.items.associateBy(TopicItem::id),
             DeltaEntityKind.TOPIC_ITEM,
             { "topic-item:$it" },
-            ::itemPayload
+            ::itemPayload,
+            { old, new -> when {
+                old == null -> "Point added: ${new?.title.orEmpty()}"
+                new == null -> "Point deleted: ${old.title}"
+                else -> "Point updated: ${new.title}"
+            } }
         )
         reconcile(
             context,
@@ -137,7 +159,22 @@ object DeltaChangeJournal {
             after.placements.associateBy(TopicPlacement::id),
             DeltaEntityKind.TOPIC_PLACEMENT,
             { "topic-placement:$it" },
-            ::placementPayload
+            ::placementPayload,
+            { old, new ->
+                val item = (new ?: old)?.itemId?.let { id ->
+                    after.items.firstOrNull { it.id == id } ?: before.items.firstOrNull { it.id == id }
+                }
+                val title = item?.title ?: "Topic point"
+                when {
+                    old == null -> "Point placed: $title"
+                    new == null -> "Placement deleted: $title"
+                    old.important != new.important -> if (new.important) "Starred: $title" else "Unstarred: $title"
+                    old.color != new.color -> "Highlight changed: $title → ${new.color}"
+                    old.groupId != new.groupId -> "Point moved: $title"
+                    old.order != new.order -> "Point reordered: $title"
+                    else -> "Placement updated: $title"
+                }
+            }
         )
 
         val legendKeys = before.colorLegend.keys + after.colorLegend.keys
@@ -149,13 +186,15 @@ object DeltaChangeJournal {
                 new == null && old != null -> recordDelete(
                     context,
                     entityId,
-                    DeltaEntityKind.TOPIC_LEGEND
+                    DeltaEntityKind.TOPIC_LEGEND,
+                    summary = "Colour legend removed: $color"
                 )
                 new != null && new != old -> recordPayload(
                     context,
                     entityId,
                     DeltaEntityKind.TOPIC_LEGEND,
-                    JSONObject().put("color", color.uppercase()).put("meaning", new).toString()
+                    JSONObject().put("color", color.uppercase()).put("meaning", new).toString(),
+                    summary = "Colour legend updated: $color"
                 )
             }
         }
@@ -240,15 +279,20 @@ object DeltaChangeJournal {
         after: Map<String, T>,
         kind: DeltaEntityKind,
         entityId: (String) -> String,
-        payload: (T) -> String
+        payload: (T) -> String,
+        summary: (T?, T?) -> String
     ) {
         (before.keys + after.keys).forEach { id ->
             val old = before[id]
             val new = after[id]
             when {
-                new == null && old != null -> recordDelete(context, entityId(id), kind)
+                new == null && old != null -> recordDelete(
+                    context, entityId(id), kind, summary = summary(old, null)
+                )
                 new != null && (old == null || payload(old) != payload(new)) ->
-                    recordPayload(context, entityId(id), kind, payload(new))
+                    recordPayload(
+                        context, entityId(id), kind, payload(new), summary = summary(old, new)
+                    )
             }
         }
     }
@@ -261,7 +305,8 @@ object DeltaChangeJournal {
         relativePath: String?,
         sizeBytes: Long?,
         sha256: String?,
-        payloadJson: String?
+        payloadJson: String?,
+        summary: String?
     ): DeltaEntityRevision? {
         val current = read(context).toMutableList()
         val previousIndex = current.indexOfFirst { it.revision.entityId == entityId }
@@ -293,7 +338,7 @@ object DeltaChangeJournal {
             sha256 = sha256,
             payloadJson = payloadJson
         )
-        val entry = Entry(revision, pendingUpload = true)
+        val entry = Entry(revision, pendingUpload = true, summary = summary)
         if (previousIndex >= 0) current[previousIndex] = entry else current += entry
         write(context, current)
         return revision
@@ -305,7 +350,13 @@ object DeltaChangeJournal {
             for (index in 0 until array.length()) {
                 val json = array.optJSONObject(index) ?: continue
                 val revision = revisionFromJson(json.optJSONObject("revision") ?: continue) ?: continue
-                add(Entry(revision, json.optBoolean("pendingUpload", false)))
+                add(
+                    Entry(
+                        revision,
+                        json.optBoolean("pendingUpload", false),
+                        json.optString("summary").takeIf(String::isNotBlank)
+                    )
+                )
             }
         }
     }.getOrDefault(emptyList())
@@ -334,6 +385,7 @@ object DeltaChangeJournal {
 
     private fun entryToJson(entry: Entry): JSONObject = JSONObject()
         .put("pendingUpload", entry.pendingUpload)
+        .put("summary", entry.summary ?: JSONObject.NULL)
         .put("revision", revisionToJson(entry.revision))
 
     private fun revisionToJson(value: DeltaEntityRevision): JSONObject = JSONObject()

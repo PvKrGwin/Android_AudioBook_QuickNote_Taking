@@ -83,7 +83,8 @@ object SavedVoiceNoteRepository {
             context,
             "recording-audio:$baseName",
             DeltaEntityKind.RECORDING_AUDIO,
-            "recordings/${note.audioFile.name}"
+            "recordings/${note.audioFile.name}",
+            summary = "Deleted ${note.sourceApp} · ${note.title} · ${note.recordedAtLabel}"
         )
         companionExtensions.forEach { extension ->
             val tracked = when (extension) {
@@ -96,7 +97,8 @@ object SavedVoiceNoteRepository {
                     context,
                     "$prefix:$baseName",
                     kind,
-                    "recordings/$baseName.$extension"
+                    "recordings/$baseName.$extension",
+                    summary = "Deleted ${note.sourceApp} · ${note.title} · ${note.recordedAtLabel}"
                 )
             }
             File(parent, "$baseName.$extension").delete()

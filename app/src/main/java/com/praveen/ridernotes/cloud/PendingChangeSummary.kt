@@ -15,7 +15,7 @@ data class PendingChangeSummary(
 /** Brief, non-destructive preview of local changes waiting for an explicit upload. */
 object PendingChangeSummaryBuilder {
     fun build(context: Context): PendingChangeSummary {
-        val pending = DeltaChangeJournal.pending(context)
+        val pending = DeltaChangeJournal.pendingEntries(context)
         val notesByBase = SavedVoiceNoteRepository.load(context, includeTopicOnly = true)
             .associateBy { it.audioFile.nameWithoutExtension }
         val library = TopicLibraryRepository.load(context)
@@ -23,14 +23,15 @@ object PendingChangeSummaryBuilder {
         val noteChanges = linkedMapOf<String, String>()
         val topicChanges = mutableListOf<String>()
 
-        pending.forEach { revision ->
+        pending.forEach { entry ->
+            val revision = entry.revision
             when (revision.kind) {
                 DeltaEntityKind.RECORDING_AUDIO,
                 DeltaEntityKind.RECORDING_METADATA,
                 DeltaEntityKind.TRANSCRIPT -> {
                     val base = revision.entityId.substringAfter(':')
                     val note = notesByBase[base]
-                    noteChanges[base] = when (revision.operation) {
+                    noteChanges[base] = entry.summary ?: when (revision.operation) {
                         DeltaOperation.DELETE -> "Deleted recording: ${readableBase(base)}"
                         DeltaOperation.UPSERT -> {
                             val action = if (revision.parentRevisionId == null) "Added" else "Updated"
@@ -45,7 +46,7 @@ object PendingChangeSummaryBuilder {
                 DeltaEntityKind.TOPIC_GROUP -> {
                     val json = revision.payloadJson?.let(::json)
                     val name = json?.optString("name")?.takeIf(String::isNotBlank)
-                    topicChanges += when (revision.operation) {
+                    topicChanges += entry.summary ?: when (revision.operation) {
                         DeltaOperation.DELETE -> "Folder deleted: ${revision.entityId.substringAfter(':').take(8)}"
                         DeltaOperation.UPSERT -> if (revision.parentRevisionId == null) {
                             "Folder added: ${name ?: "Untitled"}"
@@ -59,7 +60,7 @@ object PendingChangeSummaryBuilder {
                     val name = json?.optString("title")?.takeIf(String::isNotBlank)
                         ?: items[revision.entityId.substringAfter(':')]?.title
                         ?: "Topic point"
-                    topicChanges += when (revision.operation) {
+                    topicChanges += entry.summary ?: when (revision.operation) {
                         DeltaOperation.DELETE -> "Point deleted: $name"
                         DeltaOperation.UPSERT -> if (revision.parentRevisionId == null) {
                             "Point added: $name"
@@ -78,10 +79,11 @@ object PendingChangeSummaryBuilder {
                             "Highlight changed: $itemName → ${json?.optString("color")}"
                         else -> "Unstarred, moved or reordered: $itemName"
                     }
-                    topicChanges += detail
+                    topicChanges += entry.summary ?: detail
                 }
-                DeltaEntityKind.TOPIC_LEGEND -> topicChanges += "Topic colour legend updated"
-                DeltaEntityKind.ATTACHMENT -> topicChanges +=
+                DeltaEntityKind.TOPIC_LEGEND -> topicChanges +=
+                    entry.summary ?: "Topic colour legend updated"
+                DeltaEntityKind.ATTACHMENT -> topicChanges += entry.summary ?:
                     if (revision.operation == DeltaOperation.DELETE) "Attachment deleted" else "Attachment added or updated"
             }
         }
