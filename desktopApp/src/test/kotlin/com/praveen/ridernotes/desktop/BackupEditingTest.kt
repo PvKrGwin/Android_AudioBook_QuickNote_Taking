@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.TranscriptEdits
+import org.json.JSONObject
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -12,6 +14,47 @@ import kotlin.test.assertTrue
 import kotlin.io.path.createTempDirectory
 
 class BackupEditingTest {
+    @Test
+    fun savesPcVoiceNoteAndKeepsItsIdAndTimingAfterSync() {
+        val temp = createTempDirectory("rider-pc-note-").toFile()
+        val zip = File(temp, "RiderNotes_Full_Backup.zip")
+        val audio = File(temp, "microphone.wav").apply { writeBytes(ByteArray(128) { it.toByte() }) }
+        ZipOutputStream(zip.outputStream()).use {
+            it.entry("library.json", """{"version":2,"groups":[],"items":[],"placements":[],"colorLegend":{}}""")
+        }
+        try {
+            val created = BackupEditor.addRecordedMediaNote(
+                BackupImporter.import(zip), CapturedMedia("Audible", null, "Example", null, 123_000),
+                audio, "Remember this"
+            )
+            val note = created.notes.single()
+            val group = BackupEditor.createGroup(created, "Important", null)
+            val linked = BackupEditor.addRecordingPoint(group, group.groups.single().id, note)
+            val saved = BackupPublisher.publish(linked)
+            val loaded = BackupImporter.import(zip)
+            assertEquals(note.id, loaded.notes.single().id)
+            assertEquals(123_000L, loaded.notes.single().playbackPositionMs)
+            assertEquals("PENDING", loaded.notes.single().transcriptionStatus)
+            assertEquals("${note.id}.wav", loaded.items.single().target)
+            assertTrue(audio.readBytes().contentEquals(loaded.notes.single().audioFile!!.readBytes()))
+            assertEquals(saved.syncManifest?.revisionId, loaded.syncManifest?.revisionId)
+            val metadata = File(loaded.extractedRoot, "recordings/${note.id}.json")
+            val original = """[{"text":"Reed this","startMs":3000,"endMs":5000}]"""
+            val json = JSONObject(metadata.readText()).put("transcript", "Reed this")
+                .put("transcriptSegments", org.json.JSONArray(original))
+            metadata.writeText(json.toString())
+            TranscriptEdits.save(metadata, TranscriptEdits.lines(json), listOf("Read this"))
+            val corrected = BackupImporter.reload(loaded).notes.single()
+            assertEquals(note.id, corrected.id)
+            assertEquals("Read this", corrected.transcript)
+            assertEquals(3000L, corrected.transcriptSegments.single().startMs)
+            assertEquals(5000L, corrected.transcriptSegments.single().endMs)
+            assertEquals("Reed this", JSONObject(metadata.readText()).getString("transcript"))
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
     @Test
     fun acceptedCloudOneRevisionRepairsCloudTwoWithoutAdvancingCloudOne() {
         val temp = createTempDirectory("rider-notes-accepted-cloud-one-").toFile()

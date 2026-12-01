@@ -1,9 +1,12 @@
 package com.praveen.ridernotes.topics
 
+import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
+
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.praveen.ridernotes.cloud.DeltaChangeJournal
+import com.praveen.ridernotes.cloud.PhoneMediaStorage
 import com.praveen.ridernotes.cloud.SyncRevisionStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -338,9 +341,9 @@ object TopicLibraryRepository {
                     val audioName = item.target ?: return@forEach
                     val voiceFolder = File(context.filesDir, "voice_notes")
                     val baseName = audioName.substringBeforeLast('.')
-                    listOf("m4a", "json", "txt", "vtt", "srt").forEach { extension ->
+                    listOf(audioName.substringAfterLast('.').lowercase(), "json", "txt", "vtt", "srt").distinct().forEach { extension ->
                         val tracked = when (extension) {
-                            "m4a" -> "recording-audio" to com.praveen.ridernotes.cloud.DeltaEntityKind.RECORDING_AUDIO
+                            "m4a", "wav" -> "recording-audio" to com.praveen.ridernotes.cloud.DeltaEntityKind.RECORDING_AUDIO
                             "json" -> "recording-metadata" to com.praveen.ridernotes.cloud.DeltaEntityKind.RECORDING_METADATA
                             "txt" -> "transcript" to com.praveen.ridernotes.cloud.DeltaEntityKind.TRANSCRIPT
                             else -> null
@@ -428,21 +431,35 @@ object TopicLibraryRepository {
                 file.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
+            if (includeAllRecordings) {
+                PhoneMediaStorage.evictedAttachments(context).forEach { file ->
+                    val source = PhoneMediaStorage.obtain(context, file)
+                    zip.putNextEntry(ZipEntry(file.relativeTo(base).invariantSeparatorsPath))
+                    source.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
             val voiceFolder = File(context.filesDir, "voice_notes")
             val audioNames = if (includeAllRecordings) {
                 voiceFolder.listFiles().orEmpty()
-                    .filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
-                    .map { it.name }
+                    .filter { it.isFile && it.extension.lowercase() in SavedVoiceNoteRepository.audioExtensions }
+                    .map { it.name } + PhoneMediaStorage.evictedRecordings(context).map(File::getName)
             } else {
                 library.items.filter { it.type == TYPE_RECORDING }.mapNotNull { it.target }.distinct()
             }
-            audioNames.forEach { audioName ->
+            audioNames.distinct().forEach { audioName ->
                 val baseName = audioName.substringBeforeLast('.')
-                listOf("m4a", "json", "txt", "vtt", "srt").forEach { extension ->
-                    val file = File(voiceFolder, "$baseName.$extension")
-                    if (file.exists()) {
+                listOf(audioName, "$baseName.json", "$baseName.txt", "$baseName.vtt", "$baseName.srt").forEach { name ->
+                    val file = File(voiceFolder, name)
+                    val source = when {
+                        file.isFile -> file
+                        includeAllRecordings && name == audioName && PhoneMediaStorage.isCloudOnly(context, file) ->
+                            PhoneMediaStorage.obtain(context, file)
+                        else -> null
+                    }
+                    if (source != null) {
                         zip.putNextEntry(ZipEntry("recordings/${file.name}"))
-                        file.inputStream().use { it.copyTo(zip) }
+                        source.inputStream().use { it.copyTo(zip) }
                         zip.closeEntry()
                     }
                 }

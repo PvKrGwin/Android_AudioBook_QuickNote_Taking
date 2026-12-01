@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -62,6 +63,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.praveen.ridernotes.recording.PlaybackHighlightedTranscript
 import com.praveen.ridernotes.recording.SavedVoiceNote
+import com.praveen.ridernotes.cloud.PhoneMediaStorage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -83,6 +88,15 @@ fun TopicLibraryScreen(
     readOnly: Boolean = false
 ) {
     val context = LocalContext.current
+    val mediaScope = rememberCoroutineScope()
+    var mediaMessage by remember { mutableStateOf<String?>(null) }
+    var pinVersion by remember { mutableIntStateOf(0) }
+    LaunchedEffect(mediaMessage) {
+        while (mediaMessage?.startsWith("No allowed internet") == true) {
+            if (PhoneMediaStorage.connected(context)) mediaMessage = null
+            else delay(2_000)
+        }
+    }
     var library by remember { mutableStateOf(TopicLibraryRepository.load(context)) }
     var currentGroupId by remember { mutableStateOf<String?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
@@ -823,6 +837,7 @@ fun TopicLibraryScreen(
         }
         restoreStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+            mediaMessage?.let { message -> item { Text(message, style = MaterialTheme.typography.bodySmall) } }
             items(childGroups, key = { "group-${it.id}" }) { group ->
                 Card(Modifier.fillMaxWidth().combinedClickable(onClick = { currentGroupId = group.id }, onLongClick = { if (!readOnly) groupActionTarget = group })) {
                     Text("📁 ${group.name}", fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
@@ -832,9 +847,13 @@ fun TopicLibraryScreen(
                 val item = itemById[placement.itemId] ?: return@items
                 val note = if (item.type == TopicLibraryRepository.TYPE_RECORDING) savedNotes.firstOrNull { it.audioFile.name == item.target } else null
                 val attachment = if (item.type == TopicLibraryRepository.TYPE_ATTACHMENT) TopicLibraryRepository.attachmentFile(context, item) else null
+                val mediaFile = attachment ?: note?.audioFile
+                val cloudOnly = remember(mediaFile, pinVersion, mediaFile?.isFile, savedNotes) {
+                    mediaFile?.let { PhoneMediaStorage.isCloudOnly(context, it) } == true
+                }
                 val originalMissing = when (item.type) {
-                    TopicLibraryRepository.TYPE_RECORDING -> note == null || note.audioFile.exists().not()
-                    TopicLibraryRepository.TYPE_ATTACHMENT -> attachment?.exists() != true
+                    TopicLibraryRepository.TYPE_RECORDING -> note == null || (!note.audioFile.isFile && !cloudOnly)
+                    TopicLibraryRepository.TYPE_ATTACHMENT -> attachment?.isFile != true && !cloudOnly
                     else -> false
                 }
                 val expanded = placement.id in expandedPlacements
@@ -935,6 +954,22 @@ fun TopicLibraryScreen(
                                     fontSize = 12.sp
                                 )
                             }
+                            if (cloudOnly) Text("Cloud only", style = MaterialTheme.typography.labelSmall)
+                            if (mediaFile != null && !originalMissing && note?.textOnly != true) {
+                                val pinned = remember(mediaFile, pinVersion) { PhoneMediaStorage.isPinned(context, mediaFile) }
+                                TextButton(onClick = {
+                                    mediaScope.launch {
+                                        if (cloudOnly) mediaMessage = "Downloading for offline use…"
+                                        withContext(Dispatchers.IO) {
+                                            runCatching { PhoneMediaStorage.togglePin(context, mediaFile) }
+                                        }.onSuccess {
+                                            mediaMessage = null
+                                            pinVersion++
+                                            onRefreshNotes()
+                                        }.onFailure { mediaMessage = it.message ?: "Could not keep this media offline." }
+                                    }
+                                }) { Text(if (pinned) "✓ Kept offline" else "Keep offline") }
+                            }
                             when (item.type) {
                                 TopicLibraryRepository.TYPE_RECORDING -> {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -955,8 +990,20 @@ fun TopicLibraryScreen(
                                 TopicLibraryRepository.TYPE_LINK -> Button(onClick = { item.target?.let { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it))) } }) { Text("Open link") }
                                 TopicLibraryRepository.TYPE_ATTACHMENT -> Button(enabled = !originalMissing, onClick = {
                                     attachment?.let { file ->
-                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-                                        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                        mediaScope.launch {
+                                            if (!file.isFile) mediaMessage = "Downloading ${item.title}…"
+                                            withContext(Dispatchers.IO) {
+                                                runCatching { PhoneMediaStorage.obtain(context, file) }
+                                            }.onSuccess { resolved ->
+                                                runCatching {
+                                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", resolved)
+                                                    val mime = context.contentResolver.getType(uri) ?: "*/*"
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                                }.onSuccess { mediaMessage = null }
+                                                    .onFailure { mediaMessage = "No app could open this attachment." }
+                                            }.onFailure { mediaMessage = it.message ?: "Download failed. Tap Open file to try again." }
+                                        }
                                     }
                                 }) { Text("Open file") }
                             }

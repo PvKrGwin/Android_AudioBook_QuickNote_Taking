@@ -18,12 +18,12 @@ class DesktopAudioRecorder {
 
     val isRecording: Boolean get() = line?.isOpen == true
 
-    fun start(): File {
-        check(!isRecording) { "A topic recording is already active" }
+    fun start(outputFile: File? = null): File {
+        check(!isRecording) { "A recording is already active" }
         val format = AudioFormat(44_100f, 16, 1, true, false)
         val target = AudioSystem.getLine(DataLine.Info(TargetDataLine::class.java, format)) as TargetDataLine
         target.open(format)
-        val file = File(
+        val file = outputFile ?: File(
             File(System.getProperty("user.home"), "RiderNotesPC/recordings").apply { mkdirs() },
             "RiderTopic_${SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())}.wav"
         )

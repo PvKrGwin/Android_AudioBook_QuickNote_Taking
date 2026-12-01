@@ -4,6 +4,7 @@ import android.content.Context
 import com.praveen.ridernotes.media.YouTubeSourceLink
 import com.praveen.ridernotes.cloud.DeltaChangeJournal
 import com.praveen.ridernotes.cloud.DeltaEntityKind
+import com.praveen.ridernotes.cloud.PhoneMediaStorage
 import com.praveen.ridernotes.cloud.SyncRevisionStore
 import org.json.JSONObject
 import java.io.File
@@ -62,13 +63,16 @@ data class SavedVoiceNote(
 }
 
 object SavedVoiceNoteRepository {
+    val audioExtensions = setOf("m4a", "wav")
+
     fun load(context: Context, includeTopicOnly: Boolean = false): List<SavedVoiceNote> {
         val folder = File(context.filesDir, "voice_notes")
         if (!folder.exists()) return emptyList()
 
-        return folder.listFiles()
+        val local = folder.listFiles()
             .orEmpty()
-            .filter { it.isFile && it.extension.equals("m4a", ignoreCase = true) }
+            .filter { it.isFile && it.extension.lowercase() in audioExtensions }
+        return (local + PhoneMediaStorage.evictedRecordings(context)).distinctBy(File::getName)
             .map { audioFile -> loadOne(audioFile) }
             .filter { includeTopicOnly || !it.topicOnly }
             .sortedByDescending { it.recordedAtEpochMs }
@@ -263,8 +267,10 @@ object SavedVoiceNoteRepository {
                 playbackPositionMs = json.optNullableLong("playbackPositionMs"),
                 sourceUrl = json.optNullableString("sourceUrl"),
                 transcriptionStatus = json.optNullableString("transcriptionStatus") ?: "NOT_STARTED",
-                transcript = json.optNullableString("transcript"),
-                transcriptSegments = json.optJSONArray("transcriptSegments")?.let { array ->
+                transcript = json.optNullableString("editedTranscript") ?: json.optNullableString("transcript"),
+                transcriptSegments = json.optJSONArray(
+                    if (json.has("editedTranscript")) "editedTranscriptSegments" else "transcriptSegments"
+                )?.let { array ->
                     buildList {
                         for (index in 0 until array.length()) {
                             val item = array.optJSONObject(index) ?: continue

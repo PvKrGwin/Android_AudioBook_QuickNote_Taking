@@ -23,7 +23,7 @@ object BackupEditor {
         val targets = noteIds.intersect(existingIds)
         if (targets.isEmpty()) return snapshot
         DesktopUndoStore.capture(snapshot)
-        val companionExtensions = setOf("m4a", "json", "txt", "vtt", "srt")
+        val companionExtensions = setOf("m4a", "wav", "json", "txt", "vtt", "srt")
         snapshot.extractedRoot.walkTopDown()
             .filter { it.isFile }
             .filter {
@@ -39,9 +39,28 @@ object BackupEditor {
         snapshot: BackupSnapshot,
         media: CapturedMedia,
         noteText: String
+    ): BackupSnapshot = addMediaNote(snapshot, media, noteText, null)
+
+    fun addRecordedMediaNote(
+        snapshot: BackupSnapshot,
+        media: CapturedMedia,
+        audio: File,
+        noteText: String
+    ): BackupSnapshot {
+        require(audio.isFile && audio.extension.equals("wav", true) && audio.length() > 44L) {
+            "The microphone did not produce a usable recording."
+        }
+        return addMediaNote(snapshot, media, noteText, audio)
+    }
+
+    private fun addMediaNote(
+        snapshot: BackupSnapshot,
+        media: CapturedMedia,
+        noteText: String,
+        audio: File?
     ): BackupSnapshot {
         DesktopWriteGate.allow(snapshot) ?: return snapshot
-        require(noteText.isNotBlank()) { "The note is empty" }
+        require(audio != null || noteText.isNotBlank()) { "The note is empty" }
         DesktopUndoStore.capture(snapshot)
         val inheritedUrl = DesktopYouTubeLinks.canonicalUrl(media.sourceApp, media.sourceUrl)
             ?: snapshot.notes.asSequence()
@@ -49,14 +68,15 @@ object BackupEditor {
                 .mapNotNull { DesktopYouTubeLinks.canonicalUrl(it.sourceApp, it.sourceUrl) }
                 .firstOrNull()
         val recordedAt = System.currentTimeMillis()
-        val base = "RiderTextNote_${recordedAt}_${UUID.randomUUID().toString().take(8)}"
+        val prefix = if (audio == null) "RiderTextNote" else "RiderPCRecording"
+        val base = "${prefix}_${recordedAt}_${UUID.randomUUID().toString().take(8)}"
         val recordings = File(snapshot.extractedRoot, "recordings").apply { mkdirs() }
         val metadata = JSONObject()
             .put("metadataVersion", 5)
             .put("recordedAtEpochMs", recordedAt)
-            .put("type", "MEDIA_LINKED_TEXT")
-            .put("noteKind", "TEXT")
-            .put("textOnly", true)
+            .put("type", if (audio == null) "MEDIA_LINKED_TEXT" else "MEDIA_LINKED")
+            .put("noteKind", if (audio == null) "TEXT" else "AUDIO")
+            .put("textOnly", audio == null)
             .put("topicOnly", false)
             .put("title", media.title.ifBlank { "Typed media note" })
             .put("sourcePackage", media.sourcePackage ?: JSONObject.NULL)
@@ -66,29 +86,37 @@ object BackupEditor {
             .put("author", media.author ?: JSONObject.NULL)
             .put("playbackPositionMs", media.playbackPositionMs ?: JSONObject.NULL)
             .put("sourceUrl", inheritedUrl ?: media.sourceUrl ?: JSONObject.NULL)
-            .put("transcriptionStatus", "NOT_REQUESTED")
+            .put("transcriptionStatus", if (audio == null) "NOT_REQUESTED" else "PENDING")
             .put("typedNote", noteText.trim())
             .put("originDeviceId", DesktopDeviceIdentity.id())
             .put("originDeviceName", DesktopDeviceIdentity.name())
             .put("originDeviceType", "WINDOWS_PC")
-        File(recordings, "$base.json").writeText(metadata.toString(2))
-        // Text notes have no real audio, but the marker lets Android and PC reuse the
-        // existing recording-linked Topic format without presenting a playback action.
-        File(recordings, "$base.m4a").writeBytes(byteArrayOf())
-        File(recordings, "$base.txt").writeText(
-            buildString {
-                appendLine("TITLE: ${media.title}")
-                appendLine("SOURCE: ${media.sourceApp}")
-                media.module?.let { appendLine("MODULE: $it") }
-                media.chapter?.let { appendLine("CHAPTER / EPISODE: $it") }
-                media.author?.let { appendLine("AUTHOR / CHANNEL: $it") }
-                media.playbackPositionMs?.let { appendLine("MEDIA POSITION MS: $it") }
-                appendLine()
-                appendLine("NOTE")
-                appendLine(noteText.trim())
-            }
-        )
+        val metadataFile = File(recordings, "$base.json")
+        val audioFile = File(recordings, if (audio == null) "$base.m4a" else "$base.wav")
+        val textFile = File(recordings, "$base.txt")
+        try {
+            // Text-only markers retain compatibility with earlier versions of Rider Notes.
+            if (audio == null) audioFile.writeBytes(byteArrayOf()) else audio.copyTo(audioFile)
+            if (audio == null) textFile.writeText(
+                buildString {
+                    appendLine("TITLE: ${media.title}")
+                    appendLine("SOURCE: ${media.sourceApp}")
+                    media.module?.let { appendLine("MODULE: $it") }
+                    media.chapter?.let { appendLine("CHAPTER / EPISODE: $it") }
+                    media.author?.let { appendLine("AUTHOR / CHANNEL: $it") }
+                    media.playbackPositionMs?.let { appendLine("MEDIA POSITION MS: $it") }
+                    appendLine()
+                    appendLine("NOTE")
+                    appendLine(noteText.trim())
+                }
+            )
+            metadataFile.writeText(metadata.toString(2))
+        } catch (error: Exception) {
+            listOf(metadataFile, audioFile, textFile).forEach(File::delete)
+            throw error
+        }
         val reloaded = BackupImporter.reload(snapshot)
+        check(reloaded.notes.any { it.id == base }) { "The saved note could not be opened." }
         return inheritedUrl?.let { applyYouTubeLinkToMatchingNotes(reloaded, media, it) }
             ?: reloaded
     }

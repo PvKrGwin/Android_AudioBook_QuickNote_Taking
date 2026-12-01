@@ -68,6 +68,7 @@ class DesktopAudioPlayer : AutoCloseable {
                     state = state.copy(positionMs = value.toMillis().toLong().coerceAtLeast(0L))
                 }
                 next.setOnEndOfMedia {
+                    if (file.parentFile?.parentFile?.name == "media-cache") file.setLastModified(System.currentTimeMillis())
                     state = state.copy(
                         positionMs = state.durationMs,
                         playing = false,
@@ -102,6 +103,8 @@ class DesktopAudioPlayer : AutoCloseable {
         if (!runtimeReady) return
         Platform.runLater {
             player?.stop()
+            state.file?.takeIf { it.parentFile?.parentFile?.name == "media-cache" }
+                ?.setLastModified(System.currentTimeMillis())
             state = state.copy(positionMs = 0L, playing = false, paused = false)
         }
     }

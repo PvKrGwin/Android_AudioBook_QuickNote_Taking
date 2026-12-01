@@ -8,6 +8,7 @@ plugins {
 }
 
 kotlin {
+    sourceSets.getByName("main").kotlin.srcDir(rootProject.file("shared/src/main/kotlin"))
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
     }

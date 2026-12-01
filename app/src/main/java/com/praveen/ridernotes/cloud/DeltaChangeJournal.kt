@@ -236,7 +236,7 @@ object DeltaChangeJournal {
         voiceFolder.listFiles().orEmpty().filter(File::isFile).forEach { file ->
             val base = file.nameWithoutExtension
             val (entityId, kind) = when (file.extension.lowercase()) {
-                "m4a" -> "recording-audio:$base" to DeltaEntityKind.RECORDING_AUDIO
+                "m4a", "wav" -> "recording-audio:$base" to DeltaEntityKind.RECORDING_AUDIO
                 "json" -> "recording-metadata:$base" to DeltaEntityKind.RECORDING_METADATA
                 "txt" -> "transcript:$base" to DeltaEntityKind.TRANSCRIPT
                 else -> return@forEach
@@ -266,7 +266,8 @@ object DeltaChangeJournal {
                     DeltaEntityKind.TRANSCRIPT,
                     DeltaEntityKind.ATTACHMENT
                 ) && revision.operation == DeltaOperation.UPSERT &&
-                    revision.entityId !in desiredFileIds
+                    revision.entityId !in desiredFileIds &&
+                    !PhoneMediaStorage.keepRevisionForMissingFile(context, revision)
             }
             .forEach { missing ->
                 recordDelete(context, missing.entityId, missing.kind, missing.relativePath)

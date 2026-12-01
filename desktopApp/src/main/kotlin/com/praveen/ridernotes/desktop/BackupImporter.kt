@@ -36,10 +36,11 @@ object BackupImporter {
 
         val allFiles = root.walkTopDown().filter(File::isFile).toList()
         val filesByName = allFiles.groupBy { it.name }
+        val evictedAudio = DesktopMediaStorage.evictedAudio(zipFile, root)
         val notes = allFiles
             .asSequence()
             .filter { it.extension.equals("json", true) && it != libraryFile }
-            .mapNotNull { parseNote(it, filesByName) }
+            .mapNotNull { parseNote(it, filesByName, evictedAudio) }
             .distinctBy { it.id }
             .sortedByDescending { it.recordedAtEpochMs }
             .toList()
@@ -93,7 +94,8 @@ object BackupImporter {
 
     private fun parseNote(
         metadataFile: File,
-        filesByName: Map<String, List<File>>
+        filesByName: Map<String, List<File>>,
+        evictedAudio: Map<String, File>
     ): DesktopNote? = runCatching {
         val json = JSONObject(metadataFile.readText())
         if (!json.has("recordedAtEpochMs") && !json.has("sourceApp")) return null
@@ -114,9 +116,11 @@ object BackupImporter {
             playbackPositionMs = json.nullableLong("playbackPositionMs"),
             sourceUrl = json.nullable("sourceUrl"),
             transcriptionStatus = json.nullable("transcriptionStatus") ?: "NOT_STARTED",
-            transcript = json.nullable("transcript")
+            transcript = json.nullable("editedTranscript") ?: json.nullable("transcript")
                 ?: transcriptText?.substringAfter("\nTRANSCRIPT\n", transcriptText),
-            transcriptSegments = json.optJSONArray("transcriptSegments")?.let { array ->
+            transcriptSegments = json.optJSONArray(
+                if (json.has("editedTranscript")) "editedTranscriptSegments" else "transcriptSegments"
+            )?.let { array ->
                 buildList {
                     for (index in 0 until array.length()) {
                         val segment = array.optJSONObject(index) ?: continue
@@ -129,7 +133,9 @@ object BackupImporter {
                     }
                 }
             }.orEmpty(),
-            audioFile = filesByName["$base.m4a"]?.firstOrNull(),
+            audioFile = filesByName["$base.m4a"]?.firstOrNull()
+                ?: filesByName["$base.wav"]?.firstOrNull()
+                ?: evictedAudio[base],
             topicOnly = json.optBoolean("topicOnly", false),
             textOnly = json.optBoolean("textOnly", false) ||
                 json.optString("noteKind").equals("TEXT", ignoreCase = true),

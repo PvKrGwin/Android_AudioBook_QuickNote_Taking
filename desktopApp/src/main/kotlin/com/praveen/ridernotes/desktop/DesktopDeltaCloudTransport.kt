@@ -96,7 +96,7 @@ object DesktopDeltaCloudTransport {
         if (entries.isEmpty()) return
         val revisions = entries.map(DesktopDeltaJournal.Entry::revision)
         applyTopicPayloads(extractedRoot, revisions)
-        applyFileObjects(cloudRoot, extractedRoot, revisions)
+        applyFileObjects(zipFile, cloudRoot, extractedRoot, revisions)
         DesktopDeltaJournal.write(
             File(extractedRoot, DesktopDeltaJournal.FILE_NAME),
             entries.map { it.copy(pendingUpload = false) }
@@ -223,6 +223,7 @@ object DesktopDeltaCloudTransport {
     }
 
     private fun applyFileObjects(
+        zipFile: File,
         cloudRoot: File,
         extractedRoot: File,
         revisions: List<DeltaEntityRevision>
@@ -232,6 +233,8 @@ object DesktopDeltaCloudTransport {
             val target = File(extractedRoot, archivePath(revision.relativePath.orEmpty())).canonicalFile
             require(target.path.startsWith(extractedRoot.canonicalPath + File.separator))
             if (revision.operation == DeltaOperation.DELETE) {
+                target.delete()
+            } else if (DesktopMediaStorage.isEvicted(zipFile, revision)) {
                 target.delete()
             } else {
                 val source = File(objects, objectName(revision))

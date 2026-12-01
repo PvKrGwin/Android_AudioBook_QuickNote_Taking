@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
@@ -66,6 +67,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.praveen.ridernotes.common.ChangeDetails
+import com.praveen.ridernotes.common.MediaStorageDialog
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.LocalTime
+import com.praveen.ridernotes.common.TranscriptEditor
+import com.praveen.ridernotes.common.TranscriptEdits
+import org.json.JSONObject
 import java.awt.Desktop
 import java.awt.Frame
 import java.awt.Image
@@ -176,6 +187,15 @@ private fun RiderNotesDesktopApp(
     var undoReturnsDirty by remember { mutableStateOf(false) }
     var showSyncPrompt by remember { mutableStateOf(false) }
     var showPendingChanges by remember { mutableStateOf(false) }
+    var showLastApplied by remember { mutableStateOf(false) }
+    val mediaScope = rememberCoroutineScope()
+    var showMediaStorage by remember { mutableStateOf(false) }
+    var storageSettings by remember { mutableStateOf(DesktopMediaStorage.settings()) }
+    var storageStatus by remember { mutableStateOf("No cleanup has run.") }
+    var storageBusy by remember { mutableStateOf(false) }
+    var storageStats by remember { mutableStateOf(emptyList<String>()) }
+    var lastCleanupDate by remember { mutableStateOf<LocalDate?>(null) }
+    var retryCleanupAt by remember { mutableStateOf(0L) }
     var showMediaNoteDialog by remember { mutableStateOf(false) }
     var mediaDraft by remember { mutableStateOf<CapturedMedia?>(null) }
     var mediaNoteText by remember { mutableStateOf("") }
@@ -186,6 +206,11 @@ private fun RiderNotesDesktopApp(
     var mediaChapter by remember { mutableStateOf("") }
     var mediaPosition by remember { mutableStateOf("") }
     var mediaSourceUrl by remember { mutableStateOf("") }
+    val noteRecorder = remember { DesktopAudioRecorder() }
+    var recordingMediaNote by remember { mutableStateOf(false) }
+    var capturedAudio by remember { mutableStateOf<File?>(null) }
+    var mediaNoteError by remember { mutableStateOf<String?>(null) }
+    var lastSavedNoteLocation by remember { mutableStateOf<String?>(null) }
     var deferredMediaNoteRequest by remember { mutableStateOf(false) }
     var syncObservation by remember { mutableStateOf<DesktopSyncObservation?>(null) }
     var showCloudChangeDialog by remember { mutableStateOf(false) }
@@ -214,9 +239,89 @@ private fun RiderNotesDesktopApp(
     var pendingRestoreSource by remember { mutableStateOf<DesktopCloudDestination?>(null) }
     val audioPlayer = remember { DesktopAudioPlayer() }
     DisposableEffect(audioPlayer) { onDispose { audioPlayer.close() } }
+    DisposableEffect(noteRecorder) { onDispose { noteRecorder.stop() } }
     val cloudWriteLocked = syncObservation?.health == DesktopSyncHealth.NEW_CLOUD_VERSION
     SideEffect { DesktopWriteGate.readOnly = cloudWriteLocked }
     DisposableEffect(Unit) { onDispose { DesktopWriteGate.readOnly = false } }
+
+    fun runStorageCleanup() {
+        val current = snapshot ?: return
+        if (storageBusy || !storageSettings.enabled) return
+        if (dirty || DesktopWriteGate.readOnly) {
+            storageStatus = "Waiting for Notes and Topics to sync. Local copies are safe."
+            retryCleanupAt = System.currentTimeMillis() + 60_000
+            return
+        }
+        storageBusy = true
+        mediaScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    DesktopMediaStorage.cleanup(
+                        current,
+                        mayRemove = { snapshot?.extractedRoot == current.extractedRoot && !dirty && !DesktopWriteGate.readOnly },
+                        activeFile = { audioPlayer.state.file.takeIf { audioPlayer.state.playing } },
+                        status = { storageStatus = it }
+                    )
+                }
+            }
+            if (result.getOrDefault(false)) lastCleanupDate = LocalDate.now()
+            else retryCleanupAt = System.currentTimeMillis() + 60_000
+            result.exceptionOrNull()?.let { storageStatus = it.message ?: "Cleanup paused. Local copies are safe." }
+            if (snapshot === current) snapshot = BackupImporter.reload(current)
+            storageBusy = false
+        }
+    }
+
+    LaunchedEffect(storageSettings.enabled, storageSettings.dailyTime) {
+        while (true) {
+            val playback = audioPlayer.state
+            withContext(Dispatchers.IO) { DesktopMediaStorage.pruneCache(playback.file.takeIf { playback.playing }) }
+            if (storageSettings.enabled && lastCleanupDate != LocalDate.now() &&
+                LocalTime.now() >= storageSettings.dailyTime && System.currentTimeMillis() >= retryCleanupAt) {
+                runStorageCleanup()
+            }
+            delay(60_000)
+        }
+    }
+    LaunchedEffect(showMediaStorage) {
+        if (!showMediaStorage) return@LaunchedEffect
+        while (true) {
+            val current = snapshot
+            storageStats = if (current == null) emptyList() else withContext(Dispatchers.IO) {
+                DesktopMediaStorage.statistics(current)
+            }
+            delay(2_000)
+        }
+    }
+    if (showMediaStorage) {
+        MediaStorageDialog(
+            settings = storageSettings,
+            statistics = storageStats,
+            status = storageStatus,
+            busy = storageBusy,
+            unmeteredLabel = "Unmetered connections only",
+            anyNetworkLabel = "Any connection",
+            onSave = {
+                storageSettings = it
+                DesktopMediaStorage.saveSettings(it)
+                if (it.enabled) runStorageCleanup() else storageStatus = "Automatic cleanup is off."
+            },
+            onRun = ::runStorageCleanup,
+            onDownloadAll = {
+                snapshot?.let { current ->
+                    storageBusy = true
+                    mediaScope.launch {
+                        withContext(Dispatchers.IO) {
+                            runCatching { DesktopMediaStorage.restoreAll(current) { storageStatus = it } }
+                        }.onFailure { storageStatus = it.message ?: "Download paused. Try again to continue." }
+                        if (snapshot === current) snapshot = BackupImporter.reload(current)
+                        storageBusy = false
+                    }
+                }
+            },
+            onDismiss = { showMediaStorage = false }
+        )
+    }
 
     fun loadBackup(zip: File): Boolean {
         var loaded = false
@@ -250,8 +355,13 @@ private fun RiderNotesDesktopApp(
     }
 
     fun loadCloudOneAndMirror(zip: File) {
+        val previous = baseSnapshot
         if (!loadBackup(zip)) return
         val accepted = snapshot ?: return
+        if (previous != null && previous.sourceZip == accepted.sourceZip &&
+            accepted.syncManifest?.revisionId != previous.syncManifest?.revisionId) {
+            DesktopChangeSummaryBuilder.rememberApplied(DesktopChangeSummaryBuilder.build(previous, accepted))
+        }
         DesktopDeviceIdentity.rememberPrimaryCloudStatus(
             DesktopDestinationSyncState.COMPLETED,
             "Accepted the current Cloud 1 revision; verify the provider client reports Up to date"
@@ -576,6 +686,7 @@ private fun RiderNotesDesktopApp(
     }
 
     fun requestMediaNote() {
+        if (showMediaNoteDialog) return
         if (deferredMediaNoteRequest) {
             showCloudChangeDialog = true
             status = "The paused media-note request is still waiting for cloud resolution"
@@ -603,6 +714,46 @@ private fun RiderNotesDesktopApp(
             return
         }
         showMediaNoteDialog = true
+    }
+
+    fun closeMediaNote() {
+        noteRecorder.stop()
+        recordingMediaNote = false
+        capturedAudio?.delete()
+        capturedAudio = null
+        mediaNoteError = null
+        mediaNoteText = ""
+        showMediaNoteDialog = false
+    }
+
+    fun saveMediaNote() {
+        val current = snapshot ?: return
+        if (cloudWriteLocked || recordingMediaNote) return
+        val audio = capturedAudio
+        val media = CapturedMedia(
+            sourceApp = mediaSource.ifBlank { if (audio == null) "Windows media" else "Standalone" },
+            sourcePackage = mediaDraft?.sourcePackage,
+            title = mediaTitle.ifBlank { if (audio == null) "Typed media note" else "Voice note" },
+            author = mediaAuthor.takeIf(String::isNotBlank),
+            module = mediaModule.takeIf(String::isNotBlank),
+            chapter = mediaChapter.takeIf(String::isNotBlank),
+            sourceUrl = mediaSourceUrl.trim().takeIf(String::isNotBlank),
+            playbackPositionMs = parsePositionInput(mediaPosition)
+        )
+        runCatching {
+            val knownIds = current.notes.mapTo(mutableSetOf()) { it.id }
+            val updated = if (audio == null) BackupEditor.addTypedMediaNote(current, media, mediaNoteText)
+            else BackupEditor.addRecordedMediaNote(current, media, audio, mediaNoteText)
+            val note = updated.notes.singleOrNull { it.id !in knownIds }
+                ?: error("The new note could not be found.")
+            markChanged(updated)
+            lastSavedNoteLocation = "${note.sourceApp} › ${note.title}"
+            if (snapshot === updated) status = "Saved locally in ${lastSavedNoteLocation}. Sync now is recommended."
+            searchQuery = ""
+            requestedNoteId = note.id
+            selectedTab = 0
+            closeMediaNote()
+        }.onFailure { mediaNoteError = it.message ?: "Could not save this note." }
     }
 
     LaunchedEffect(Unit) {
@@ -753,6 +904,27 @@ private fun RiderNotesDesktopApp(
             else localRevision?.deviceName ?: DesktopDeviceIdentity.name()
         val localTime = localChangedAt ?: localRevision?.modifiedAtEpochMs
         val cloudRevision = observation?.remoteRevision
+        var showIncoming by remember(cloudRevision?.revisionId) { mutableStateOf(false) }
+        var incoming by remember(cloudRevision?.revisionId) { mutableStateOf<DesktopChangeSummary?>(null) }
+        var incomingError by remember(cloudRevision?.revisionId) { mutableStateOf<String?>(null) }
+        LaunchedEffect(showIncoming, cloudRevision?.revisionId) {
+            val base = baseSnapshot ?: return@LaunchedEffect
+            if (!showIncoming) return@LaunchedEffect
+            incomingError = null
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val cloud = BackupImporter.import(base.sourceZip)
+                    try {
+                        check(cloudRevision == null || cloud.syncManifest?.revisionId == cloudRevision.revisionId) {
+                            "The cloud version changed while loading the preview."
+                        }
+                        DesktopChangeSummaryBuilder.build(base, cloud)
+                    } finally {
+                        cloud.extractedRoot.deleteRecursively()
+                    }
+                }
+            }.onSuccess { incoming = it }.onFailure { incomingError = it.message ?: "Preview unavailable." }
+        }
         AlertDialog(
             onDismissRequest = {
                 if (!deferredMediaNoteRequest) {
@@ -791,6 +963,13 @@ private fun RiderNotesDesktopApp(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                    TextButton(onClick = { showIncoming = !showIncoming }) {
+                        Text(if (showIncoming) "Hide incoming changes" else "View incoming changes")
+                    }
+                    if (showIncoming) {
+                        incoming?.let { ChangeDetails(it.notes, it.topics) }
+                            ?: Text(incomingError ?: "Loading change details…")
+                    }
                 }
             },
             confirmButton = {
@@ -800,8 +979,10 @@ private fun RiderNotesDesktopApp(
                     if (dirty && current != null && base != null) {
                         runCatching {
                             val cloud = BackupImporter.import(current.sourceZip)
-                            BackupMerger.keepBoth(base, current, cloud)
-                        }.onSuccess { merged ->
+                            val review = DesktopChangeSummaryBuilder.build(base, cloud)
+                            BackupMerger.keepBoth(base, current, cloud) to review
+                        }.onSuccess { (merged, review) ->
+                            DesktopChangeSummaryBuilder.rememberApplied(review)
                             snapshot = merged
                             baseSnapshot = merged
                             dirty = true
@@ -852,6 +1033,14 @@ private fun RiderNotesDesktopApp(
         )
     }
 
+    if (showLastApplied) {
+        val last = DesktopChangeSummaryBuilder.lastApplied()
+        AlertDialog(onDismissRequest = { showLastApplied = false },
+            title = { Text("Last applied cloud update") },
+            text = { if (last == null) Text("No update has been recorded yet.") else ChangeDetails(last.notes, last.topics) },
+            confirmButton = { TextButton(onClick = { showLastApplied = false }) { Text("Close") } })
+    }
+
     if (showCloudSyncReminder) {
         AlertDialog(
             onDismissRequest = { showCloudSyncReminder = false },
@@ -876,10 +1065,10 @@ private fun RiderNotesDesktopApp(
             onDismissRequest = { showSyncPrompt = false },
             title = { Text("Sync these changes?") },
             text = {
-                Text(
-                    "Rider Notes has local changes. Sync now writes the small delta index and " +
-                        "only new or changed files into your Google Drive for Desktop folder."
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    lastSavedNoteLocation?.let { Text("Saved locally in $it", fontWeight = FontWeight.SemiBold) }
+                    Text("Sync new and changed files to your Google Drive for Desktop folder.")
+                }
             },
             confirmButton = { TextButton(onClick = { publishNow() }) { Text("Sync now") } },
             dismissButton = { TextButton(onClick = { showSyncPrompt = false }) { Text("Later") } }
@@ -888,10 +1077,37 @@ private fun RiderNotesDesktopApp(
 
     if (showMediaNoteDialog) {
         AlertDialog(
-            onDismissRequest = { showMediaNoteDialog = false },
-            title = { Text("Add note at paused media time") },
+            onDismissRequest = { if (!recordingMediaNote && capturedAudio == null) closeMediaNote() },
+            title = { Text("Add media note") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.heightIn(max = 510.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    mediaNoteError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    if (cloudWriteLocked) Text("Resolve the newer cloud version to save. Your draft is still here.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(enabled = !cloudWriteLocked || recordingMediaNote, onClick = {
+                            if (recordingMediaNote) {
+                                capturedAudio = noteRecorder.stop()
+                                recordingMediaNote = false
+                                Toolkit.getDefaultToolkit().beep()
+                            } else {
+                                runCatching {
+                                    val file = File.createTempFile("rider-note-", ".wav")
+                                    Toolkit.getDefaultToolkit().beep()
+                                    noteRecorder.start(file)
+                                }.onSuccess {
+                                    capturedAudio?.delete()
+                                    capturedAudio = null
+                                    recordingMediaNote = true
+                                    mediaNoteError = null
+                                }.onFailure { mediaNoteError = it.message ?: "Microphone unavailable." }
+                            }
+                        }) {
+                            Text(if (recordingMediaNote) "Stop recording" else if (capturedAudio != null) "Record again" else "Record audio")
+                        }
+                    }
+                    if (recordingMediaNote) Text("Recording microphone…", color = MaterialTheme.colorScheme.error)
+                    if (capturedAudio != null) Text("Audio captured. Save note to keep it.")
                     OutlinedTextField(mediaTitle, { mediaTitle = it }, label = { Text("Book / course / video title") })
                     OutlinedTextField(mediaSource, { mediaSource = it }, label = { Text("Source app") })
                     OutlinedTextField(mediaAuthor, { mediaAuthor = it }, label = { Text("Author / channel") })
@@ -912,25 +1128,12 @@ private fun RiderNotesDesktopApp(
             },
             confirmButton = {
                 TextButton(
-                    enabled = mediaNoteText.isNotBlank() && snapshot != null,
-                    onClick = {
-                        val media = CapturedMedia(
-                            sourceApp = mediaSource.ifBlank { "Windows media" },
-                            sourcePackage = mediaDraft?.sourcePackage,
-                            title = mediaTitle.ifBlank { "Typed media note" },
-                            author = mediaAuthor.takeIf(String::isNotBlank),
-                            module = mediaModule.takeIf(String::isNotBlank),
-                            chapter = mediaChapter.takeIf(String::isNotBlank),
-                            sourceUrl = mediaSourceUrl.trim().takeIf(String::isNotBlank),
-                            playbackPositionMs = parsePositionInput(mediaPosition)
-                        )
-                        markChanged(BackupEditor.addTypedMediaNote(snapshot!!, media, mediaNoteText))
-                        showMediaNoteDialog = false
-                        mediaNoteText = ""
-                    }
-                ) { Text("Add note") }
+                    enabled = !cloudWriteLocked && !recordingMediaNote &&
+                        (mediaNoteText.isNotBlank() || capturedAudio != null) && snapshot != null,
+                    onClick = ::saveMediaNote
+                ) { Text("Save note") }
             },
-            dismissButton = { TextButton(onClick = { showMediaNoteDialog = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = ::closeMediaNote) { Text("Cancel") } }
         )
     }
 
@@ -1056,14 +1259,7 @@ private fun RiderNotesDesktopApp(
                                 fontSize = 12.sp
                             )
                         }
-                        if (changes.notes.isNotEmpty()) {
-                            Text("Notes", fontWeight = FontWeight.SemiBold)
-                            changes.notes.forEach { Text("• $it", fontSize = 12.sp) }
-                        }
-                        if (changes.topics.isNotEmpty()) {
-                            Text("Topics", fontWeight = FontWeight.SemiBold)
-                            changes.topics.forEach { Text("• $it", fontSize = 12.sp) }
-                        }
+                        if (!changes.isEmpty) ChangeDetails(changes.notes, changes.topics)
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -1128,6 +1324,10 @@ private fun RiderNotesDesktopApp(
                 }
             }
             if (showBackupStatus) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { showMediaStorage = true }) { Text("Media storage") }
+                    OutlinedButton(onClick = { showLastApplied = true }) { Text("Last applied cloud update") }
+                }
                 SelectionContainer {
                     Column(Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) {
                         Text("Current ZIP: ${snapshot?.sourceZip?.absolutePath ?: "No backup ZIP selected"}", fontSize = 12.sp)
@@ -1289,6 +1489,7 @@ private fun RiderNotesDesktopApp(
                     loaded, ::markChanged, audioPlayer, searchQuery,
                     onSearchQueryChange = { searchQuery = it },
                     requestedNoteId = requestedNoteId,
+                    readOnly = cloudWriteLocked,
                     onRequestedNoteShown = { requestedNoteId = null }
                 )
             } else if (selectedTab == 1) {
@@ -1316,6 +1517,7 @@ private fun NotesScreen(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     requestedNoteId: String?,
+    readOnly: Boolean,
     onRequestedNoteShown: () -> Unit
 ) {
     val notes = snapshot.notes.filterNot { it.topicOnly }
@@ -1330,6 +1532,7 @@ private fun NotesScreen(
     var showNoteTools by remember { mutableStateOf(false) }
     var selectedNoteIds by remember(snapshot.extractedRoot.absolutePath) { mutableStateOf(emptySet<String>()) }
     var topicPickerNote by remember { mutableStateOf<DesktopNote?>(null) }
+    var transcriptEditNote by remember { mutableStateOf<DesktopNote?>(null) }
     var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDeleteLabel by remember { mutableStateOf("") }
     var sidebarWidth by remember { mutableStateOf(300f) }
@@ -1339,6 +1542,37 @@ private fun NotesScreen(
     val searchMatches = if (searching) notes.filter { noteMatchesSearch(it, searchQuery) } else emptyList()
     val folderNotes = grouped[selectedSource].orEmpty().filter { it.title == selectedTitle }
     val visibleNotes = (if (searching) searchMatches else folderNotes).sortedByDescending { it.recordedAtEpochMs }
+
+    if (!readOnly) transcriptEditNote?.let { note ->
+        val metadataFile = remember(note.id, snapshot.extractedRoot) {
+            snapshot.extractedRoot.walkTopDown().firstOrNull { it.isFile && it.name == "${note.id}.json" }
+        }
+        val metadata = remember(metadataFile) {
+            metadataFile?.let { runCatching { JSONObject(it.readText()) }.getOrNull() }
+        }
+        val current = metadata?.let { TranscriptEdits.lines(it) }.orEmpty()
+        if (metadata != null && metadataFile != null && current.isNotEmpty()) {
+            TranscriptEditor(
+                current = current,
+                original = TranscriptEdits.lines(metadata, edited = false),
+                edited = metadata.has("editedTranscript"),
+                onSave = { replacement ->
+                    runCatching {
+                        check(!DesktopWriteGate.readOnly) { "Resolve the cloud revision before editing." }
+                        DesktopUndoStore.capture(snapshot)
+                        TranscriptEdits.save(metadataFile, current, replacement)
+                        onChanged(BackupImporter.reload(snapshot))
+                    }.exceptionOrNull()?.let { it.message ?: "Could not save your edits." }
+                },
+                onDismiss = { transcriptEditNote = null }
+            )
+        } else {
+            AlertDialog(onDismissRequest = { transcriptEditNote = null },
+                title = { Text("Transcript unavailable for editing") },
+                text = { Text("This recording has no transcript in its note metadata.") },
+                confirmButton = { TextButton(onClick = { transcriptEditNote = null }) { Text("Close") } })
+        }
+    }
 
     LaunchedEffect(requestedNoteId, notes) {
         val target = notes.firstOrNull { it.id == requestedNoteId } ?: return@LaunchedEffect
@@ -1507,6 +1741,7 @@ private fun NotesScreen(
                         }
                         NoteCard(
                         note = note,
+                        snapshot = snapshot,
                         audioPlayer = audioPlayer,
                         selected = note.id in selectedNoteIds,
                         highlighted = note.id == highlightedNoteId,
@@ -1514,7 +1749,10 @@ private fun NotesScreen(
                             selectedNoteIds = if (selected) selectedNoteIds + note.id else selectedNoteIds - note.id
                         },
                         onDelete = { requestDelete(setOf(note.id), note.title) },
-                        onAddToTopics = { topicPickerNote = note }
+                        onAddToTopics = { topicPickerNote = note },
+                        onEditTranscript = if (!readOnly && !note.textOnly) ({
+                            transcriptEditNote = note
+                        }) else null
                         )
                         }
                     }
@@ -1537,18 +1775,88 @@ private fun NotesScreen(
 }
 
 @Composable
+private fun DesktopMediaActions(
+    snapshot: BackupSnapshot,
+    file: File,
+    audioPlayer: DesktopAudioPlayer? = null,
+    allowExport: Boolean = false
+) {
+    val scope = rememberCoroutineScope()
+    var status by remember(file) { mutableStateOf<String?>(null) }
+    var busy by remember(file) { mutableStateOf(false) }
+    var pinned by remember(file) { mutableStateOf(DesktopMediaStorage.pinned(snapshot, file)) }
+    val cloudOnly = DesktopMediaStorage.isCloudOnly(snapshot, file)
+    if (!file.isFile && !cloudOnly) return
+    val playback = audioPlayer?.state
+    val activeFile = playback?.file
+    val current = activeFile?.name == file.name && playback?.playing == true
+    LaunchedEffect(status) {
+        while (status?.startsWith("No allowed internet") == true) {
+            if (withContext(Dispatchers.IO) { DesktopMediaStorage.connectionAllowed() }) status = null
+            else delay(2_000)
+        }
+    }
+
+    fun open(action: (File) -> Unit) {
+        if (busy) return
+        busy = true
+        if (cloudOnly) status = "Downloading ${file.name}…"
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { DesktopMediaStorage.obtain(snapshot, file) } }
+                .onSuccess {
+                    status = null
+                    action(it)
+                }.onFailure { status = it.message ?: "Download failed. Tap again to try." }
+            busy = false
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (cloudOnly) Text("Cloud only", style = MaterialTheme.typography.labelSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Button(enabled = !busy, onClick = {
+                if (current && activeFile != null && audioPlayer != null) audioPlayer.playOrPause(activeFile)
+                else open { if (audioPlayer != null) audioPlayer.playOrPause(it) else openFile(it) }
+            }) {
+                Text(if (audioPlayer == null) "Open attachment" else if (!current) "Play recording"
+                    else if (playback?.paused == true) "Resume" else "Pause")
+            }
+            if (current && audioPlayer != null) OutlinedButton(onClick = audioPlayer::stop) { Text("Stop") }
+            if (allowExport) OutlinedButton(enabled = !busy, onClick = { open { saveFileCopy(it) } }) {
+                Text("Download recording")
+            }
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                if (cloudOnly) status = "Downloading for offline use…"
+                scope.launch {
+                    withContext(Dispatchers.IO) { runCatching { DesktopMediaStorage.togglePin(snapshot, file) } }
+                        .onSuccess {
+                            pinned = DesktopMediaStorage.pinned(snapshot, file)
+                            status = null
+                        }.onFailure { status = it.message ?: "Offline copy could not be saved." }
+                    busy = false
+                }
+            }) { Text(if (pinned) "✓ Kept offline" else "Keep offline") }
+        }
+        status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+@Composable
 private fun NoteCard(
     note: DesktopNote,
+    snapshot: BackupSnapshot,
     audioPlayer: DesktopAudioPlayer,
     selected: Boolean = false,
     highlighted: Boolean = false,
     onSelectedChange: ((Boolean) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
-    onAddToTopics: (() -> Unit)? = null
+    onAddToTopics: (() -> Unit)? = null,
+    onEditTranscript: (() -> Unit)? = null
 ) {
     var expanded by remember(note.id) { mutableStateOf(false) }
     val playback = audioPlayer.state
-    val isCurrent = playback.file?.absolutePath == note.audioFile?.absolutePath
+    val isCurrent = playback.file != null && playback.file?.name == note.audioFile?.name
     Card(
         modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
         colors = CardDefaults.cardColors(
@@ -1618,6 +1926,9 @@ private fun NoteCard(
                 note.transcript?.takeIf(String::isNotBlank)?.let { transcript ->
                     Spacer(Modifier.height(4.dp))
                     Text("Transcript", fontWeight = FontWeight.SemiBold)
+                    if (onEditTranscript != null) {
+                        TextButton(onClick = onEditTranscript) { Text("Edit transcript") }
+                    }
                     SelectionContainer {
                         PlaybackTranscript(
                             transcript = transcript,
@@ -1628,20 +1939,6 @@ private fun NoteCard(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    note.audioFile?.takeIf { it.exists() && it.length() > 0L }?.let { audio ->
-                        Button(onClick = { audioPlayer.playOrPause(audio) }) {
-                            Text(
-                                when {
-                                    !isCurrent || !playback.playing -> "Play recording"
-                                    playback.paused -> "Resume"
-                                    else -> "Pause"
-                                }
-                            )
-                        }
-                        if (isCurrent && playback.playing) {
-                            OutlinedButton(onClick = audioPlayer::stop) { Text("Stop") }
-                        }
-                    }
                     note.sourceUrl?.let {
                         noteBrowseUrl(note)?.let { url ->
                             OutlinedButton(onClick = { openUrl(url) }) { Text("Open source at this time") }
@@ -1653,6 +1950,9 @@ private fun NoteCard(
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828))
                         ) { Text("Delete note") }
                     }
+                }
+                note.audioFile?.takeUnless { note.textOnly }?.let { audio ->
+                    DesktopMediaActions(snapshot, audio, audioPlayer)
                 }
                 if (isCurrent && playback.durationMs > 0L) {
                     Slider(
@@ -2662,10 +2962,12 @@ private fun TopicPointCard(
         else lastEditSelection?.let { editBody.copy(selection = it) } ?: editBody
 
     val playback = audioPlayer.state
-    val isCurrent = playback.file?.absolutePath == linkedNote?.audioFile?.absolutePath
+    val isCurrent = playback.file != null && playback.file?.name == linkedNote?.audioFile?.name
     val linkedBrowseUrl = linkedNote?.let(::noteBrowseUrl)
     val originalMissing = item.type == "RECORDING" &&
-        (linkedNote == null || linkedNote.audioFile?.exists() != true)
+        (linkedNote == null || linkedNote.audioFile?.let {
+            it.isFile || DesktopMediaStorage.isCloudOnly(snapshot, it)
+        } != true)
     if (showColorDialog) {
         AlertDialog(
             onDismissRequest = { showColorDialog = false },
@@ -2915,28 +3217,12 @@ private fun TopicPointCard(
                         }
                     }
                 }
-                resolveTarget(snapshot, item)?.let { target ->
-                    if (item.type == "RECORDING" && linkedNote != null && target.length() > 0L) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(onClick = { audioPlayer.playOrPause(target) }) {
-                                Text(
-                                    when {
-                                        !isCurrent || !playback.playing -> "Play recording"
-                                        playback.paused -> "Resume"
-                                        else -> "Pause"
-                                    }
-                                )
-                            }
-                            OutlinedButton(onClick = { saveFileCopy(target) }) {
-                                Text("Download recording")
-                            }
-                        }
-                        if (isCurrent && playback.playing) {
-                            OutlinedButton(onClick = audioPlayer::stop) { Text("Stop") }
-                        }
-                    } else {
-                        Button(onClick = { openFile(target) }) { Text("Open attachment") }
+                if (item.type == "RECORDING") {
+                    linkedNote?.takeUnless { it.textOnly }?.audioFile?.let { target ->
+                        DesktopMediaActions(snapshot, target, audioPlayer, allowExport = true)
                     }
+                } else if (item.type == "ATTACHMENT") {
+                    resolveTarget(snapshot, item)?.let { target -> DesktopMediaActions(snapshot, target) }
                 }
                 if (isCurrent && playback.durationMs > 0L) {
                     Slider(
@@ -3260,7 +3546,7 @@ internal fun visibleTopicGroups(
 private fun resolveTarget(snapshot: BackupSnapshot, item: DesktopTopicItem): File? {
     val target = item.target ?: return null
     val direct = File(snapshot.libraryRoot, target)
-    if (direct.exists()) return direct
+    if (direct.isFile || DesktopMediaStorage.isCloudOnly(snapshot, direct)) return direct
     return snapshot.extractedRoot.walkTopDown().firstOrNull { it.isFile && it.name == File(target).name }
 }
 

@@ -7,6 +7,8 @@ android {
     namespace = "com.praveen.ridernotes"
     compileSdk = 37
 
+    sourceSets.getByName("main").java.srcDir(rootProject.file("shared/src/main/kotlin"))
+
     defaultConfig {
         applicationId = "com.praveen.ridernotes"
         minSdk = 28

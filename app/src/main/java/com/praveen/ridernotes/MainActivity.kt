@@ -71,6 +71,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
@@ -85,6 +88,16 @@ import com.praveen.ridernotes.input.BleButtonAccessibilityService
 import com.praveen.ridernotes.cloud.CloudSyncManager
 import com.praveen.ridernotes.cloud.CloudRevision
 import com.praveen.ridernotes.cloud.PendingChangeSummaryBuilder
+import com.praveen.ridernotes.common.TranscriptEditor
+import com.praveen.ridernotes.common.ChangeDetails
+import com.praveen.ridernotes.cloud.PendingChangeSummary
+import com.praveen.ridernotes.common.TranscriptEdits
+import com.praveen.ridernotes.cloud.DeltaChangeJournal
+import com.praveen.ridernotes.cloud.DeltaEntityKind
+import com.praveen.ridernotes.cloud.PhoneMediaStorage
+import com.praveen.ridernotes.common.MediaStorageDialog
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import com.praveen.ridernotes.cloud.SyncRevisionStore
 import com.praveen.ridernotes.input.ButtonEvent
 import com.praveen.ridernotes.input.ButtonEventStore
@@ -106,6 +119,8 @@ import com.praveen.ridernotes.topics.TopicLibraryScreen
 import com.praveen.ridernotes.topics.TopicLibrary
 import com.praveen.ridernotes.topics.TopicGroup
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
@@ -232,6 +247,8 @@ class MainActivity : ComponentActivity() {
     private val playingPositionMs = mutableStateOf(0L)
     private val playingDurationMs = mutableStateOf(0L)
     private val playbackPaused = mutableStateOf(false)
+    private val downloadingRecording = mutableStateOf<String?>(null)
+    private val mediaPlaybackMessage = mutableStateOf<String?>(null)
     private val playbackHandler = Handler(Looper.getMainLooper())
     private var notePlayer: MediaPlayer? = null
     private val playbackProgress = object : Runnable {
@@ -287,6 +304,7 @@ class MainActivity : ComponentActivity() {
                     playingPositionMs = playingPositionMs,
                     playingDurationMs = playingDurationMs,
                     playbackPaused = playbackPaused,
+                    mediaPlaybackMessage = mediaPlaybackMessage,
                     onRefreshNotes = ::refreshSavedNotes,
                     onPlayNote = ::playOrPauseNote,
                     onStopNote = ::stopNotePlayback,
@@ -340,6 +358,16 @@ class MainActivity : ComponentActivity() {
                 cloudConflict.value?.let { revision ->
                     val formatter = SimpleDateFormat("dd MMM yyyy, h:mm a", Locale.getDefault())
                     val local = SyncRevisionStore.localRevisionForDisplay(this)
+                    var showIncoming by remember(revision.revisionId) { mutableStateOf(false) }
+                    var incoming by remember(revision.revisionId) { mutableStateOf<PendingChangeSummary?>(null) }
+                    var incomingError by remember(revision.revisionId) { mutableStateOf<String?>(null) }
+                    LaunchedEffect(showIncoming, revision.revisionId) {
+                        if (!showIncoming) return@LaunchedEffect
+                        incomingError = null
+                        withContext(Dispatchers.IO) {
+                            runCatching { PendingChangeSummaryBuilder.incoming(this@MainActivity, revision.revisionId) }
+                        }.onSuccess { incoming = it }.onFailure { incomingError = it.message ?: "Preview unavailable." }
+                    }
                     AlertDialog(
                         onDismissRequest = { },
                         title = { Text("Newer cloud version found") },
@@ -356,6 +384,13 @@ class MainActivity : ComponentActivity() {
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text("Merge both is recommended when both devices contain changes.")
+                                TextButton(onClick = { showIncoming = !showIncoming }) {
+                                    Text(if (showIncoming) "Hide incoming changes" else "View incoming changes")
+                                }
+                                if (showIncoming) {
+                                    incoming?.let { ChangeDetails(it.notes, it.topics) }
+                                        ?: Text(incomingError ?: "Loading change details…")
+                                }
                             }
                         },
                         confirmButton = {
@@ -452,6 +487,7 @@ class MainActivity : ComponentActivity() {
     private fun applyCloudRevision(revision: CloudRevision) {
         backupStatus.value = "Updating this phone from ${revision.deviceName}..."
         Thread {
+            val review = runCatching { PendingChangeSummaryBuilder.incoming(this, revision.revisionId) }.getOrNull()
             val remote = CloudSyncManager.downloadRemoteFullBackup(this)
             val result = if (remote == null) {
                 "Cloud restore failed: full backup ZIP was not found"
@@ -461,7 +497,10 @@ class MainActivity : ComponentActivity() {
                 remote.inputStream().use { TopicLibraryRepository.replaceFromFullBackup(this, it) }
             }
             val succeeded = result.startsWith("Cloud snapshot restored")
-            if (succeeded) SyncRevisionStore.acceptRemote(this, revision)
+            if (succeeded) {
+                SyncRevisionStore.acceptRemote(this, revision)
+                review?.let { PendingChangeSummaryBuilder.rememberApplied(this, it) }
+            }
             remote?.delete()
             runOnUiThread {
                 backupStatus.value = result
@@ -492,6 +531,7 @@ class MainActivity : ComponentActivity() {
     private fun mergeCloudRevision(revision: CloudRevision) {
         backupStatus.value = "Merging phone changes with ${revision.deviceName}..."
         Thread {
+            val review = runCatching { PendingChangeSummaryBuilder.incoming(this, revision.revisionId) }.getOrNull()
             val remote = CloudSyncManager.downloadRemoteFullBackup(this)
             val result = if (remote == null) {
                 "Cloud merge failed: full backup ZIP was not found"
@@ -504,6 +544,7 @@ class MainActivity : ComponentActivity() {
             val succeeded = result.startsWith("Cloud and phone merged")
             if (succeeded) {
                 SyncRevisionStore.keepLocalOver(this, revision)
+                review?.let { PendingChangeSummaryBuilder.rememberApplied(this, it) }
                 TopicLibraryRepository.createFreshBackup(this)
             }
             remote?.delete()
@@ -677,9 +718,14 @@ class MainActivity : ComponentActivity() {
     private fun refreshSavedNotes() {
         if (SyncRevisionStore.pendingRemote(this) == null) {
             SavedVoiceNoteRepository.synchronizeYouTubeLinks(this)
+            SavedVoiceNoteRepository.load(this)
+                .filter { it.originDeviceType == "WINDOWS_PC" && !it.textOnly &&
+                    it.audioFile.isFile && it.transcriptionStatus == "PENDING" }
+                .forEach { ScribTranscriber.enqueue(this, it.audioFile) }
         }
         savedNotes.value = SavedVoiceNoteRepository.load(this)
         topicNotes.value = SavedVoiceNoteRepository.load(this, includeTopicOnly = true)
+        cloudSyncStatus.value = CloudSyncManager.status(this)
     }
 
     private fun deleteNotes(notes: List<SavedVoiceNote>) {
@@ -1050,7 +1096,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun playOrPauseNote(note: SavedVoiceNote) {
-        if (note.textOnly || note.audioFile.length() == 0L) return
+        if (note.textOnly) return
+        if (playingFileName.value == note.audioFile.name || note.audioFile.isFile) {
+            mediaPlaybackMessage.value = null
+            playOrPauseNoteFile(note, note.audioFile)
+            return
+        }
+        if (downloadingRecording.value != null) return
+        downloadingRecording.value = note.audioFile.name
+        mediaPlaybackMessage.value = "Downloading ${note.title}…"
+        Thread {
+            val result = runCatching { PhoneMediaStorage.obtain(this, note.audioFile) }
+            runOnUiThread {
+                if (downloadingRecording.value != note.audioFile.name) return@runOnUiThread
+                downloadingRecording.value = null
+                result.onSuccess {
+                    mediaPlaybackMessage.value = null
+                    playOrPauseNoteFile(note, it)
+                }.onFailure { mediaPlaybackMessage.value = it.message ?: "Download failed. Tap Play to try again." }
+            }
+        }.start()
+    }
+
+    private fun playOrPauseNoteFile(note: SavedVoiceNote, audio: File) {
         if (playingFileName.value == note.audioFile.name) {
             val player = notePlayer ?: return
             if (player.isPlaying) {
@@ -1067,8 +1135,9 @@ class MainActivity : ComponentActivity() {
 
         stopNotePlayback()
         try {
+            PhoneMediaStorage.protectPlayback(audio)
             notePlayer = MediaPlayer().apply {
-                setDataSource(note.audioFile.absolutePath)
+                setDataSource(audio.absolutePath)
                 setOnCompletionListener { stopNotePlayback() }
                 setOnErrorListener { _, _, _ ->
                     stopNotePlayback()
@@ -1106,6 +1175,7 @@ class MainActivity : ComponentActivity() {
         playingPositionMs.value = 0L
         playingDurationMs.value = 0L
         playbackPaused.value = false
+        PhoneMediaStorage.protectPlayback(null)
     }
 
     private fun requestExport(notes: List<SavedVoiceNote>) {
@@ -1418,6 +1488,7 @@ private fun DetectorScreen(
     playingPositionMs: State<Long>,
     playingDurationMs: State<Long>,
     playbackPaused: State<Boolean>,
+    mediaPlaybackMessage: androidx.compose.runtime.MutableState<String?>,
     onRefreshNotes: () -> Unit,
     onPlayNote: (SavedVoiceNote) -> Unit,
     onStopNote: () -> Unit,
@@ -1487,6 +1558,58 @@ private fun DetectorScreen(
     val showTopChanges = remember { mutableStateOf(false) }
     val notesSearchQuery = remember { mutableStateOf("") }
     val context = LocalContext.current
+    val mediaScope = rememberCoroutineScope()
+    var showMediaStorage by remember { mutableStateOf(false) }
+    var storageSettings by remember { mutableStateOf(PhoneMediaStorage.settings(context)) }
+    var storageStatus by remember { mutableStateOf(PhoneMediaStorage.status(context)) }
+    var storageStats by remember { mutableStateOf(emptyList<String>()) }
+    var restoringAll by remember { mutableStateOf(false) }
+    LaunchedEffect(mediaPlaybackMessage.value) {
+        while (mediaPlaybackMessage.value?.startsWith("No allowed internet") == true) {
+            if (PhoneMediaStorage.connected(context)) mediaPlaybackMessage.value = null
+            else delay(2_000)
+        }
+    }
+    LaunchedEffect(showMediaStorage) {
+        if (!showMediaStorage) return@LaunchedEffect
+        while (true) {
+            storageStats = withContext(Dispatchers.IO) { PhoneMediaStorage.statistics(context) }
+            storageStatus = PhoneMediaStorage.status(context)
+            delay(2_000)
+        }
+    }
+    if (showMediaStorage) {
+        MediaStorageDialog(
+            settings = storageSettings,
+            statistics = storageStats,
+            status = storageStatus,
+            busy = restoringAll || storageStatus.startsWith("Verifying"),
+            unmeteredLabel = "Wi‑Fi or unmetered only",
+            anyNetworkLabel = "Wi‑Fi or mobile data",
+            onSave = {
+                PhoneMediaStorage.saveSettings(context, it)
+                storageSettings = it
+            },
+            onRun = { PhoneMediaStorage.runNow(context) },
+            onDownloadAll = {
+                mediaScope.launch {
+                    restoringAll = true
+                    withContext(Dispatchers.IO) { runCatching { PhoneMediaStorage.restoreAll(context) } }
+                    restoringAll = false
+                    onRefreshNotes()
+                }
+            },
+            onDismiss = { showMediaStorage = false }
+        )
+    }
+    var showLastApplied by remember { mutableStateOf(false) }
+    if (showLastApplied) {
+        val last = PendingChangeSummaryBuilder.lastApplied(context)
+        AlertDialog(onDismissRequest = { showLastApplied = false },
+            title = { Text("Last applied cloud update") },
+            text = { if (last == null) Text("No update has been recorded yet.") else ChangeDetails(last.notes, last.topics) },
+            confirmButton = { TextButton(onClick = { showLastApplied = false }) { Text("Close") } })
+    }
     val cloudWriteLocked = cloudSyncStatus.value.pendingRemote != null ||
         cloudSyncStatus.value.syncState == CloudSyncManager.SyncState.CLOUD_UPDATE_AVAILABLE
     val topicPickerLibrary = remember { mutableStateOf(TopicLibraryRepository.load(context)) }
@@ -1670,6 +1793,8 @@ private fun DetectorScreen(
             onSeek = onSeekNote,
             onStopTranscription = { onStopTranscription(note) },
             onRetryTranscription = { onRetryTranscription(note) },
+            allowTranscriptEdits = !cloudWriteLocked,
+            onTranscriptSaved = onRefreshNotes,
             onCopyTitle = { onCopyTitle(note) },
             onOpenSource = { onOpenSource(note) },
             onSearchSource = { onSearchSource(note) },
@@ -2017,7 +2142,9 @@ private fun DetectorScreen(
                         CloudSyncManager.SyncState.FAILED
                     )
                 ) {
-                    val changes = PendingChangeSummaryBuilder.build(context)
+                    val changes = remember(cloudSyncStatus.value, savedNotes.value) {
+                        PendingChangeSummaryBuilder.build(context)
+                    }
                     Card(
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1F3))
@@ -2027,20 +2154,16 @@ private fun DetectorScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text("Changes waiting for upload", fontWeight = FontWeight.Bold)
-                            if (changes.isEmpty) Text("No visible Note or Topic change was found.")
-                            if (changes.notes.isNotEmpty()) {
-                                Text("Notes", fontWeight = FontWeight.SemiBold)
-                                changes.notes.forEach { Text("• $it") }
-                            }
-                            if (changes.topics.isNotEmpty()) {
-                                Text("Topics", fontWeight = FontWeight.SemiBold)
-                                changes.topics.forEach { Text("• $it") }
-                            }
+                            ChangeDetails(changes.notes, changes.topics)
                         }
                     }
                 }
             }
 
+            mediaPlaybackMessage.value?.let { message ->
+                Text(message, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -2506,6 +2629,12 @@ private fun DetectorScreen(
                                             "this phone as the base.",
                                         style = MaterialTheme.typography.bodySmall
                                     )
+                                    OutlinedButton(onClick = { showLastApplied = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("Last applied cloud update")
+                                    }
+                                    OutlinedButton(onClick = { showMediaStorage = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("Media storage")
+                                    }
                                     OutlinedButton(
                                         onClick = onCreateFreshBackup,
                                         enabled = !backupStatus.value.startsWith("Creating fresh full backup"),
@@ -3001,11 +3130,42 @@ private fun SavedNoteCard(
     onSeek: (Long) -> Unit,
     onStopTranscription: () -> Unit,
     onRetryTranscription: () -> Unit,
+    allowTranscriptEdits: Boolean,
+    onTranscriptSaved: () -> Unit,
     onCopyTitle: () -> Unit,
     onOpenSource: () -> Unit,
     onSearchSource: () -> Unit,
     onLongPress: () -> Unit
 ) {
+    val context = LocalContext.current
+    val mediaScope = rememberCoroutineScope()
+    var pinStatus by remember(note.audioFile.name) { mutableStateOf<String?>(null) }
+    var pinned by remember(note.audioFile.name) { mutableStateOf(PhoneMediaStorage.isPinned(context, note.audioFile)) }
+    val cloudOnly = PhoneMediaStorage.isCloudOnly(context, note.audioFile)
+    val transcriptFile = File(note.audioFile.parentFile, "${note.audioFile.nameWithoutExtension}.json")
+    var editing by remember(note.audioFile.name) { mutableStateOf<JSONObject?>(null) }
+    if (allowTranscriptEdits) editing?.let { metadata ->
+        val current = TranscriptEdits.lines(metadata)
+        TranscriptEditor(
+            current = current,
+            original = TranscriptEdits.lines(metadata, edited = false),
+            edited = metadata.has("editedTranscript"),
+            onSave = { replacement ->
+                runCatching {
+                    check(SyncRevisionStore.pendingRemote(context) == null) { "Resolve the cloud revision before editing." }
+                    TranscriptEdits.save(transcriptFile, current, replacement)
+                    DeltaChangeJournal.recordFile(
+                        context, "recording-metadata:${note.audioFile.nameWithoutExtension}",
+                        DeltaEntityKind.RECORDING_METADATA, transcriptFile, "recordings/${transcriptFile.name}",
+                        summary = "Transcript corrected · ${note.title}"
+                    )
+                    SyncRevisionStore.markLocalModified(context)
+                    onTranscriptSaved()
+                }.exceptionOrNull()?.let { it.message ?: "Could not save your edits." }
+            },
+            onDismiss = { editing = null }
+        )
+    }
     Card(
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
@@ -3064,7 +3224,7 @@ private fun SavedNoteCard(
                     )
                 }
             }
-            if (!note.textOnly && note.audioFile.length() > 0L) {
+            if (!note.textOnly && (note.audioFile.length() > 0L || cloudOnly || isPlaying)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onPlay) {
                         Text(
@@ -3079,6 +3239,19 @@ private fun SavedNoteCard(
                         OutlinedButton(onClick = onStop) { Text("Stop") }
                     }
                 }
+                if (cloudOnly) Text("Cloud only", style = MaterialTheme.typography.labelSmall)
+                TextButton(onClick = {
+                    mediaScope.launch {
+                        pinStatus = if (cloudOnly) "Downloading for offline use…" else null
+                        withContext(Dispatchers.IO) { runCatching { PhoneMediaStorage.togglePin(context, note.audioFile) } }
+                            .onSuccess {
+                                pinned = PhoneMediaStorage.isPinned(context, note.audioFile)
+                                pinStatus = null
+                                onTranscriptSaved()
+                            }.onFailure { pinStatus = it.message ?: "Offline copy could not be saved." }
+                    }
+                }) { Text(if (pinned) "✓ Kept offline" else "Keep offline") }
+                pinStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
             if (isPlaying && playbackDurationMs > 0L) {
                 Slider(
@@ -3103,6 +3276,12 @@ private fun SavedNoteCard(
             }
             if (!note.textOnly && !note.transcript.isNullOrBlank()) {
                 Text("Transcript", fontWeight = FontWeight.SemiBold)
+                if (allowTranscriptEdits && note.transcriptionStatus !in setOf("QUEUED", "TRANSCRIBING")) {
+                    TextButton(onClick = {
+                        editing = runCatching { JSONObject(transcriptFile.readText()) }.getOrNull()
+                            ?.takeIf { TranscriptEdits.lines(it).isNotEmpty() }
+                    }) { Text("Edit transcript") }
+                }
                 PlaybackHighlightedTranscript(
                     transcript = note.transcript,
                     segments = note.transcriptSegments,

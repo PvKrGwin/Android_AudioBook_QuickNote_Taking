@@ -25,6 +25,12 @@ object DesktopDeltaJournal {
             val old = previous[entityId]
             val next = desired[entityId]
             when {
+                next == null && old != null && DesktopMediaStorage.isEvicted(snapshot.sourceZip, old.revision) &&
+                    when (old.revision.kind) {
+                        DeltaEntityKind.RECORDING_AUDIO -> snapshot.notes.any { it.id == entityId.substringAfter(':') }
+                        DeltaEntityKind.ATTACHMENT -> snapshot.items.any { it.id == entityId.substringAfter(':') }
+                        else -> false
+                    } -> updated[entityId] = old
                 next == null && old?.revision?.operation == DeltaOperation.UPSERT -> {
                     updated[entityId] = Entry(
                         revision = createRevision(

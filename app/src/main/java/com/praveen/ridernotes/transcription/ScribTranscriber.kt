@@ -213,7 +213,7 @@ object ScribTranscriber {
                     )
                     val request = TranscriptionRequest().apply {
                         fileName = audioFile.name
-                        mimeType = "audio/mp4"
+                        mimeType = if (audioFile.extension.equals("wav", true)) "audio/wav" else "audio/mp4"
                         languageHint = when (languageMode(appContext)) {
                             LANGUAGE_AUTO -> ""
                             LANGUAGE_KANNADA -> "kn"

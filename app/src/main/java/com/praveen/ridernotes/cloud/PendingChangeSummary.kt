@@ -15,7 +15,50 @@ data class PendingChangeSummary(
 /** Brief, non-destructive preview of local changes waiting for an explicit upload. */
 object PendingChangeSummaryBuilder {
     fun build(context: Context): PendingChangeSummary {
-        val pending = DeltaChangeJournal.pendingEntries(context)
+        return summarize(context, DeltaChangeJournal.pendingEntries(context))
+    }
+
+    fun incoming(context: Context, expectedRevision: String): PendingChangeSummary {
+        val destination = CloudSyncManager.destinationDocument(context)
+            ?: error("Cloud 1 is unavailable.")
+        val index = destination.findFile(DeltaCloudTransport.INDEX_FILE)
+            ?: error("The cloud change index is not available yet.")
+        check(CloudSyncManager.remoteRevision(context)?.revisionId == expectedRevision) {
+            "The cloud version changed. Check for the latest version again."
+        }
+        val remote = context.contentResolver.openInputStream(index.uri)?.bufferedReader()?.use { it.readText() }
+            ?: error("Unable to read cloud changes.")
+        val local = DeltaChangeJournal.entries(context).associateBy { it.revision.entityId }
+        check(CloudSyncManager.remoteRevision(context)?.revisionId == expectedRevision) {
+            "The cloud version changed while loading the preview."
+        }
+        check(JSONObject(remote).has("entries")) { "The cloud change index is incomplete." }
+        return summarize(context, DeltaChangeJournal.decode(remote).filter { entry ->
+            val incoming = entry.revision
+            val existing = local[incoming.entityId]?.revision
+            incoming.revisionId != existing?.revisionId &&
+                incoming.revisionId !in existing?.ancestorRevisionIds.orEmpty() &&
+                (incoming.operation != existing?.operation || incoming.sha256 != existing?.sha256)
+        })
+    }
+
+    fun rememberApplied(context: Context, summary: PendingChangeSummary) {
+        context.getSharedPreferences("rider_change_review", Context.MODE_PRIVATE).edit()
+            .putString("last_applied", JSONObject()
+                .put("notes", org.json.JSONArray(summary.notes))
+                .put("topics", org.json.JSONArray(summary.topics)).toString()).apply()
+    }
+
+    fun lastApplied(context: Context): PendingChangeSummary? {
+        val value = context.getSharedPreferences("rider_change_review", Context.MODE_PRIVATE)
+            .getString("last_applied", null)?.let(::json) ?: return null
+        fun entries(key: String) = value.optJSONArray(key)?.let { array ->
+            (0 until array.length()).map(array::getString)
+        }.orEmpty()
+        return PendingChangeSummary(entries("notes"), entries("topics"))
+    }
+
+    private fun summarize(context: Context, pending: List<DeltaChangeJournal.Entry>): PendingChangeSummary {
         val notesByBase = SavedVoiceNoteRepository.load(context, includeTopicOnly = true)
             .associateBy { it.audioFile.nameWithoutExtension }
         val library = TopicLibraryRepository.load(context)
@@ -31,14 +74,19 @@ object PendingChangeSummaryBuilder {
                 DeltaEntityKind.TRANSCRIPT -> {
                     val base = revision.entityId.substringAfter(':')
                     val note = notesByBase[base]
-                    noteChanges[base] = entry.summary ?: when (revision.operation) {
-                        DeltaOperation.DELETE -> "Deleted recording: ${readableBase(base)}"
+                    val kind = when (revision.kind) {
+                        DeltaEntityKind.RECORDING_AUDIO -> "Audio"
+                        DeltaEntityKind.TRANSCRIPT -> "Transcript"
+                        else -> "Note details"
+                    }
+                    noteChanges[revision.entityId] = entry.summary ?: when (revision.operation) {
+                        DeltaOperation.DELETE -> "Deleted ${kind.lowercase()}: ${readableBase(base)}"
                         DeltaOperation.UPSERT -> {
                             val action = if (revision.parentRevisionId == null) "Added" else "Updated"
                             if (note != null) {
-                                "$action ${note.sourceApp} · ${note.title} · ${note.recordedAtLabel}"
+                                "$action ${kind.lowercase()} · ${note.sourceApp} · ${note.title} · ${note.recordedAtLabel}"
                             } else {
-                                "$action recording: ${readableBase(base)}"
+                                "$action ${kind.lowercase()}: ${readableBase(base)}"
                             }
                         }
                     }
@@ -87,7 +135,7 @@ object PendingChangeSummaryBuilder {
                     if (revision.operation == DeltaOperation.DELETE) "Attachment deleted" else "Attachment added or updated"
             }
         }
-        return PendingChangeSummary(noteChanges.values.toList(), topicChanges.distinct())
+        return PendingChangeSummary(noteChanges.values.distinct(), topicChanges.distinct())
     }
 
     private fun json(value: String): JSONObject? = runCatching { JSONObject(value) }.getOrNull()

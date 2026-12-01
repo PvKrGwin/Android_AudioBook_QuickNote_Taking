@@ -8,10 +8,11 @@ on:
       - milestone-12-bidirectional-companion-sync
       - milestone-13-delta-sync-foundation
       - milestone-14-conflict-readonly-change-preview
-      - milestone-14-conflict-readonly-change-preview
+      - milestone-15-cloud-media
     paths:
       - "app/**"
       - "desktopApp/**"
+      - "shared/**"
       - "build.gradle.kts"
       - "settings.gradle.kts"
       - "gradle/libs.versions.toml"
@@ -35,7 +36,7 @@ jobs:
         run: gradle :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: RiderNotes-Android-M14
+          name: ${{ github.ref_name == 'milestone-15-cloud-media' && 'RiderNotes-Android-M15' || 'RiderNotes-Android-M14' }}
           path: app/build/outputs/apk/debug/app-debug.apk
       - name: Build and verify bundled Windows runtime
         shell: pwsh
