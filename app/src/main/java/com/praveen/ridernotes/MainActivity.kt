@@ -1,5 +1,7 @@
 package com.praveen.ridernotes
 
+import com.praveen.ridernotes.recording.PhoneBattery
+
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.StatusBarManager
@@ -1005,6 +1007,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startTopicRecording(groupId: String, index: Int?) {
+        if (!RecordingController.isRecordingOrStarting && PhoneBattery.rejectRecording(this)) {
+            backupStatus.value = PhoneBattery.recordingBlocked
+            return
+        }
         RecordingController.blockingCloudRevision(this)?.let { revision ->
             pendingTopicRecordingRequest = groupId to index
             cloudConflict.value = revision
@@ -1589,6 +1595,13 @@ private fun DetectorScreen(
     val showTopChanges = remember { mutableStateOf(false) }
     val notesSearchQuery = remember { mutableStateOf("") }
     val context = LocalContext.current
+    var lowBattery by remember(context) { mutableStateOf(PhoneBattery.lowPercent(context)) }
+    LaunchedEffect(context) {
+        while (true) {
+            lowBattery = PhoneBattery.lowPercent(context)
+            delay(3_000)
+        }
+    }
     val mediaScope = rememberCoroutineScope()
     var showMediaStorage by remember { mutableStateOf(false) }
     var storageSettings by remember { mutableStateOf(PhoneMediaStorage.settings(context)) }
@@ -2081,6 +2094,20 @@ private fun DetectorScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            lowBattery?.let { percent ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Text(
+                        "Low battery ($percent%). Connect a charger before adding new items or syncing. " +
+                            "Recording and new attachments are paused.",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             if (cloudSyncStatus.value.destinationName == null) {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -2117,6 +2144,12 @@ private fun DetectorScreen(
             }
 
             val topSyncState = cloudSyncStatus.value.syncState
+            val fullClouds = listOf(
+                "Cloud 1" to cloudSyncStatus.value.primaryUpload,
+                "Cloud 2" to cloudSyncStatus.value.secondaryUpload
+            ).filter { (_, status) ->
+                status.state == CloudSyncManager.DestinationSyncState.STORAGE_FULL
+            }.joinToString(" and ") { (label, _) -> label }
             val showTopSyncAction = topSyncState in setOf(
                 CloudSyncManager.SyncState.RECOMMENDED,
                 CloudSyncManager.SyncState.OFFLINE_PENDING,
@@ -2145,7 +2178,9 @@ private fun DetectorScreen(
                         "⚠ Phone changes not uploaded · offline · tap to retry"
                     CloudSyncManager.SyncState.QUEUED -> "Upload queued…"
                     CloudSyncManager.SyncState.SYNCING -> "Uploading local changes…"
-                    CloudSyncManager.SyncState.FAILED -> "Cloud upload incomplete · tap to retry"
+                    CloudSyncManager.SyncState.FAILED -> if (fullClouds.isNotEmpty()) {
+                        "$fullClouds full · free space, then tap to retry"
+                    } else "Cloud upload incomplete · tap to retry"
                     CloudSyncManager.SyncState.COMPLETED -> "✓ Upload completed"
                     else -> ""
                 }
@@ -3402,7 +3437,8 @@ private fun CloudDestinationStatus(
 ) {
     val (icon, color) = when (status.state) {
         CloudSyncManager.DestinationSyncState.COMPLETED -> "✓" to Color(0xFF2E7D32)
-        CloudSyncManager.DestinationSyncState.FAILED -> "✕" to Color(0xFFC62828)
+        CloudSyncManager.DestinationSyncState.FAILED,
+        CloudSyncManager.DestinationSyncState.STORAGE_FULL -> "✕" to Color(0xFFC62828)
         CloudSyncManager.DestinationSyncState.SYNCING -> "↥" to Color(0xFFD81B60)
         CloudSyncManager.DestinationSyncState.QUEUED -> "…" to Color(0xFFD81B60)
         CloudSyncManager.DestinationSyncState.PENDING -> "!" to Color(0xFF8A6D00)
@@ -3412,6 +3448,7 @@ private fun CloudDestinationStatus(
     val stateLabel = when (status.state) {
         CloudSyncManager.DestinationSyncState.COMPLETED -> "Completed"
         CloudSyncManager.DestinationSyncState.FAILED -> "Failed"
+        CloudSyncManager.DestinationSyncState.STORAGE_FULL -> "Storage full"
         CloudSyncManager.DestinationSyncState.SYNCING -> "Uploading"
         CloudSyncManager.DestinationSyncState.QUEUED -> "Queued"
         CloudSyncManager.DestinationSyncState.PENDING -> "Pending"

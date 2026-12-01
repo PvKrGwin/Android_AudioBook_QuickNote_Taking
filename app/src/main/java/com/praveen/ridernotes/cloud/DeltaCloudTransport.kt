@@ -1,6 +1,8 @@
 package com.praveen.ridernotes.cloud
 
 import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -63,10 +65,9 @@ object DeltaCloudTransport {
         if (checkpoint != null || existingCheckpoint == null) {
             val source = checkpoint
                 ?: error("Cloud has no full checkpoint; create a fresh full backup first")
-            val target = existingCheckpoint
-                ?: root.createFile("application/zip", FULL_BACKUP_NAME)
-                ?: error("Could not create $FULL_BACKUP_NAME")
-            context.contentResolver.openOutputStream(target.uri, "wt").use { output ->
+            val target = existingCheckpoint?.uri
+                ?: createFile(context, root, "application/zip", FULL_BACKUP_NAME)
+            context.contentResolver.openOutputStream(target, "wt").use { output ->
                 requireNotNull(output)
                 source.inputStream().use { it.copyTo(output) }
             }
@@ -97,10 +98,9 @@ object DeltaCloudTransport {
                 val existing = objects.findFile(objectName)
                 val local = localFile(context, revision)
                     ?: error("Local delta file is missing: ${revision.relativePath}")
-                val target = existing
-                    ?: objects.createFile("application/octet-stream", objectName)
-                    ?: error("Could not create delta object $objectName")
-                context.contentResolver.openOutputStream(target.uri, "wt").use { output ->
+                val target = existing?.uri
+                    ?: createFile(context, objects, "application/octet-stream", objectName)
+                context.contentResolver.openOutputStream(target, "wt").use { output ->
                     requireNotNull(output)
                     local.inputStream().use { it.copyTo(output) }
                 }
@@ -280,13 +280,16 @@ object DeltaCloudTransport {
         return revision.sha256.orEmpty() + extension?.let { ".$it" }.orEmpty()
     }
 
-    private fun writeText(context: Context, root: DocumentFile, name: String, text: String) {
-        val target = root.findFile(name)
-            ?: root.createFile("application/json", name)
-            ?: error("Could not create $name")
-        context.contentResolver.openOutputStream(target.uri, "wt").use { output ->
+    internal fun writeText(context: Context, root: DocumentFile, name: String, text: String) {
+        val target = root.findFile(name)?.uri ?: createFile(context, root, "application/json", name)
+        context.contentResolver.openOutputStream(target, "wt").use { output ->
             requireNotNull(output)
             output.write(text.toByteArray(Charsets.UTF_8))
         }
     }
+
+    // DocumentFile.createFile can discard the exception from the storage provider.
+    private fun createFile(context: Context, root: DocumentFile, mimeType: String, name: String): Uri =
+        DocumentsContract.createDocument(context.contentResolver, root.uri, mimeType, name)
+            ?: error("Could not create $name")
 }

@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import com.praveen.ridernotes.common.CloudStorageFailure
+import com.praveen.ridernotes.recording.PhoneBattery
 import com.praveen.ridernotes.topics.TopicLibraryRepository
 
 class CloudSyncWorker(
@@ -40,14 +42,14 @@ class CloudSyncWorker(
             ?.second
             ?.takeIf(DocumentFile::canWrite)
         if (primaryFolder == null) {
-            CloudSyncManager.updateDestinationSyncState(
+            CloudSyncManager.updateDestinationWaitingState(
                 applicationContext,
                 CloudSyncManager.Destination.PRIMARY,
                 CloudSyncManager.DestinationSyncState.FAILED,
                 "Authoritative Cloud 1 folder is unavailable or not writable"
             )
             if (secondaryConfigured) {
-                CloudSyncManager.updateDestinationSyncState(
+                CloudSyncManager.updateDestinationWaitingState(
                     applicationContext,
                     CloudSyncManager.Destination.SECONDARY,
                     CloudSyncManager.DestinationSyncState.PENDING,
@@ -63,7 +65,7 @@ class CloudSyncWorker(
             return Result.failure()
         }
         if (secondaryConfigured && secondaryFolder == null) {
-            CloudSyncManager.updateDestinationSyncState(
+            CloudSyncManager.updateDestinationWaitingState(
                 applicationContext,
                 CloudSyncManager.Destination.SECONDARY,
                 CloudSyncManager.DestinationSyncState.FAILED,
@@ -108,6 +110,19 @@ class CloudSyncWorker(
                 }
                 return Result.success()
             }
+            if (PhoneBattery.lowPercent(applicationContext) != null) {
+                destinations.forEach { (destination, _) ->
+                    CloudSyncManager.updateDestinationWaitingState(
+                        applicationContext, destination, CloudSyncManager.DestinationSyncState.PENDING,
+                        "Sync paused for low battery. Connect a charger to continue."
+                    )
+                }
+                CloudSyncManager.updateSyncState(
+                    applicationContext, CloudSyncManager.SyncState.RECOMMENDED,
+                    "Sync paused for low battery. Your local changes are safe."
+                )
+                return Result.retry()
+            }
             CloudSyncManager.updateSyncState(
                 applicationContext,
                 CloudSyncManager.SyncState.SYNCING,
@@ -142,7 +157,7 @@ class CloudSyncWorker(
             val secondaryNeedsRebuild = secondaryFolder != null && (
                 fullCheckpointRequested ||
                     secondaryMissingBaseline ||
-                    secondaryStatus.state == CloudSyncManager.DestinationSyncState.FAILED ||
+                    secondaryStatus.state.failed ||
                     secondaryRemoteRevision == null ||
                     secondaryRemoteRevision.revisionId != lastSynced ||
                     !secondaryIndexMatches
@@ -222,7 +237,6 @@ class CloudSyncWorker(
             )
             val primaryResult = runCatching {
                 uploadDestination(
-                    CloudSyncManager.Destination.PRIMARY,
                     primaryFolder,
                     checkpoint.takeIf { primaryNeedsCheckpoint },
                     localRevision
@@ -238,16 +252,11 @@ class CloudSyncWorker(
                 )
             }.onFailure { error ->
                 destinationFailures[CloudSyncManager.Destination.PRIMARY] = error
-                CloudSyncManager.updateDestinationSyncState(
-                    applicationContext,
-                    CloudSyncManager.Destination.PRIMARY,
-                    CloudSyncManager.DestinationSyncState.FAILED,
-                    error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
-                )
+                recordFailure(CloudSyncManager.Destination.PRIMARY, error)
             }
             if (primaryResult.isFailure) {
                 if (secondaryConfigured) {
-                    CloudSyncManager.updateDestinationSyncState(
+                    CloudSyncManager.updateDestinationWaitingState(
                         applicationContext,
                         CloudSyncManager.Destination.SECONDARY,
                         CloudSyncManager.DestinationSyncState.PENDING,
@@ -258,7 +267,9 @@ class CloudSyncWorker(
                 CloudSyncManager.updateSyncState(
                     applicationContext,
                     CloudSyncManager.SyncState.FAILED,
-                    "Cloud 1 upload failed. Nothing was acknowledged; tap retry."
+                    if (primaryResult.exceptionOrNull()?.let(CloudStorageFailure::isQuotaExceeded) == true) {
+                        "Cloud 1 storage is full. ${CloudStorageFailure.resolution}"
+                    } else "Cloud 1 upload failed. Your local changes are safe; tap retry."
                 )
                 return Result.failure()
             }
@@ -276,7 +287,6 @@ class CloudSyncWorker(
                 )
                 runCatching {
                     uploadDestination(
-                        CloudSyncManager.Destination.SECONDARY,
                         secondaryFolder,
                         checkpoint.takeIf { secondaryNeedsRebuild },
                         localRevision
@@ -295,12 +305,7 @@ class CloudSyncWorker(
                     )
                 }.onFailure { error ->
                     destinationFailures[CloudSyncManager.Destination.SECONDARY] = error
-                    CloudSyncManager.updateDestinationSyncState(
-                        applicationContext,
-                        CloudSyncManager.Destination.SECONDARY,
-                        CloudSyncManager.DestinationSyncState.FAILED,
-                        error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
-                    )
+                    recordFailure(CloudSyncManager.Destination.SECONDARY, error)
                 }
             } else if (secondaryConfigured) {
                 destinationFailures[CloudSyncManager.Destination.SECONDARY] =
@@ -316,7 +321,11 @@ class CloudSyncWorker(
                 CloudSyncManager.updateSyncState(
                     applicationContext,
                     CloudSyncManager.SyncState.FAILED,
-                    "Cloud 1 is current, but Cloud 2 failed. Tap retry to rebuild Cloud 2."
+                    if (destinationFailures[CloudSyncManager.Destination.SECONDARY]
+                            ?.let(CloudStorageFailure::isQuotaExceeded) == true
+                    ) {
+                        "Cloud 2 storage is full. ${CloudStorageFailure.resolution}"
+                    } else "Cloud 1 is current, but Cloud 2 failed. Tap retry to rebuild Cloud 2."
                 )
                 return Result.failure()
             }
@@ -335,7 +344,7 @@ class CloudSyncWorker(
             }
             Result.success()
         } catch (error: Exception) {
-            CloudSyncManager.updateDestinationSyncState(
+            CloudSyncManager.updateDestinationWaitingState(
                 applicationContext,
                 CloudSyncManager.Destination.PRIMARY,
                 CloudSyncManager.DestinationSyncState.FAILED,
@@ -351,8 +360,16 @@ class CloudSyncWorker(
         }
     }
 
+    private fun recordFailure(destination: CloudSyncManager.Destination, error: Throwable) {
+        val state = if (CloudStorageFailure.isQuotaExceeded(error)) {
+            CloudSyncManager.DestinationSyncState.STORAGE_FULL
+        } else CloudSyncManager.DestinationSyncState.FAILED
+        CloudSyncManager.updateDestinationSyncState(
+            applicationContext, destination, state, CloudStorageFailure.message(error)
+        )
+    }
+
     private fun uploadDestination(
-        destination: CloudSyncManager.Destination,
         folder: DocumentFile,
         checkpoint: java.io.File?,
         revision: CloudRevision
@@ -362,13 +379,10 @@ class CloudSyncWorker(
             folder,
             checkpoint
         )
-        val stateTarget = folder.findFile(SyncRevisionStore.REMOTE_STATE_FILE)
-            ?: folder.createFile("application/json", SyncRevisionStore.REMOTE_STATE_FILE)
-            ?: error("Could not create sync state marker in ${destination.label}")
-        applicationContext.contentResolver.openOutputStream(stateTarget.uri, "wt").use { output ->
-            requireNotNull(output)
-            output.write(SyncRevisionStore.toJson(revision).toString(2).toByteArray())
-        }
+        DeltaCloudTransport.writeText(
+            applicationContext, folder, SyncRevisionStore.REMOTE_STATE_FILE,
+            SyncRevisionStore.toJson(revision).toString(2)
+        )
         return stats
     }
 

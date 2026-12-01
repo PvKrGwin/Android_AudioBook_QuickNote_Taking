@@ -43,7 +43,9 @@ class RiderRecordTileService : TileService() {
                 RecordingController.stop(this)
             else -> RecordingController.start(this)
         }
-        Toast.makeText(this, result, Toast.LENGTH_SHORT).show()
+        if (result != PhoneBattery.recordingBlocked) {
+            Toast.makeText(this, result, Toast.LENGTH_SHORT).show()
+        }
         if (result.contains("cloud", ignoreCase = true) &&
             (result.contains("review", ignoreCase = true) ||
                 result.contains("waiting", ignoreCase = true))

@@ -1,5 +1,8 @@
 package com.praveen.ridernotes.topics
 
+import com.praveen.ridernotes.common.TopicLink
+import com.praveen.ridernotes.recording.PhoneBattery
+
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.SystemClock
@@ -171,7 +174,7 @@ fun TopicLibraryScreen(
     fun resetInput() { inputTitle = ""; inputBody = ""; inputNotes = ""; editBody = TextFieldValue(""); insertionIndex = -1; dialog = null }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val groupId = currentGroupId
-        if (uri != null && groupId != null) {
+        if (uri != null && groupId != null && !PhoneBattery.rejectAttachment(context)) {
             TopicLibraryRepository.addAttachment(
                 context,
                 groupId,
@@ -186,7 +189,7 @@ fun TopicLibraryScreen(
     }
     val replacementPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val itemId = editingItemId
-        if (uri != null && itemId != null) {
+        if (uri != null && itemId != null && !PhoneBattery.rejectAttachment(context)) {
             TopicLibraryRepository.replaceAttachment(context, itemId, uri)
             refresh()
         }
@@ -279,7 +282,11 @@ fun TopicLibraryScreen(
                         )
                         if (item.type == TopicLibraryRepository.TYPE_ATTACHMENT) {
                             OutlinedButton(
-                                onClick = { replacementPicker.launch(arrayOf("*/*")) },
+                                onClick = {
+                                    if (!PhoneBattery.rejectAttachment(context)) {
+                                        replacementPicker.launch(arrayOf("*/*"))
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("Replace attachment") }
                         }
@@ -405,9 +412,13 @@ fun TopicLibraryScreen(
         "Attachment notes", "Notes about this file or image (optional)", inputNotes,
         { inputNotes = it }, ::resetInput
     ) {
-        pendingAttachmentNotes = inputNotes
-        dialog = null
-        filePicker.launch(arrayOf("*/*"))
+        if (PhoneBattery.rejectAttachment(context)) {
+            resetInput()
+        } else {
+            pendingAttachmentNotes = inputNotes
+            dialog = null
+            filePicker.launch(arrayOf("*/*"))
+        }
     }
     if (dialog == "recordings") {
         AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Add recording") }, text = {
@@ -497,10 +508,12 @@ fun TopicLibraryScreen(
                 TextButton(onClick = { insertionIndex = pointIndex + 1; editBody = TextFieldValue(""); dialog = "text"; actionPlacement = null }) { Text("Insert text after this point") }
                 TextButton(onClick = { insertionIndex = pointIndex + 1; dialog = "link"; actionPlacement = null }) { Text("Insert web link after this point") }
                 TextButton(onClick = {
-                    insertionIndex = pointIndex + 1
-                    inputNotes = ""
-                    dialog = "attachmentNote"
                     actionPlacement = null
+                    if (!PhoneBattery.rejectAttachment(context)) {
+                        insertionIndex = pointIndex + 1
+                        inputNotes = ""
+                        dialog = "attachmentNote"
+                    }
                 }) { Text("Insert file after this point") }
                 TextButton(onClick = { insertionIndex = pointIndex + 1; dialog = "recordings"; actionPlacement = null }) { Text("Insert existing recording after this point") }
                 TextButton(onClick = { onStartRecording(placement.groupId, pointIndex + 1); actionPlacement = null }) { Text("Record after this point") }
@@ -987,7 +1000,16 @@ fun TopicLibraryScreen(
                                         Text("${formatTopicTime(playbackPositionMs)} / ${formatTopicTime(playbackDurationMs)}")
                                     }
                                 }
-                                TopicLibraryRepository.TYPE_LINK -> Button(onClick = { item.target?.let { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it))) } }) { Text("Open link") }
+                                TopicLibraryRepository.TYPE_LINK -> {
+                                    var unavailable by remember(item.id, item.target) { mutableStateOf(false) }
+                                    Button(onClick = {
+                                        unavailable = runCatching {
+                                            val uri = android.net.Uri.parse(TopicLink.parse(item.target).toString())
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                        }.isFailure
+                                    }) { Text("Open link") }
+                                    if (unavailable) Text(TopicLink.unavailable, color = MaterialTheme.colorScheme.error)
+                                }
                                 TopicLibraryRepository.TYPE_ATTACHMENT -> Button(enabled = !originalMissing, onClick = {
                                     attachment?.let { file ->
                                         mediaScope.launch {
@@ -1028,8 +1050,10 @@ fun TopicLibraryScreen(
                     TextButton(onClick = { addMenuExpanded = false; dialog = "link" }) { Text("Web link") }
                     TextButton(onClick = {
                         addMenuExpanded = false
-                        inputNotes = ""
-                        dialog = "attachmentNote"
+                        if (!PhoneBattery.rejectAttachment(context)) {
+                            inputNotes = ""
+                            dialog = "attachmentNote"
+                        }
                     }) { Text("File or image") }
                     TextButton(onClick = { addMenuExpanded = false; dialog = "recordings" }) { Text("Existing recording") }
                     TextButton(onClick = { addMenuExpanded = false; onStartRecording(currentGroup.id, null) }) { Text("New recording") }

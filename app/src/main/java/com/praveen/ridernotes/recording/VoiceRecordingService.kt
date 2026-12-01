@@ -148,6 +148,18 @@ class VoiceRecordingService : Service() {
 
     @Suppress("DEPRECATION")
     private fun beginRecording() {
+        if (PhoneBattery.rejectRecording(this)) {
+            RecordingController.isRecordingOrStarting = false
+            RecordingController.markStopped()
+            RiderRecordTileService.refresh(this)
+            if (topicOnly) TopicLibraryRepository.clearPendingRecordingGroup(this)
+            else MediaControlGateway.finishVoiceNote(this, delayMs = 0L)
+            releaseBluetoothRoute()
+            releaseRecordingWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
         if (!topicOnly && !MediaControlGateway.ensureVoiceNoteMediaPaused(this)) {
             pauseCheckAttempts += 1
             if (pauseCheckAttempts <= MAX_PAUSE_ATTEMPTS) {

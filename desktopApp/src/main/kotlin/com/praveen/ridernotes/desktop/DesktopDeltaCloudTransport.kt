@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.CloudStorageFailure
+
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -17,7 +19,8 @@ object DesktopDeltaCloudTransport {
         val unchangedObjects: Int,
         val secondaryMirrored: Boolean,
         val secondaryRepaired: Boolean = false,
-        val secondaryError: String? = null
+        val secondaryError: String? = null,
+        val secondaryStorageFull: Boolean = false
     )
 
     fun publish(
@@ -77,14 +80,14 @@ object DesktopDeltaCloudTransport {
                 secondaryRepaired = secondaryRepaired || repairedObjects
             }
         }
+        val secondaryFailure = secondaryResult?.exceptionOrNull()
         return Result(
             uploadedObjects = primaryStats.first,
             unchangedObjects = primaryStats.second,
             secondaryMirrored = secondaryResult?.isSuccess == true,
             secondaryRepaired = secondaryResult?.isSuccess == true && secondaryRepaired,
-            secondaryError = secondaryResult?.exceptionOrNull()?.let { error ->
-                error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
-            }
+            secondaryError = secondaryFailure?.let(CloudStorageFailure::message),
+            secondaryStorageFull = secondaryFailure?.let(CloudStorageFailure::isQuotaExceeded) == true
         )
     }
 

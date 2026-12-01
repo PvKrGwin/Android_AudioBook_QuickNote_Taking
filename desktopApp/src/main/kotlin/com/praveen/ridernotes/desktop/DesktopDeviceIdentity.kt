@@ -9,7 +9,10 @@ enum class DesktopDestinationSyncState {
     PENDING,
     SYNCING,
     COMPLETED,
-    FAILED
+    FAILED,
+    STORAGE_FULL;
+
+    val failed: Boolean get() = this == FAILED || this == STORAGE_FULL
 }
 
 data class DesktopDestinationStatus(

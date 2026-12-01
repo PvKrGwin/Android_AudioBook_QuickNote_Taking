@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.cloud
 
+import com.praveen.ridernotes.recording.PhoneBattery
+
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -215,6 +217,10 @@ object PhoneMediaStorage {
         pruneCache(context)
         val settings = settings(context)
         if (!settings.enabled) return true
+        if (PhoneBattery.lowPercent(context) != null) {
+            setStatus(context, "Cleanup paused for low battery. Local copies are safe.")
+            return false
+        }
         if (!connected(context)) {
             setStatus(context, "Waiting for the selected connection. Local copies are safe.")
             return false
@@ -237,6 +243,13 @@ object PhoneMediaStorage {
             return true
         }
         val cloud = CloudSyncManager.status(context)
+        if (listOf(cloud.primaryUpload, cloud.secondaryUpload).any {
+                it.state == CloudSyncManager.DestinationSyncState.STORAGE_FULL
+            }
+        ) {
+            setStatus(context, "Cloud storage is full. Free space and retry sync before cleanup. Local copies are safe.")
+            return false
+        }
         if (SyncRevisionStore.isDirty(context) || cloud.syncState in setOf(
                 CloudSyncManager.SyncState.QUEUED, CloudSyncManager.SyncState.SYNCING,
                 CloudSyncManager.SyncState.OFFLINE_PENDING, CloudSyncManager.SyncState.FAILED
@@ -311,7 +324,8 @@ object PhoneMediaStorage {
                         }
                     }.getOrDefault(false)
             }
-            if (!verified || !connected(context) || stopped() || SyncRevisionStore.isDirty(context) ||
+            if (!verified || !connected(context) || stopped() || PhoneBattery.lowPercent(context) != null ||
+                SyncRevisionStore.isDirty(context) ||
                 !settings(context).enabled || SyncRevisionStore.pendingRemote(context) != null ||
                 file == protectedPlayback || file.length() != revision.sizeBytes || DeltaContentHash.sha256(file) != revision.sha256 ||
                 locations.any { (dest, _, _) -> CloudSyncManager.remoteRevision(context, dest)?.revisionId != head }) {

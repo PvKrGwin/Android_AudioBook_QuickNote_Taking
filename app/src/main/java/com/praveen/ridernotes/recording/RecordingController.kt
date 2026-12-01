@@ -30,12 +30,13 @@ object RecordingController {
     private var deferredMediaRecordingStart: Boolean = false
 
     fun start(context: Context): String {
+        if (isRecordingOrStarting) return "Recording is already active"
+        if (PhoneBattery.rejectRecording(context)) return PhoneBattery.recordingBlocked
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             return "Microphone permission required"
         }
-        if (isRecordingOrStarting) return "Recording is already active"
         if (deferredMediaRecordingStart) {
             openRiderNotesForCloudReview(context)
             return "Recording is waiting for the cloud-version review"
@@ -65,6 +66,10 @@ object RecordingController {
                 deferredMediaRecordingStart = false
             }
         deferredMediaRecordingStart = false
+        if (PhoneBattery.rejectRecording(context)) {
+            MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
+            return PhoneBattery.recordingBlocked
+        }
         return startPrepared(context, mediaContext)
     }
 
@@ -99,13 +104,14 @@ object RecordingController {
     }
 
     fun startTopic(context: Context): String {
+        if (isRecordingOrStarting) return "Recording is already active"
+        if (PhoneBattery.rejectRecording(context)) return PhoneBattery.recordingBlocked
         pendingCloudRevision(context)?.let {
             return "Cloud update from ${it.deviceName} needs review in Rider Notes"
         }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) return "Microphone permission required"
-        if (isRecordingOrStarting) return "Recording is already active"
 
         topicRecordingStartedAtElapsedMs = null
         isRecordingOrStarting = true

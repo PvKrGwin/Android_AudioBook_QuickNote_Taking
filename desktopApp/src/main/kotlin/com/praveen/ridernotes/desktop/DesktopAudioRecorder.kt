@@ -20,6 +20,7 @@ class DesktopAudioRecorder {
 
     fun start(outputFile: File? = null): File {
         check(!isRecording) { "A recording is already active" }
+        check(DesktopBattery.lowPercent() == null) { DesktopBattery.recordingBlocked }
         val format = AudioFormat(44_100f, 16, 1, true, false)
         val target = AudioSystem.getLine(DataLine.Info(TargetDataLine::class.java, format)) as TargetDataLine
         target.open(format)

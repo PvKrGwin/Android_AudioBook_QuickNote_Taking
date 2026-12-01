@@ -8,7 +8,8 @@ object BackupPublisher {
         val secondaryMirrored: Boolean,
         val primaryUpdated: Boolean = true,
         val secondaryRepaired: Boolean = false,
-        val secondaryError: String? = null
+        val secondaryError: String? = null,
+        val secondaryStorageFull: Boolean = false
     )
 
     fun publish(
@@ -69,7 +70,8 @@ object BackupPublisher {
             secondaryMirrored = secondary != null && deltaResult.secondaryMirrored,
             primaryUpdated = !effectiveSecondaryOnly,
             secondaryRepaired = secondary != null && deltaResult.secondaryRepaired,
-            secondaryError = deltaResult.secondaryError
+            secondaryError = deltaResult.secondaryError,
+            secondaryStorageFull = deltaResult.secondaryStorageFull
         )
     }
 
@@ -123,7 +125,8 @@ object BackupPublisher {
             secondaryMirrored = secondary != null && deltaResult.secondaryMirrored,
             primaryUpdated = false,
             secondaryRepaired = secondary != null && deltaResult.secondaryRepaired,
-            secondaryError = deltaResult.secondaryError
+            secondaryError = deltaResult.secondaryError,
+            secondaryStorageFull = deltaResult.secondaryStorageFull
         )
     }
 

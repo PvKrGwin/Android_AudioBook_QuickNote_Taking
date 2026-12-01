@@ -47,7 +47,10 @@ object CloudSyncManager {
         QUEUED,
         SYNCING,
         COMPLETED,
-        FAILED
+        FAILED,
+        STORAGE_FULL;
+
+        val failed: Boolean get() = this == FAILED || this == STORAGE_FULL
     }
 
     data class DestinationStatus(
@@ -121,13 +124,13 @@ object CloudSyncManager {
             Destination.SECONDARY,
             secondaryUri != null
         )
-        val destinationFailed = primaryUpload.state == DestinationSyncState.FAILED ||
-            secondaryUpload.state == DestinationSyncState.FAILED
+        val destinationFailed = primaryUpload.state.failed || secondaryUpload.state.failed
         val destinationPending = primaryUpload.state == DestinationSyncState.PENDING ||
             secondaryUpload.state == DestinationSyncState.PENDING
         val effectiveState = when {
             uri == null || selectedMode == Mode.OFF -> SyncState.DISABLED
             SyncRevisionStore.pendingRemote(context) != null -> SyncState.CLOUD_UPDATE_AVAILABLE
+            destinationFailed && storedState in setOf(SyncState.QUEUED, SyncState.SYNCING) -> storedState
             storedState == SyncState.FAILED || destinationFailed -> SyncState.FAILED
             dirty && storedState !in setOf(SyncState.QUEUED, SyncState.SYNCING) ->
                 if (isNetworkReady(context, selectedMode)) SyncState.RECOMMENDED
@@ -264,7 +267,7 @@ object CloudSyncManager {
         )
         if (isNetworkReady(context, selectedMode)) {
             configuredDestinations(context).forEach { (destination, _) ->
-                updateDestinationSyncState(
+                updateDestinationWaitingState(
                     context,
                     destination,
                     DestinationSyncState.QUEUED,
@@ -274,7 +277,7 @@ object CloudSyncManager {
             updateSyncState(context, SyncState.QUEUED, "Sync queued")
         } else {
             configuredDestinations(context).forEach { (destination, _) ->
-                updateDestinationSyncState(
+                updateDestinationWaitingState(
                     context,
                     destination,
                     DestinationSyncState.PENDING,
@@ -386,7 +389,7 @@ object CloudSyncManager {
         if (destinationUri(context, Destination.PRIMARY) == null || selectedMode == Mode.OFF) return
         configuredDestinations(context).forEach { (destination, _) ->
             val current = destinationStatus(context, destination, configured = true)
-            if (current.state != DestinationSyncState.FAILED) {
+            if (!current.state.failed) {
                 updateDestinationSyncState(
                     context,
                     destination,
@@ -405,6 +408,17 @@ object CloudSyncManager {
                 "Local changes are waiting — upload will be available when internet returns"
             }
         )
+    }
+
+    internal fun updateDestinationWaitingState(
+        context: Context,
+        destination: Destination,
+        state: DestinationSyncState,
+        message: String
+    ) {
+        if (destinationStatus(context, destination, configured = true).state != DestinationSyncState.STORAGE_FULL) {
+            updateDestinationSyncState(context, destination, state, message)
+        }
     }
 
     fun registerStatusListener(
