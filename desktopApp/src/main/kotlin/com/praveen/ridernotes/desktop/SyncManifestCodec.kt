@@ -20,7 +20,8 @@ object SyncManifestCodec {
             modifiedAtEpochMs = json.getLong("modifiedAtEpochMs"),
             deviceId = json.getString("deviceId"),
             deviceName = json.optString("deviceName", "Unknown device"),
-            deviceType = json.optString("deviceType", "UNKNOWN")
+            deviceType = json.optString("deviceType", "UNKNOWN"),
+            deltaIndexSha256 = json.nullable("deltaIndexSha256")
         )
 
     fun next(parent: SyncManifest?): SyncManifest = SyncManifest(
@@ -45,6 +46,7 @@ object SyncManifestCodec {
         .put("deviceId", manifest.deviceId)
         .put("deviceName", manifest.deviceName)
         .put("deviceType", manifest.deviceType)
+        .put("deltaIndexSha256", manifest.deltaIndexSha256 ?: JSONObject.NULL)
 
     private fun JSONObject.nullable(key: String): String? =
         if (has(key) && !isNull(key)) optString(key).takeIf(String::isNotBlank) else null

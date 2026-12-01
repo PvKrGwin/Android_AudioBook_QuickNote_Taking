@@ -14,7 +14,8 @@ data class CloudRevision(
     val modifiedAtEpochMs: Long,
     val deviceId: String,
     val deviceName: String,
-    val deviceType: String
+    val deviceType: String,
+    val deltaIndexSha256: String? = null
 )
 
 object SyncRevisionStore {
@@ -221,7 +222,8 @@ object SyncRevisionStore {
             modifiedAtEpochMs = json.getLong("modifiedAtEpochMs"),
             deviceId = json.getString("deviceId"),
             deviceName = json.optString("deviceName", "Unknown device"),
-            deviceType = json.optString("deviceType", "UNKNOWN")
+            deviceType = json.optString("deviceType", "UNKNOWN"),
+            deltaIndexSha256 = json.nullable("deltaIndexSha256")
         )
     }.getOrNull()
 
@@ -240,6 +242,7 @@ object SyncRevisionStore {
         .put("deviceId", revision.deviceId)
         .put("deviceName", revision.deviceName)
         .put("deviceType", revision.deviceType)
+        .put("deltaIndexSha256", revision.deltaIndexSha256 ?: JSONObject.NULL)
 
     private fun preferences(context: Context) = context.getSharedPreferences(
         PREFS,

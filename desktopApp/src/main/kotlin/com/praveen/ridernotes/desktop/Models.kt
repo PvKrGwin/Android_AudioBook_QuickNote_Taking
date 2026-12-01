@@ -37,7 +37,8 @@ data class SyncManifest(
     val modifiedAtEpochMs: Long,
     val deviceId: String,
     val deviceName: String,
-    val deviceType: String
+    val deviceType: String,
+    val deltaIndexSha256: String? = null
 )
 
 data class DesktopTopicGroup(

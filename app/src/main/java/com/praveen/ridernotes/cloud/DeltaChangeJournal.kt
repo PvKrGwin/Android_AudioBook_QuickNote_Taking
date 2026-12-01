@@ -346,21 +346,30 @@ object DeltaChangeJournal {
     }
 
     internal fun decode(text: String): List<Entry> = runCatching {
-        val array = JSONObject(text).optJSONArray("entries") ?: JSONArray()
-        buildList {
+        decodeEntries(JSONObject(text).optJSONArray("entries") ?: JSONArray(), strict = false)
+    }.getOrDefault(emptyList())
+
+    internal fun decodeCloudIndex(text: String): List<Entry> =
+        decodeEntries(JSONObject(text).getJSONArray("entries"), strict = true)
+
+    private fun decodeEntries(array: JSONArray, strict: Boolean): List<Entry> {
+        val entityIds = mutableSetOf<String>()
+        return buildList {
             for (index in 0 until array.length()) {
-                val json = array.optJSONObject(index) ?: continue
-                val revision = revisionFromJson(json.optJSONObject("revision") ?: continue) ?: continue
+                val json = array.optJSONObject(index)
+                val revision = json?.optJSONObject("revision")?.let(::revisionFromJson)
+                if (strict) require(revision != null && entityIds.add(revision.entityId))
+                if (json == null || revision == null) continue
                 add(
                     Entry(
                         revision,
                         json.optBoolean("pendingUpload", false),
-                        json.optString("summary").takeIf(String::isNotBlank)
+                        json.nullableString("summary")
                     )
                 )
             }
         }
-    }.getOrDefault(emptyList())
+    }
 
     internal fun encode(entries: List<Entry>): String = JSONObject()
         .put("schemaVersion", SCHEMA_VERSION)

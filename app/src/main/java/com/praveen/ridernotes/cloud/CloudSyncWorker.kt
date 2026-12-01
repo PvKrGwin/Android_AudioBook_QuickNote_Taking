@@ -381,7 +381,7 @@ class CloudSyncWorker(
         )
         DeltaCloudTransport.writeText(
             applicationContext, folder, SyncRevisionStore.REMOTE_STATE_FILE,
-            SyncRevisionStore.toJson(revision).toString(2)
+            SyncRevisionStore.toJson(revision.copy(deltaIndexSha256 = stats.indexSha256)).toString(2)
         )
         return stats
     }

@@ -141,6 +141,8 @@ fun TopicLibraryScreen(
             pendingPointDeleteIds = emptySet()
             deleteGroupTarget = null
             renameGroupTarget = null
+        } else {
+            library = withContext(Dispatchers.IO) { TopicLibraryRepository.load(context) }
         }
     }
     var editingItemId by remember { mutableStateOf<String?>(null) }

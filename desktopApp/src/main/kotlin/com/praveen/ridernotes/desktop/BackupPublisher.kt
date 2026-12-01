@@ -39,7 +39,9 @@ object BackupPublisher {
                 "Cloud 1 has no revision baseline yet; run a normal synchronization"
             }
         } else {
-            SyncManifestCodec.next(forceAgainstRemote ?: snapshot.syncManifest).also { next ->
+            SyncManifestCodec.next(forceAgainstRemote ?: snapshot.syncManifest).copy(
+                deltaIndexSha256 = DesktopDeltaJournal.publishedIndexHash(entries)
+            ).also { next ->
                 SyncManifestCodec.write(
                     File(snapshot.extractedRoot, SyncManifestCodec.FILE_NAME),
                     next

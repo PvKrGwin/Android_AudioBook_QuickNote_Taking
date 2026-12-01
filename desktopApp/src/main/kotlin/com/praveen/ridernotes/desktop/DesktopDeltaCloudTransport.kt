@@ -148,7 +148,7 @@ object DesktopDeltaCloudTransport {
             File(cloudRoot, INDEX_FILE),
             entries.map { it.copy(pendingUpload = false) }
         )
-        SyncManifestCodec.write(File(cloudRoot, SyncManifestCodec.SIBLING_FILE_NAME), manifest)
+        writeRemoteState(cloudRoot, manifest, entries)
         return uploaded to unchanged
     }
 
@@ -189,7 +189,7 @@ object DesktopDeltaCloudTransport {
                 }
             }
         DesktopDeltaJournal.write(File(secondaryRoot, INDEX_FILE), entries)
-        SyncManifestCodec.write(File(secondaryRoot, SyncManifestCodec.SIBLING_FILE_NAME), manifest)
+        writeRemoteState(secondaryRoot, manifest, entries)
         return repairedObjects
     }
 
@@ -284,6 +284,13 @@ object DesktopDeltaCloudTransport {
 
     private fun archivePath(relativePath: String): String =
         relativePath.removePrefix("topic_library/")
+
+    private fun writeRemoteState(root: File, manifest: SyncManifest, entries: List<DesktopDeltaJournal.Entry>) {
+        SyncManifestCodec.write(
+            File(root, SyncManifestCodec.SIBLING_FILE_NAME),
+            manifest.copy(deltaIndexSha256 = DesktopDeltaJournal.publishedIndexHash(entries))
+        )
+    }
 
     private fun objectName(revision: DeltaEntityRevision): String {
         val extension = revision.relativePath?.substringAfterLast('.', "")

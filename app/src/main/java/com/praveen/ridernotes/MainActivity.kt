@@ -83,6 +83,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -95,6 +97,7 @@ import com.praveen.ridernotes.input.BleButtonAccessibilityService
 import com.praveen.ridernotes.cloud.CloudSyncManager
 import com.praveen.ridernotes.cloud.CloudRevision
 import com.praveen.ridernotes.cloud.PendingChangeSummaryBuilder
+import com.praveen.ridernotes.cloud.CloudRevisionNotReady
 import com.praveen.ridernotes.common.TranscriptEditor
 import com.praveen.ridernotes.common.ChangeDetails
 import com.praveen.ridernotes.cloud.PendingChangeSummary
@@ -159,6 +162,10 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 val status = CloudSyncManager.status(this)
                 cloudSyncStatus.value = status
+                val reviewed = cloudConflict.value
+                if (reviewed != null && SyncRevisionStore.lastSyncedRevision(this) == reviewed.revisionId) {
+                    cloudConflict.value = null
+                }
                 cloudSyncCompletionHandler.removeCallbacks(settleCloudSyncCompletion)
                 if (status.syncState == CloudSyncManager.SyncState.COMPLETED) {
                     val remaining = CloudSyncManager.settleCompletedIfReady(this)
@@ -368,18 +375,25 @@ class MainActivity : ComponentActivity() {
                     var showIncoming by remember(revision.revisionId) { mutableStateOf(false) }
                     var incoming by remember(revision.revisionId) { mutableStateOf<PendingChangeSummary?>(null) }
                     var incomingError by remember(revision.revisionId) { mutableStateOf<String?>(null) }
-                    LaunchedEffect(showIncoming, revision.revisionId) {
-                        if (!showIncoming) return@LaunchedEffect
+                    var refreshPreview by remember(revision.revisionId) { mutableStateOf(0) }
+                    val progress = cloudResolutionProgress.value
+                    val resolutionError = cloudResolutionError.value?.takeIf { it.first == revision.revisionId }?.second
+                    LaunchedEffect(showIncoming, revision.revisionId, refreshPreview, progress == null) {
+                        if (!showIncoming || progress != null) return@LaunchedEffect
                         incomingError = null
+                        incoming = null
                         withContext(Dispatchers.IO) {
                             runCatching { PendingChangeSummaryBuilder.incoming(this@MainActivity, revision.revisionId) }
                         }.onSuccess { incoming = it }.onFailure { incomingError = it.message ?: "Preview unavailable." }
                     }
                     AlertDialog(
-                        onDismissRequest = { },
+                        onDismissRequest = { if (progress == null && resolutionError != null) cloudConflict.value = null },
                         title = { Text("Newer cloud version found") },
                         text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(
+                                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Text(
                                     local?.let {
                                         "Phone copy: ${it.deviceName} · ${formatter.format(Date(it.modifiedAtEpochMs))}"
@@ -391,26 +405,45 @@ class MainActivity : ComponentActivity() {
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text("Merge both is recommended when both devices contain changes.")
-                                TextButton(onClick = { showIncoming = !showIncoming }) {
+                                if (progress != null) {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                                    Text(progress)
+                                }
+                                if (resolutionError != null) {
+                                    Text(resolutionError, color = MaterialTheme.colorScheme.error)
+                                    TextButton(enabled = progress == null, onClick = { cloudConflict.value = null }) {
+                                        Text("Review later")
+                                    }
+                                }
+                                TextButton(enabled = progress == null, onClick = { showIncoming = !showIncoming }) {
                                     Text(if (showIncoming) "Hide incoming changes" else "View incoming changes")
                                 }
                                 if (showIncoming) {
-                                    incoming?.let { ChangeDetails(it.notes, it.topics) }
-                                        ?: Text(incomingError ?: "Loading change details…")
+                                    val summary = incoming
+                                    if (summary?.isEmpty == true && revision.deltaIndexSha256 == null) {
+                                        Text("No note or Topic changes are visible yet. This cloud version was published without an index checksum.")
+                                    } else {
+                                        summary?.let { ChangeDetails(it.notes, it.topics) }
+                                            ?: Text(incomingError ?: "Loading change details…")
+                                    }
+                                    if (progress == null && (incomingError != null ||
+                                            (summary?.isEmpty == true && revision.deltaIndexSha256 == null))) {
+                                        TextButton(onClick = { refreshPreview++ }) { Text("Refresh incoming changes") }
+                                    }
                                 }
                             }
                         },
                         confirmButton = {
-                            TextButton(onClick = { mergeCloudRevision(revision) }) {
+                            TextButton(enabled = progress == null, onClick = { resolveCloudRevision(revision, true, incoming) }) {
                                 Text("Merge both (recommended)")
                             }
                         },
                         dismissButton = {
                             Row {
-                                TextButton(onClick = { applyCloudRevision(revision) }) {
+                                TextButton(enabled = progress == null, onClick = { resolveCloudRevision(revision, false, incoming) }) {
                                     Text("Use cloud")
                                 }
-                                TextButton(onClick = { keepLocalAsCloudBase(revision) }) {
+                                TextButton(enabled = progress == null, onClick = { keepLocalAsCloudBase(revision) }) {
                                     Text("Keep phone")
                                 }
                             }
@@ -458,6 +491,10 @@ class MainActivity : ComponentActivity() {
 
     private fun checkCloudRevision(manual: Boolean = false) {
         if (CloudSyncManager.destinationUri(this) == null) return
+        if (cloudResolutionProgress.value != null) {
+            cloudConflict.value = SyncRevisionStore.pendingRemote(this)
+            return
+        }
         if (manual) backupStatus.value = "Checking cloud revision…"
         Thread {
             val remote = CloudSyncManager.remoteRevision(this)
@@ -465,7 +502,8 @@ class MainActivity : ComponentActivity() {
             val local = SyncRevisionStore.localRevisionForDisplay(this)
             val formatter = SimpleDateFormat("dd MMM yyyy, h:mm a", Locale.getDefault())
             runOnUiThread {
-                cloudConflict.value = conflict
+                if (cloudResolutionProgress.value != null) return@runOnUiThread
+                cloudConflict.value = conflict?.takeUnless { it.revisionId == SyncRevisionStore.lastSyncedRevision(this) }
                 if (manual) {
                     backupStatus.value = when {
                         remote == null ->
@@ -491,84 +529,70 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun applyCloudRevision(revision: CloudRevision) {
-        backupStatus.value = "Updating this phone from ${revision.deviceName}..."
-        Thread {
-            val review = runCatching { PendingChangeSummaryBuilder.incoming(this, revision.revisionId) }.getOrNull()
-            val download = runCatching { CloudSyncManager.downloadRemoteFullBackup(this, keepEvictedMedia = true) }
-            val remote = download.getOrNull()
-            val result = if (download.isFailure) {
-                PhoneStorageFeedback.report(this, requireNotNull(download.exceptionOrNull()))
-                DeviceStorage.retry
-            } else if (remote == null) {
-                "Cloud restore failed: full backup ZIP was not found"
-            } else if (SyncRevisionStore.revisionInside(remote)?.revisionId != revision.revisionId) {
-                "Cloud files are still synchronizing. Please wait briefly and try again."
-            } else {
-                remote.inputStream().use { TopicLibraryRepository.replaceFromFullBackup(this, it) }
-            }
-            val succeeded = result.startsWith("Cloud snapshot restored")
-            if (succeeded) {
-                SyncRevisionStore.acceptRemote(this, revision)
-                review?.let { PendingChangeSummaryBuilder.rememberApplied(this, it) }
-            }
-            remote?.delete()
-            runOnUiThread {
-                backupStatus.value = result
-                if (succeeded) {
-                    cloudConflict.value = null
-                    refreshSavedNotes()
-                    resumeDeferredWriteOperation()
+    private fun resolveCloudRevision(revision: CloudRevision, merge: Boolean, preview: PendingChangeSummary?) {
+        if (cloudResolutionProgress.value != null) return
+        if (!merge) stopNotePlayback()
+        runCloudResolution(revision, "Downloading and verifying the cloud version…") { progress ->
+            val remote = CloudSyncManager.downloadRemoteFullBackup(
+                this, keepEvictedMedia = !merge, expectedRevisionId = revision.revisionId
+            ) ?: throw CloudRevisionNotReady("The cloud backup ZIP is unavailable. Wait for Drive to finish syncing, then retry.")
+            try {
+                val stagedRevision = SyncRevisionStore.revisionInside(remote)?.takeIf { it.revisionId == revision.revisionId }
+                    ?: throw CloudRevisionNotReady("The cloud backup is still synchronizing. Please retry.")
+                val review = preview?.takeUnless { it.isEmpty }
+                    ?: runCatching { PendingChangeSummaryBuilder.fromStagedBackup(this, remote) }.getOrNull()
+                progress(if (merge) "Merging cloud and phone content…" else "Preparing the verified cloud version…")
+                val message = remote.inputStream().use {
+                    if (merge) TopicLibraryRepository.mergeFromFullBackup(this, it)
+                    else TopicLibraryRepository.replaceFromFullBackup(this, it, progress)
                 }
-                cloudSyncStatus.value = CloudSyncManager.status(this)
+                if (merge) {
+                    check(message.startsWith("Cloud and phone merged")) { message }
+                    SyncRevisionStore.keepLocalOver(this, stagedRevision)
+                } else {
+                    check(message.startsWith("Cloud snapshot restored")) { message }
+                    SyncRevisionStore.acceptRemote(this, stagedRevision)
+                }
+                review?.let { PendingChangeSummaryBuilder.rememberApplied(this, it) }
+                if (merge) "$message; upload local changes is recommended" else message
+            } finally {
+                remote.delete()
             }
-        }.start()
+        }
     }
 
     private fun keepLocalAsCloudBase(revision: CloudRevision) {
-        SyncRevisionStore.keepLocalOver(this, revision)
-        TopicLibraryRepository.createFreshBackup(this)
-            .onSuccess {
-                cloudConflict.value = null
-                backupStatus.value = "Local phone version kept; upload local changes is recommended"
-                resumeDeferredWriteOperation()
-            }
-            .onFailure { error ->
-                backupStatus.value = "Could not prepare local base: ${error.javaClass.simpleName}"
-            }
-        cloudSyncStatus.value = CloudSyncManager.status(this)
+        runCloudResolution(revision, "Preparing to keep the phone version…") {
+            SyncRevisionStore.keepLocalOver(this, revision)
+            "Local phone version kept; upload local changes is recommended"
+        }
     }
 
-    private fun mergeCloudRevision(revision: CloudRevision) {
-        backupStatus.value = "Merging phone changes with ${revision.deviceName}..."
+    private fun runCloudResolution(
+        revision: CloudRevision,
+        initialProgress: String,
+        resolve: ((String) -> Unit) -> String
+    ) {
+        if (cloudResolutionProgress.value != null) return
+        cloudResolutionError.value = null
+        cloudResolutionProgress.value = initialProgress
+        backupStatus.value = initialProgress
         Thread {
-            val review = runCatching { PendingChangeSummaryBuilder.incoming(this, revision.revisionId) }.getOrNull()
-            val download = runCatching { CloudSyncManager.downloadRemoteFullBackup(this) }
-            val remote = download.getOrNull()
-            val result = if (download.isFailure) {
-                PhoneStorageFeedback.report(this, requireNotNull(download.exceptionOrNull()))
-                DeviceStorage.retry
-            } else if (remote == null) {
-                "Cloud merge failed: full backup ZIP was not found"
-            } else if (SyncRevisionStore.revisionInside(remote)?.revisionId != revision.revisionId) {
-                "Cloud files are still synchronizing. Please wait briefly and try again."
-            } else {
-                SyncRevisionStore.setPendingRemote(this, revision)
-                remote.inputStream().use { TopicLibraryRepository.mergeFromFullBackup(this, it) }
-            }
-            val succeeded = result.startsWith("Cloud and phone merged")
-            if (succeeded) {
-                SyncRevisionStore.keepLocalOver(this, revision)
-                review?.let { PendingChangeSummaryBuilder.rememberApplied(this, it) }
-                TopicLibraryRepository.createFreshBackup(this)
-            }
-            remote?.delete()
+            val result = runCatching { resolve { text -> runOnUiThread { cloudResolutionProgress.value = text } } }
             runOnUiThread {
-                backupStatus.value = if (succeeded) "$result; upload local changes is recommended" else result
-                if (succeeded) {
+                cloudResolutionProgress.value = null
+                result.onSuccess {
                     cloudConflict.value = null
+                    backupStatus.value = it
                     refreshSavedNotes()
                     resumeDeferredWriteOperation()
+                }.onFailure { error ->
+                    val message = if (DeviceStorage.isFull(error)) {
+                        PhoneStorageFeedback.report(this, error)
+                        DeviceStorage.retry
+                    } else error.message?.takeIf(String::isNotBlank) ?: "The cloud update could not be applied. Please retry."
+                    cloudResolutionError.value = revision.revisionId to message
+                    backupStatus.value = message
                 }
                 cloudSyncStatus.value = CloudSyncManager.status(this)
             }
@@ -925,8 +949,11 @@ class MainActivity : ComponentActivity() {
             val remote = download.getOrNull()
             val revision = remote?.let(SyncRevisionStore::revisionInside)
             val result = if (download.isFailure) {
-                PhoneStorageFeedback.report(this, requireNotNull(download.exceptionOrNull()))
-                DeviceStorage.retry
+                val error = requireNotNull(download.exceptionOrNull())
+                if (DeviceStorage.isFull(error)) {
+                    PhoneStorageFeedback.report(this, error)
+                    DeviceStorage.retry
+                } else error.message ?: "The cloud backup could not be downloaded. Please retry."
             } else if (remote == null) {
                 "Restore failed: RiderNotes_Full_Backup.zip was not found in ${cloud.label}"
             } else {
@@ -1528,6 +1555,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private val cloudResolutionProgress = mutableStateOf<String?>(null)
+        private val cloudResolutionError = mutableStateOf<Pair<String, String>?>(null)
         private const val RECORDING_PERMISSION_REQUEST = 4102
         private const val REMOTE_TRAINING_TIMEOUT_MS = 15_000L
         private const val PLAYBACK_PROGRESS_STEP_MS = 250L

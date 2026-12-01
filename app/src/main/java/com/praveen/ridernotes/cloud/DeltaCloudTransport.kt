@@ -9,6 +9,9 @@ import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -17,6 +20,8 @@ import java.util.zip.ZipOutputStream
  * Provider-neutral delta transport layered on top of the portable full-backup checkpoint.
  * Ordinary sync changes only the canonical index and missing content-addressed objects.
  */
+internal class CloudRevisionNotReady(message: String) : IOException(message)
+
 object DeltaCloudTransport {
     const val INDEX_FILE = "RiderNotes_Delta_Index.json"
     const val OBJECT_DIRECTORY = "RiderNotes_Delta_Objects"
@@ -25,7 +30,8 @@ object DeltaCloudTransport {
     data class Stats(
         val uploadedObjects: Int,
         val unchangedObjects: Int,
-        val checkpointUploads: Int
+        val checkpointUploads: Int,
+        val indexSha256: String? = null
     )
 
     fun upload(
@@ -114,7 +120,7 @@ object DeltaCloudTransport {
             // checkpoint, so older immutable delta objects are safe to compact away.
             objects.listFiles().forEach { it.delete() }
         }
-        return Stats(uploaded, unchanged, checkpoints)
+        return Stats(uploaded, unchanged, checkpoints, DeltaContentHash.sha256(indexText))
     }
 
     fun acknowledgeUploaded(context: Context) {
@@ -138,22 +144,54 @@ object DeltaCloudTransport {
         return remote == local
     }
 
-    fun overlayRemoteOnBackup(
+    internal fun readPublishedIndex(
         context: Context,
-        destination: CloudSyncManager.Destination,
+        root: DocumentFile,
+        revision: CloudRevision?
+    ): List<DeltaChangeJournal.Entry>? {
+        val document = root.findFile(INDEX_FILE)
+        if (document == null && revision?.deltaIndexSha256 == null) return null
+        val text = document?.let { context.contentResolver.openInputStream(it.uri) }
+            ?.bufferedReader()?.use { it.readText() }
+            ?: throw CloudRevisionNotReady("The cloud change index is not available yet. Wait for Drive to finish syncing, then retry.")
+        return parsePublishedIndex(text, revision?.deltaIndexSha256)
+    }
+
+    internal fun parsePublishedIndex(text: String, expectedHash: String?): List<DeltaChangeJournal.Entry> {
+        if (expectedHash != null && DeltaContentHash.sha256(text) != expectedHash) {
+            throw CloudRevisionNotReady("The matching cloud change index is still syncing. Wait for Drive to finish, then retry.")
+        }
+        return try {
+            DeltaChangeJournal.decodeCloudIndex(text)
+        } catch (_: Exception) {
+            throw CloudRevisionNotReady("The cloud change index is incomplete. Wait for Drive to finish syncing, then retry.")
+        }
+    }
+
+    internal fun readPreviewMetadata(context: Context, objects: DocumentFile, revision: DeltaEntityRevision): JSONObject? {
+        val size = revision.sizeBytes?.takeIf { it in 1..262_144 } ?: return null
+        val file = objects.findFile(objectName(revision)) ?: return null
+        val input = context.contentResolver.openInputStream(file.uri) ?: return null
+        val bytes = ByteArray(size.toInt())
+        val complete = java.io.DataInputStream(input).use {
+            it.readFully(bytes)
+            it.read() == -1
+        }
+        val text = bytes.toString(Charsets.UTF_8)
+        if (!complete || DeltaContentHash.sha256(text) != revision.sha256) return null
+        return JSONObject(text)
+    }
+
+    internal fun overlayRemoteOnBackup(
+        context: Context,
+        root: DocumentFile,
         backup: File,
         revision: CloudRevision?,
+        entries: List<DeltaChangeJournal.Entry>?,
         keepEvictedMedia: Boolean = false
     ): File {
-        val root = CloudSyncManager.destinationDocument(context, destination) ?: return backup
-        val indexDocument = root.findFile(INDEX_FILE) ?: return backup
-        val indexText = context.contentResolver.openInputStream(indexDocument.uri)
-            ?.bufferedReader()?.use { it.readText() }
-            ?: return backup
-        val entries = DeltaChangeJournal.decode(indexText)
-        if (entries.isEmpty()) return backup
-        val tempRoot = File(context.cacheDir, "delta_overlay_${System.currentTimeMillis()}")
-            .apply { mkdirs() }
+        if (entries == null) return backup
+        val tempRoot = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "delta-overlay-").toFile()
         try {
             ZipInputStream(backup.inputStream().buffered()).use { zip ->
                 var entry = zip.nextEntry
@@ -241,20 +279,23 @@ object DeltaCloudTransport {
                 target.delete()
                 return@forEach
             }
-            val source = objects?.findFile(objectName(revision))
-            if (source == null && target.isFile &&
+            if (target.isFile &&
                 target.length() == revision.sizeBytes &&
                 DeltaContentHash.sha256(target) == revision.sha256
             ) {
                 return@forEach
             }
-            val requiredSource = requireNotNull(source) {
-                "Cloud delta object is missing for ${revision.entityId}"
-            }
-            target.parentFile?.mkdirs()
-            context.contentResolver.openInputStream(requiredSource.uri).use { input ->
-                requireNotNull(input)
-                target.outputStream().use { input.copyTo(it) }
+            val source = objects?.findFile(objectName(revision))
+                ?: throw CloudRevisionNotReady("A cloud file is still syncing (${target.name}). Wait for Drive to finish, then retry.")
+            DeviceStorage.writeAtomically(target, revision.sizeBytes) { output ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                val input = context.contentResolver.openInputStream(source.uri)
+                    ?: throw CloudRevisionNotReady("A cloud file could not be opened (${target.name}). Please retry.")
+                val bytes = input.use { it.copyTo(DigestOutputStream(output, digest)) }
+                val hash = digest.digest().joinToString("") { "%02x".format(it) }
+                if (bytes != revision.sizeBytes || hash != revision.sha256) {
+                    throw CloudRevisionNotReady("A cloud file has not finished syncing (${target.name}). Please retry.")
+                }
             }
         }
     }

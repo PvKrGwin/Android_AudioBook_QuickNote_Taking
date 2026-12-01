@@ -38,6 +38,8 @@ class DesktopDeltaCloudTransportTest {
 
         assertEquals(checkpointHash, sha256(zip), "ordinary sync must not rewrite the full ZIP")
         assertTrue(File(cloud, DesktopDeltaCloudTransport.INDEX_FILE).isFile)
+        val index = File(cloud, DesktopDeltaCloudTransport.INDEX_FILE)
+        assertEquals(sha256(index), BackupPublisher.remoteManifestFor(zip)?.deltaIndexSha256)
         assertTrue(
             File(cloud, DesktopDeltaCloudTransport.OBJECT_DIRECTORY)
                 .listFiles().orEmpty().isEmpty(),

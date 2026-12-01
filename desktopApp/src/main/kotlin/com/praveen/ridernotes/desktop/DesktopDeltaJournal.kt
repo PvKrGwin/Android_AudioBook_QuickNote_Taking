@@ -234,6 +234,9 @@ object DesktopDeltaJournal {
         }))
         .toString(2)
 
+    internal fun publishedIndexHash(entries: List<Entry>): String =
+        DeltaContentHash.sha256(encode(entries.map { it.copy(pendingUpload = false) }))
+
     private fun toJson(value: DeltaEntityRevision): JSONObject = JSONObject()
         .put("entityId", value.entityId).put("kind", value.kind.name)
         .put("revisionId", value.revisionId)

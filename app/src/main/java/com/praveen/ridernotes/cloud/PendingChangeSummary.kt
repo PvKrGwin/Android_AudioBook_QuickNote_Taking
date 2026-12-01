@@ -4,6 +4,8 @@ import android.content.Context
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import com.praveen.ridernotes.topics.TopicLibraryRepository
 import org.json.JSONObject
+import java.io.File
+import java.util.zip.ZipFile
 
 data class PendingChangeSummary(
     val notes: List<String>,
@@ -21,25 +23,56 @@ object PendingChangeSummaryBuilder {
     fun incoming(context: Context, expectedRevision: String): PendingChangeSummary {
         val destination = CloudSyncManager.destinationDocument(context)
             ?: error("Cloud 1 is unavailable.")
-        val index = destination.findFile(DeltaCloudTransport.INDEX_FILE)
-            ?: error("The cloud change index is not available yet.")
-        check(CloudSyncManager.remoteRevision(context)?.revisionId == expectedRevision) {
+        val revision = CloudSyncManager.remoteRevision(context)
+        check(revision?.revisionId == expectedRevision) {
             "The cloud version changed. Check for the latest version again."
         }
-        val remote = context.contentResolver.openInputStream(index.uri)?.bufferedReader()?.use { it.readText() }
-            ?: error("Unable to read cloud changes.")
-        val local = DeltaChangeJournal.entries(context).associateBy { it.revision.entityId }
-        check(CloudSyncManager.remoteRevision(context)?.revisionId == expectedRevision) {
+        val remote = DeltaCloudTransport.readPublishedIndex(context, destination, revision)
+            ?: throw CloudRevisionNotReady("The cloud change index is not available yet. Wait for Drive to finish, then refresh.")
+        val changes = incomingEntries(DeltaChangeJournal.entries(context), remote)
+        val objects = if (changes.any { it.revision.kind == DeltaEntityKind.RECORDING_METADATA }) {
+            destination.findFile(DeltaCloudTransport.OBJECT_DIRECTORY)
+        } else null
+        val labels = if (objects == null) emptyMap() else changes.mapNotNull { entry ->
+            val note = entry.revision
+            if (note.kind != DeltaEntityKind.RECORDING_METADATA || note.operation != DeltaOperation.UPSERT) {
+                return@mapNotNull null
+            }
+            val metadata = runCatching { DeltaCloudTransport.readPreviewMetadata(context, objects, note) }.getOrNull()
+                ?: return@mapNotNull null
+            val label = listOf(metadata.optString("sourceApp"), metadata.optString("title")).filter(String::isNotBlank)
+            note.entityId.substringAfter(':') to label.joinToString(" · ")
+        }.toMap()
+        check(CloudSyncManager.remoteRevision(context) == revision) {
             "The cloud version changed while loading the preview."
         }
-        check(JSONObject(remote).has("entries")) { "The cloud change index is incomplete." }
-        return summarize(context, DeltaChangeJournal.decode(remote).filter { entry ->
+        return summarize(context, changes, labels)
+    }
+
+    internal fun incomingEntries(
+        localEntries: List<DeltaChangeJournal.Entry>,
+        remoteEntries: List<DeltaChangeJournal.Entry>
+    ): List<DeltaChangeJournal.Entry> {
+        val local = localEntries.associateBy { it.revision.entityId }
+        return remoteEntries.filter { entry ->
             val incoming = entry.revision
             val existing = local[incoming.entityId]?.revision
             incoming.revisionId != existing?.revisionId &&
                 incoming.revisionId !in existing?.ancestorRevisionIds.orEmpty() &&
-                (incoming.operation != existing?.operation || incoming.sha256 != existing?.sha256)
-        })
+                (incoming.operation != existing?.operation || incoming.sha256 != existing?.sha256 ||
+                    incoming.relativePath != existing?.relativePath)
+        }
+    }
+
+    fun fromStagedBackup(context: Context, backup: File): PendingChangeSummary? {
+        return ZipFile(backup).use { archive ->
+            val journal = archive.getEntry(DeltaChangeJournal.FILE_NAME) ?: return@use null
+            val entries = archive.getInputStream(journal).bufferedReader().use {
+                DeltaChangeJournal.decodeCloudIndex(it.readText())
+            }
+            val changes = incomingEntries(DeltaChangeJournal.entries(context), entries)
+            summarize(context, changes)
+        }
     }
 
     fun rememberApplied(context: Context, summary: PendingChangeSummary) {
@@ -58,7 +91,11 @@ object PendingChangeSummaryBuilder {
         return PendingChangeSummary(entries("notes"), entries("topics"))
     }
 
-    private fun summarize(context: Context, pending: List<DeltaChangeJournal.Entry>): PendingChangeSummary {
+    private fun summarize(
+        context: Context,
+        pending: List<DeltaChangeJournal.Entry>,
+        remoteNoteLabels: Map<String, String> = emptyMap()
+    ): PendingChangeSummary {
         val notesByBase = SavedVoiceNoteRepository.load(context, includeTopicOnly = true)
             .associateBy { it.audioFile.nameWithoutExtension }
         val library = TopicLibraryRepository.load(context)
@@ -85,9 +122,7 @@ object PendingChangeSummaryBuilder {
                             val action = if (revision.parentRevisionId == null) "Added" else "Updated"
                             if (note != null) {
                                 "$action ${kind.lowercase()} · ${note.sourceApp} · ${note.title} · ${note.recordedAtLabel}"
-                            } else {
-                                "$action ${kind.lowercase()}: ${readableBase(base)}"
-                            }
+                            } else "$action ${kind.lowercase()}: ${remoteNoteLabels[base]?.takeIf(String::isNotBlank) ?: readableBase(base)}"
                         }
                     }
                 }

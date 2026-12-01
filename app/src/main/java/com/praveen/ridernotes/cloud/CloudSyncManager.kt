@@ -493,11 +493,17 @@ object CloudSyncManager {
     fun downloadRemoteFullBackup(
         context: Context,
         destination: Destination = Destination.PRIMARY,
-        keepEvictedMedia: Boolean = false
+        keepEvictedMedia: Boolean = false,
+        expectedRevisionId: String? = null
     ): File? {
         val treeUri = destinationUri(context, destination) ?: return null
         val folder = DocumentFile.fromTreeUri(context, treeUri) ?: return null
         val remote = folder.findFile(FULL_BACKUP_NAME) ?: return null
+        val revision = remoteRevision(context, destination)
+        if (expectedRevisionId != null && revision?.revisionId != expectedRevisionId) {
+            throw CloudRevisionNotReady("The cloud version changed. Check for the latest version and retry.")
+        }
+        val index = DeltaCloudTransport.readPublishedIndex(context, folder, revision)
         val target = File(
             context.cacheDir,
             "remote_${destination.key}_${System.currentTimeMillis()}_$FULL_BACKUP_NAME"
@@ -507,13 +513,24 @@ object CloudSyncManager {
                 val input = context.contentResolver.openInputStream(remote.uri) ?: error("Cloud backup could not be opened.")
                 input.use { it.copyTo(output) }
             }
-            DeltaCloudTransport.overlayRemoteOnBackup(
-                context, destination, target, remoteRevision(context, destination), keepEvictedMedia
-            )
+            if (expectedRevisionId != null && revision?.deltaIndexSha256 == null && index != null &&
+                SyncRevisionStore.revisionInside(target)?.revisionId != expectedRevisionId &&
+                PendingChangeSummaryBuilder.incomingEntries(DeltaChangeJournal.entries(context), index).isEmpty()
+            ) {
+                throw CloudRevisionNotReady("The cloud version is newer, but its changes are not visible yet. Wait for Drive to finish syncing, then refresh the preview.")
+            }
+            if (revision != null && remoteRevision(context, destination) != revision) {
+                throw CloudRevisionNotReady("The cloud version changed while downloading. Check for the latest version and retry.")
+            }
+            DeltaCloudTransport.overlayRemoteOnBackup(context, folder, target, revision, index, keepEvictedMedia).also {
+                if (revision != null && remoteRevision(context, destination) != revision) {
+                    throw CloudRevisionNotReady("The cloud version changed while preparing the restore. Please retry.")
+                }
+            }
         }.getOrElse { error ->
             target.delete()
             if (DeviceStorage.isFull(error)) throw DeviceStorage.Full(error)
-            null
+            throw error
         }
     }
 
