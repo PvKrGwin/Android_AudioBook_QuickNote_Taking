@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.cloud
 
+import com.praveen.ridernotes.common.DeviceStorage
+
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -159,8 +161,7 @@ object DeltaCloudTransport {
                     val target = File(tempRoot, entry.name).canonicalFile
                     require(target.path.startsWith(tempRoot.canonicalPath + File.separator))
                     if (!entry.isDirectory) {
-                        target.parentFile?.mkdirs()
-                        target.outputStream().use { zip.copyTo(it) }
+                        DeviceStorage.writeAtomically(target, entry.size.takeIf { it >= 0L }) { zip.copyTo(it) }
                     }
                     zip.closeEntry()
                     entry = zip.nextEntry
@@ -175,16 +176,15 @@ object DeltaCloudTransport {
                 File(tempRoot, SyncRevisionStore.MANIFEST_FILE)
                     .writeText(SyncRevisionStore.toJson(it).toString(2))
             }
-            val rebuilt = File(backup.parentFile, ".${backup.name}.delta.tmp")
-            ZipOutputStream(rebuilt.outputStream().buffered()).use { zip ->
-                tempRoot.walkTopDown().filter(File::isFile).forEach { file ->
-                    zip.putNextEntry(ZipEntry(file.relativeTo(tempRoot).invariantSeparatorsPath))
-                    file.inputStream().buffered().use { it.copyTo(zip) }
-                    zip.closeEntry()
+            DeviceStorage.writeAtomically(backup) { output ->
+                ZipOutputStream(output.buffered()).use { zip ->
+                    tempRoot.walkTopDown().filter(File::isFile).forEach { file ->
+                        zip.putNextEntry(ZipEntry(file.relativeTo(tempRoot).invariantSeparatorsPath))
+                        file.inputStream().buffered().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
                 }
             }
-            rebuilt.copyTo(backup, overwrite = true)
-            rebuilt.delete()
             return backup
         } finally {
             tempRoot.deleteRecursively()

@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.cloud
 
+import com.praveen.ridernotes.common.DeviceStorage
+
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
@@ -496,25 +498,23 @@ object CloudSyncManager {
         val treeUri = destinationUri(context, destination) ?: return null
         val folder = DocumentFile.fromTreeUri(context, treeUri) ?: return null
         val remote = folder.findFile(FULL_BACKUP_NAME) ?: return null
+        val target = File(
+            context.cacheDir,
+            "remote_${destination.key}_${System.currentTimeMillis()}_$FULL_BACKUP_NAME"
+        )
         return runCatching {
-            File(
-                context.cacheDir,
-                "remote_${destination.key}_${System.currentTimeMillis()}_$FULL_BACKUP_NAME"
-            ).also { target ->
-                context.contentResolver.openInputStream(remote.uri).use { input ->
-                    requireNotNull(input)
-                    target.outputStream().use(input::copyTo)
-                }
-            }.let { backup ->
-                DeltaCloudTransport.overlayRemoteOnBackup(
-                    context,
-                    destination,
-                    backup,
-                    remoteRevision(context, destination),
-                    keepEvictedMedia
-                )
+            DeviceStorage.writeAtomically(target, remote.length().takeIf { it > 0L }) { output ->
+                val input = context.contentResolver.openInputStream(remote.uri) ?: error("Cloud backup could not be opened.")
+                input.use { it.copyTo(output) }
             }
-        }.getOrNull()
+            DeltaCloudTransport.overlayRemoteOnBackup(
+                context, destination, target, remoteRevision(context, destination), keepEvictedMedia
+            )
+        }.getOrElse { error ->
+            target.delete()
+            if (DeviceStorage.isFull(error)) throw DeviceStorage.Full(error)
+            null
+        }
     }
 
     private fun schedule(context: Context) {

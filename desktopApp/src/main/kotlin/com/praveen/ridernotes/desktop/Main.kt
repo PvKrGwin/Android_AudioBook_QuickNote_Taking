@@ -424,6 +424,7 @@ private fun RiderNotesDesktopApp(
                 }
             }
             .onFailure { error ->
+                DeviceStorageAlerts.report(error)
                 status = "Import failed: ${error.message ?: error.javaClass.simpleName}"
             }
         return loaded

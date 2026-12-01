@@ -495,8 +495,12 @@ class MainActivity : ComponentActivity() {
         backupStatus.value = "Updating this phone from ${revision.deviceName}..."
         Thread {
             val review = runCatching { PendingChangeSummaryBuilder.incoming(this, revision.revisionId) }.getOrNull()
-            val remote = CloudSyncManager.downloadRemoteFullBackup(this, keepEvictedMedia = true)
-            val result = if (remote == null) {
+            val download = runCatching { CloudSyncManager.downloadRemoteFullBackup(this, keepEvictedMedia = true) }
+            val remote = download.getOrNull()
+            val result = if (download.isFailure) {
+                PhoneStorageFeedback.report(this, requireNotNull(download.exceptionOrNull()))
+                DeviceStorage.retry
+            } else if (remote == null) {
                 "Cloud restore failed: full backup ZIP was not found"
             } else if (SyncRevisionStore.revisionInside(remote)?.revisionId != revision.revisionId) {
                 "Cloud files are still synchronizing. Please wait briefly and try again."
@@ -539,8 +543,12 @@ class MainActivity : ComponentActivity() {
         backupStatus.value = "Merging phone changes with ${revision.deviceName}..."
         Thread {
             val review = runCatching { PendingChangeSummaryBuilder.incoming(this, revision.revisionId) }.getOrNull()
-            val remote = CloudSyncManager.downloadRemoteFullBackup(this)
-            val result = if (remote == null) {
+            val download = runCatching { CloudSyncManager.downloadRemoteFullBackup(this) }
+            val remote = download.getOrNull()
+            val result = if (download.isFailure) {
+                PhoneStorageFeedback.report(this, requireNotNull(download.exceptionOrNull()))
+                DeviceStorage.retry
+            } else if (remote == null) {
                 "Cloud merge failed: full backup ZIP was not found"
             } else if (SyncRevisionStore.revisionInside(remote)?.revisionId != revision.revisionId) {
                 "Cloud files are still synchronizing. Please wait briefly and try again."
@@ -913,9 +921,13 @@ class MainActivity : ComponentActivity() {
     private fun replaceLocalFromCloud(cloud: CloudSyncManager.Destination) {
         backupStatus.value = "Downloading complete backup from ${cloud.label}…"
         Thread {
-            val remote = CloudSyncManager.downloadRemoteFullBackup(this, cloud)
+            val download = runCatching { CloudSyncManager.downloadRemoteFullBackup(this, cloud) }
+            val remote = download.getOrNull()
             val revision = remote?.let(SyncRevisionStore::revisionInside)
-            val result = if (remote == null) {
+            val result = if (download.isFailure) {
+                PhoneStorageFeedback.report(this, requireNotNull(download.exceptionOrNull()))
+                DeviceStorage.retry
+            } else if (remote == null) {
                 "Restore failed: RiderNotes_Full_Backup.zip was not found in ${cloud.label}"
             } else {
                 remote.inputStream().use { TopicLibraryRepository.replaceFromFullBackup(this, it) }

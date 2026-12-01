@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.DeviceStorage
+
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -17,10 +19,14 @@ object BackupImporter {
             importsDirectory(),
             "${safeName}_${timestamp}_${UUID.randomUUID().toString().take(8)}"
         ).apply { mkdirs() }
-        extractSafely(zipFile, root)
-        DesktopDeltaCloudTransport.overlay(zipFile, root)
-
-        return readExtracted(zipFile, root)
+        try {
+            extractSafely(zipFile, root)
+            DesktopDeltaCloudTransport.overlay(zipFile, root)
+            return readExtracted(zipFile, root)
+        } catch (error: Exception) {
+            root.deleteRecursively()
+            throw error
+        }
     }
 
     fun reload(snapshot: BackupSnapshot): BackupSnapshot =
@@ -154,6 +160,9 @@ object BackupImporter {
     private fun extractSafely(zipFile: File, root: File) {
         val canonicalRoot = root.canonicalFile
         ZipFile(zipFile).use { zip ->
+            val unpackedBytes = zip.entries().asSequence().filterNot { it.isDirectory }
+                .sumOf { it.size.coerceAtLeast(0L) }
+            DeviceStorage.requireSpace(root, unpackedBytes)
             zip.entries().asSequence().forEach { entry ->
                 val target = File(root, entry.name).canonicalFile
                 require(target.path.startsWith(canonicalRoot.path + File.separator)) {
@@ -162,9 +171,8 @@ object BackupImporter {
                 if (entry.isDirectory) {
                     target.mkdirs()
                 } else {
-                    target.parentFile?.mkdirs()
                     zip.getInputStream(entry).use { input ->
-                        target.outputStream().use { output -> input.copyTo(output) }
+                        DeviceStorage.writeAtomically(target, entry.size.takeIf { it >= 0L }) { input.copyTo(it) }
                     }
                 }
             }

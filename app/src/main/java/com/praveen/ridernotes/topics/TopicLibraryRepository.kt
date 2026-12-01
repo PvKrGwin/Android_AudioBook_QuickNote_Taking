@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.topics
 
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.recording.PhoneStorageFeedback
 
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 
@@ -511,207 +512,204 @@ object TopicLibraryRepository {
     }
 
     /** Merge a topic backup without replacing any file or entity already on this phone. */
-    @Synchronized fun restoreBackup(context: Context, uri: Uri): String = runCatching {
-        val tempRoot = File(context.cacheDir, "topic_restore_${System.currentTimeMillis()}").apply { mkdirs() }
-        context.contentResolver.openInputStream(uri).use { input ->
-            requireNotNull(input)
-            ZipInputStream(input).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    val safe = File(tempRoot, entry.name).canonicalFile
-                    require(safe.path.startsWith(tempRoot.canonicalPath + File.separator))
-                    if (!entry.isDirectory) {
-                        safe.parentFile?.mkdirs()
-                        safe.outputStream().use { zip.copyTo(it) }
-                    }
-                    zip.closeEntry(); entry = zip.nextEntry
-                }
+    @Synchronized fun restoreBackup(context: Context, uri: Uri): String =
+        withStagedRestore(context, "Topic restore") { tempRoot ->
+            context.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input)
+                unpackRestore(input, tempRoot)
             }
+            val cloudManifest = File(tempRoot, "library.json")
+            require(cloudManifest.exists()) { "Topic manifest is missing" }
+            val cloudFolder = folder(context)
+            tempRoot.walkTopDown().filter {
+                it.isFile && it != cloudManifest &&
+                    it.name != DeltaChangeJournal.FILE_NAME &&
+                    !it.relativeTo(tempRoot).invariantSeparatorsPath.startsWith("recordings/")
+            }.forEach { source ->
+                val destination = File(cloudFolder, source.relativeTo(tempRoot).invariantSeparatorsPath)
+                if (!destination.exists()) { destination.parentFile?.mkdirs(); source.copyTo(destination) }
+            }
+            val voiceFolder = File(context.filesDir, "voice_notes").apply { mkdirs() }
+            File(tempRoot, "recordings").listFiles().orEmpty().filter(File::isFile).forEach { source ->
+                val destination = File(voiceFolder, source.name)
+                if (!destination.exists()) source.copyTo(destination)
+            }
+            val local = load(context)
+            val cloud = readLibrary(cloudManifest)
+            val merged = TopicLibrary(
+                groups = mergeById(local.groups, cloud.groups) { it.id },
+                items = mergeById(local.items, cloud.items) { it.id },
+                placements = mergeById(local.placements, cloud.placements) { it.id },
+                colorLegend = cloud.colorLegend + local.colorLegend
+            )
+            save(context, merged)
+            "Topic backup merged: ${cloud.groups.size} cloud group(s), ${cloud.items.size} cloud point(s); phone-only content kept"
         }
-        val cloudManifest = File(tempRoot, "library.json")
-        require(cloudManifest.exists()) { "Topic manifest is missing" }
-        val cloudFolder = folder(context)
-        tempRoot.walkTopDown().filter {
-            it.isFile && it != cloudManifest &&
-                it.name != DeltaChangeJournal.FILE_NAME &&
-                !it.relativeTo(tempRoot).invariantSeparatorsPath.startsWith("recordings/")
-        }.forEach { source ->
-            val destination = File(cloudFolder, source.relativeTo(tempRoot).invariantSeparatorsPath)
-            if (!destination.exists()) { destination.parentFile?.mkdirs(); source.copyTo(destination) }
-        }
-        val voiceFolder = File(context.filesDir, "voice_notes").apply { mkdirs() }
-        File(tempRoot, "recordings").listFiles().orEmpty().filter(File::isFile).forEach { source ->
-            val destination = File(voiceFolder, source.name)
-            if (!destination.exists()) source.copyTo(destination)
-        }
-        val local = load(context)
-        val cloud = readLibrary(cloudManifest)
-        val merged = TopicLibrary(
-            groups = mergeById(local.groups, cloud.groups) { it.id },
-            items = mergeById(local.items, cloud.items) { it.id },
-            placements = mergeById(local.placements, cloud.placements) { it.id },
-            colorLegend = cloud.colorLegend + local.colorLegend
-        )
-        save(context, merged)
-        tempRoot.deleteRecursively()
-        "Topic backup merged: ${cloud.groups.size} cloud group(s), ${cloud.items.size} cloud point(s); phone-only content kept"
-    }.getOrElse { "Topic restore failed: ${it.javaClass.simpleName}" }
 
     /**
      * Keep both sides of a full-backup conflict. Existing phone entities win only when the
      * same UUID was edited on both devices; cloud-only notes, files and Topic points are kept.
      */
-    @Synchronized fun mergeFromFullBackup(context: Context, input: InputStream): String = runCatching {
-        val tempRoot = File(context.cacheDir, "full_merge_${System.currentTimeMillis()}").apply { mkdirs() }
-        ZipInputStream(input).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                val safe = File(tempRoot, entry.name).canonicalFile
-                require(safe.path.startsWith(tempRoot.canonicalPath + File.separator))
-                if (!entry.isDirectory) {
-                    safe.parentFile?.mkdirs()
-                    safe.outputStream().use { zip.copyTo(it) }
-                }
-                zip.closeEntry()
-                entry = zip.nextEntry
-            }
-        }
-        val cloudManifest = File(tempRoot, "library.json")
-        require(cloudManifest.exists()) { "Topic manifest is missing" }
-        require(File(tempRoot, "rider_notes_backup.json").exists()) { "Backup marker is missing" }
+    @Synchronized fun mergeFromFullBackup(context: Context, input: InputStream): String =
+        withStagedRestore(context, "Cloud merge") { tempRoot ->
+            unpackRestore(input, tempRoot)
+            val cloudManifest = File(tempRoot, "library.json")
+            require(cloudManifest.exists()) { "Topic manifest is missing" }
+            require(File(tempRoot, "rider_notes_backup.json").exists()) { "Backup marker is missing" }
 
-        val localFolder = folder(context)
-        tempRoot.walkTopDown().filter(File::isFile).forEach { source ->
-            val relative = source.relativeTo(tempRoot).invariantSeparatorsPath
-            when {
-                relative.startsWith("recordings/") -> {
-                    val target = File(File(context.filesDir, "voice_notes").apply { mkdirs() }, source.name)
-                    if (!target.exists()) source.copyTo(target)
-                }
-                relative !in setOf(
-                    "library.json",
-                    "rider_notes_backup.json",
-                    SyncRevisionStore.MANIFEST_FILE,
-                    DeltaChangeJournal.FILE_NAME
-                ) -> {
-                    val target = File(localFolder, relative)
-                    if (!target.exists()) {
-                        target.parentFile?.mkdirs()
-                        source.copyTo(target)
+            val localFolder = folder(context)
+            tempRoot.walkTopDown().filter(File::isFile).forEach { source ->
+                val relative = source.relativeTo(tempRoot).invariantSeparatorsPath
+                when {
+                    relative.startsWith("recordings/") -> {
+                        val target = File(File(context.filesDir, "voice_notes").apply { mkdirs() }, source.name)
+                        if (!target.exists()) source.copyTo(target)
+                    }
+                    relative !in setOf(
+                        "library.json",
+                        "rider_notes_backup.json",
+                        SyncRevisionStore.MANIFEST_FILE,
+                        DeltaChangeJournal.FILE_NAME
+                    ) -> {
+                        val target = File(localFolder, relative)
+                        if (!target.exists()) {
+                            target.parentFile?.mkdirs()
+                            source.copyTo(target)
+                        }
                     }
                 }
             }
-        }
-        val local = load(context)
-        val cloud = readLibrary(cloudManifest)
-        val merged = TopicLibrary(
-            groups = mergeById(local.groups, cloud.groups) { it.id },
-            items = mergeById(local.items, cloud.items) { it.id },
-            placements = mergeById(local.placements, cloud.placements) { it.id },
-            colorLegend = cloud.colorLegend + local.colorLegend
-        )
-        save(context, merged)
-        File(context.filesDir, "voice_notes").listFiles().orEmpty()
-            .filter { it.extension.equals("json", true) }
-            .forEach { metadata ->
-                val json = runCatching { JSONObject(metadata.readText()) }.getOrNull() ?: return@forEach
-                if (json.optBoolean("textOnly", false)) {
-                    File(metadata.parentFile, metadata.nameWithoutExtension + ".m4a")
-                        .takeUnless(File::exists)
-                        ?.writeBytes(byteArrayOf())
+            val local = load(context)
+            val cloud = readLibrary(cloudManifest)
+            val merged = TopicLibrary(
+                groups = mergeById(local.groups, cloud.groups) { it.id },
+                items = mergeById(local.items, cloud.items) { it.id },
+                placements = mergeById(local.placements, cloud.placements) { it.id },
+                colorLegend = cloud.colorLegend + local.colorLegend
+            )
+            save(context, merged)
+            File(context.filesDir, "voice_notes").listFiles().orEmpty()
+                .filter { it.extension.equals("json", true) }
+                .forEach { metadata ->
+                    val json = runCatching { JSONObject(metadata.readText()) }.getOrNull() ?: return@forEach
+                    if (json.optBoolean("textOnly", false)) {
+                        File(metadata.parentFile, metadata.nameWithoutExtension + ".m4a")
+                            .takeUnless(File::exists)
+                            ?.writeBytes(byteArrayOf())
+                    }
                 }
-            }
-        tempRoot.deleteRecursively()
-        "Cloud and phone merged; phone-only and cloud-only content kept"
-    }.getOrElse { "Cloud merge failed: ${it.javaClass.simpleName}" }
+            "Cloud and phone merged; phone-only and cloud-only content kept"
+        }
 
     /**
      * Replace the phone's managed Rider Notes content with one complete cloud snapshot.
      * A safety copy of the previous full backup is retained locally before replacement.
      */
-    @Synchronized fun replaceFromFullBackup(context: Context, input: InputStream): String = runCatching {
-        val tempRoot = File(context.cacheDir, "full_restore_${System.currentTimeMillis()}").apply { mkdirs() }
+    @Synchronized fun replaceFromFullBackup(context: Context, input: InputStream): String =
+        withStagedRestore(context, "Cloud restore") { tempRoot ->
+            unpackRestore(input, tempRoot)
+            require(File(tempRoot, "library.json").exists()) { "Topic manifest is missing" }
+            require(File(tempRoot, "rider_notes_backup.json").exists()) { "Backup marker is missing" }
+
+            val localFolder = folder(context)
+            val safety = File(
+                File(context.filesDir, "safety_backups").apply { mkdirs() },
+                "RiderNotes_PreCloudRestore_${System.currentTimeMillis()}.zip"
+            )
+            rebuildBackup(
+                context = context,
+                library = load(context),
+                target = safety,
+                includeAllRecordings = true
+            )
+            val restoredBytes = tempRoot.walkTopDown().filter(File::isFile).sumOf(File::length)
+            DeviceStorage.requireSpace(context.filesDir, restoredBytes)
+            localFolder.listFiles().orEmpty().filter { file ->
+                file.name !in setOf(
+                    backup(context).name,
+                    fullBackup(context).name,
+                    SyncRevisionStore.MANIFEST_FILE
+                )
+            }.forEach { it.deleteRecursively() }
+            val voiceFolder = File(context.filesDir, "voice_notes").apply { mkdirs() }
+            voiceFolder.listFiles().orEmpty().forEach { it.deleteRecursively() }
+
+            File(tempRoot, DeltaChangeJournal.FILE_NAME).takeIf(File::isFile)?.let { source ->
+                val destination = File(context.filesDir, "sync/${DeltaChangeJournal.FILE_NAME}")
+                destination.parentFile?.mkdirs()
+                source.copyTo(destination, overwrite = true)
+            }
+
+            tempRoot.walkTopDown().filter(File::isFile).forEach { source ->
+                val relative = source.relativeTo(tempRoot).invariantSeparatorsPath
+                when {
+                    relative.startsWith("recordings/") -> {
+                        source.copyTo(File(voiceFolder, source.name), overwrite = true)
+                    }
+                    relative !in setOf(
+                        "rider_notes_backup.json",
+                        SyncRevisionStore.MANIFEST_FILE,
+                        DeltaChangeJournal.FILE_NAME
+                    ) -> {
+                        val target = File(localFolder, relative)
+                        target.parentFile?.mkdirs()
+                        source.copyTo(target, overwrite = true)
+                    }
+                }
+            }
+
+            // Text-only PC notes intentionally have no audio. A zero-byte marker keeps them
+            // visible to the existing Notes list while playback remains disabled.
+            voiceFolder.listFiles().orEmpty()
+                .filter { it.extension.equals("json", true) }
+                .forEach { metadata ->
+                    val json = runCatching { JSONObject(metadata.readText()) }.getOrNull() ?: return@forEach
+                    if (json.optBoolean("textOnly", false)) {
+                        File(voiceFolder, metadata.nameWithoutExtension + ".m4a")
+                            .takeUnless(File::exists)
+                            ?.writeBytes(byteArrayOf())
+                    }
+                }
+            // The next explicit/automatic sync rebuilds the archive from this restored state.
+            // Do not generate a new local revision while the caller is still accepting the
+            // cloud revision that was just downloaded.
+            backup(context).delete()
+            fullBackup(context).delete()
+            "Cloud snapshot restored; ${safety.name} retained"
+        }
+
+    private fun withStagedRestore(context: Context, operation: String, restore: (File) -> String): String {
+        var staging: File? = null
+        return try {
+            DeviceStorage.requireSpace(context.cacheDir)
+            val folder = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "rider-restore-").toFile()
+            staging = folder
+            restore(folder)
+        } catch (error: Exception) {
+            if (DeviceStorage.isFull(error)) {
+                PhoneStorageFeedback.report(context, error)
+                DeviceStorage.retry
+            } else "$operation failed: ${error.javaClass.simpleName}"
+        } finally {
+            staging?.deleteRecursively()
+        }
+    }
+
+    private fun unpackRestore(input: InputStream, target: File) {
+        val root = target.canonicalPath + File.separator
         ZipInputStream(input).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
-                val safe = File(tempRoot, entry.name).canonicalFile
-                require(safe.path.startsWith(tempRoot.canonicalPath + File.separator))
+                val file = File(target, entry.name).canonicalFile
+                require(file.path.startsWith(root))
                 if (!entry.isDirectory) {
-                    safe.parentFile?.mkdirs()
-                    safe.outputStream().use { zip.copyTo(it) }
+                    DeviceStorage.writeAtomically(file, entry.size.takeIf { it >= 0L }) { zip.copyTo(it) }
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
         }
-        require(File(tempRoot, "library.json").exists()) { "Topic manifest is missing" }
-        require(File(tempRoot, "rider_notes_backup.json").exists()) { "Backup marker is missing" }
-
-        val localFolder = folder(context)
-        val safety = File(
-            File(context.filesDir, "safety_backups").apply { mkdirs() },
-            "RiderNotes_PreCloudRestore_${System.currentTimeMillis()}.zip"
-        )
-        rebuildBackup(
-            context = context,
-            library = load(context),
-            target = safety,
-            includeAllRecordings = true
-        )
-        localFolder.listFiles().orEmpty().filter { file ->
-            file.name !in setOf(
-                backup(context).name,
-                fullBackup(context).name,
-                SyncRevisionStore.MANIFEST_FILE
-            )
-        }.forEach { it.deleteRecursively() }
-        val voiceFolder = File(context.filesDir, "voice_notes").apply { mkdirs() }
-        voiceFolder.listFiles().orEmpty().forEach { it.deleteRecursively() }
-
-        File(tempRoot, DeltaChangeJournal.FILE_NAME).takeIf(File::isFile)?.let { source ->
-            val destination = File(context.filesDir, "sync/${DeltaChangeJournal.FILE_NAME}")
-            destination.parentFile?.mkdirs()
-            source.copyTo(destination, overwrite = true)
-        }
-
-        tempRoot.walkTopDown().filter(File::isFile).forEach { source ->
-            val relative = source.relativeTo(tempRoot).invariantSeparatorsPath
-            when {
-                relative.startsWith("recordings/") -> {
-                    source.copyTo(File(voiceFolder, source.name), overwrite = true)
-                }
-                relative !in setOf(
-                    "rider_notes_backup.json",
-                    SyncRevisionStore.MANIFEST_FILE,
-                    DeltaChangeJournal.FILE_NAME
-                ) -> {
-                    val target = File(localFolder, relative)
-                    target.parentFile?.mkdirs()
-                    source.copyTo(target, overwrite = true)
-                }
-            }
-        }
-
-        // Text-only PC notes intentionally have no audio. A zero-byte marker keeps them
-        // visible to the existing Notes list while playback remains disabled.
-        voiceFolder.listFiles().orEmpty()
-            .filter { it.extension.equals("json", true) }
-            .forEach { metadata ->
-                val json = runCatching { JSONObject(metadata.readText()) }.getOrNull() ?: return@forEach
-                if (json.optBoolean("textOnly", false)) {
-                    File(voiceFolder, metadata.nameWithoutExtension + ".m4a")
-                        .takeUnless(File::exists)
-                        ?.writeBytes(byteArrayOf())
-                }
-            }
-        // The next explicit/automatic sync rebuilds the archive from this restored state.
-        // Do not generate a new local revision while the caller is still accepting the
-        // cloud revision that was just downloaded.
-        backup(context).delete()
-        fullBackup(context).delete()
-        tempRoot.deleteRecursively()
-        "Cloud snapshot restored; ${safety.name} retained"
-    }.getOrElse { "Cloud restore failed: ${it.javaClass.simpleName}" }
+    }
 
     private fun readLibrary(file: File): TopicLibrary {
         val root = JSONObject(file.readText())
