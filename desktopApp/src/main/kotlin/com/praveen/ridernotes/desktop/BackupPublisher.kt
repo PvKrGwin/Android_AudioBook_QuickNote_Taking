@@ -1,16 +1,26 @@
 package com.praveen.ridernotes.desktop
 
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 object BackupPublisher {
+    data class PublishResult(
+        val snapshot: BackupSnapshot,
+        val secondaryMirrored: Boolean,
+        val primaryUpdated: Boolean = true,
+        val secondaryRepaired: Boolean = false,
+        val secondaryError: String? = null
+    )
+
     fun publish(
         snapshot: BackupSnapshot,
         forceAgainstRemote: SyncManifest? = null
-    ): BackupSnapshot {
+    ): BackupSnapshot = publishDetailed(snapshot, forceAgainstRemote).snapshot
+
+    fun publishDetailed(
+        snapshot: BackupSnapshot,
+        forceAgainstRemote: SyncManifest? = null,
+        secondaryOnly: Boolean = false
+    ): PublishResult {
         val remote = remoteManifestFor(snapshot.sourceZip)
         val openedRevision = snapshot.syncManifest?.revisionId
         val expectedRevision = forceAgainstRemote?.revisionId ?: openedRevision
@@ -18,44 +28,99 @@ object BackupPublisher {
             "The Drive backup changed after it was opened (${remote?.deviceName ?: "another device"}). " +
                 "Reopen it before publishing so those changes are not overwritten."
         }
-        val nextManifest = SyncManifestCodec.next(forceAgainstRemote ?: snapshot.syncManifest)
-        SyncManifestCodec.write(
-            File(snapshot.extractedRoot, SyncManifestCodec.FILE_NAME),
-            nextManifest
-        )
-
+        val entries = DesktopDeltaJournal.reconcile(snapshot)
+        val effectiveSecondaryOnly = secondaryOnly &&
+            forceAgainstRemote == null &&
+            entries.none { it.pendingUpload } &&
+            (snapshot.syncManifest ?: remote) != null
+        val manifest = if (effectiveSecondaryOnly) {
+            requireNotNull(snapshot.syncManifest ?: remote) {
+                "Cloud 1 has no revision baseline yet; run a normal synchronization"
+            }
+        } else {
+            SyncManifestCodec.next(forceAgainstRemote ?: snapshot.syncManifest).also { next ->
+                SyncManifestCodec.write(
+                    File(snapshot.extractedRoot, SyncManifestCodec.FILE_NAME),
+                    next
+                )
+            }
+        }
         val source = snapshot.sourceZip.absoluteFile
-        source.parentFile?.mkdirs()
-        val temp = File(source.parentFile, ".${source.name}.rider-notes.tmp")
-        ZipOutputStream(temp.outputStream().buffered()).use { zip ->
-            snapshot.extractedRoot.walkTopDown()
-                .filter(File::isFile)
-                .sortedBy { it.relativeTo(snapshot.extractedRoot).invariantSeparatorsPath }
-                .forEach { file ->
-                    val name = file.relativeTo(snapshot.extractedRoot).invariantSeparatorsPath
-                    zip.putNextEntry(ZipEntry(name).apply { time = file.lastModified() })
-                    file.inputStream().buffered().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                }
-        }
-        runCatching {
-            Files.move(
-                temp.toPath(),
-                source.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE
-            )
-        }.getOrElse {
-            Files.move(temp.toPath(), source.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
-        SyncManifestCodec.write(
-            File(source.parentFile, SyncManifestCodec.SIBLING_FILE_NAME),
-            nextManifest
+        val deltaResult = DesktopDeltaCloudTransport.publish(
+            snapshot = snapshot,
+            entries = entries,
+            manifest = manifest,
+            secondaryZip = DesktopDeviceIdentity.secondaryBackupPath()?.let(::File),
+            primaryAlreadyCurrent = effectiveSecondaryOnly
+        )
+        DesktopDeltaJournal.write(
+            File(snapshot.extractedRoot, DesktopDeltaJournal.FILE_NAME),
+            entries.map { it.copy(pendingUpload = false) }
         )
         DesktopDeviceIdentity.rememberBackupPath(source.absolutePath)
-        return BackupImporter.import(source)
+        val secondary = DesktopDeviceIdentity.secondaryBackupPath()
+            ?.let(::File)
+            ?.absoluteFile
+            ?.takeUnless { target ->
+                runCatching { target.canonicalFile == source.canonicalFile }.getOrDefault(false)
+            }
+        return PublishResult(
+            snapshot = BackupImporter.reload(snapshot),
+            secondaryMirrored = secondary != null && deltaResult.secondaryMirrored,
+            primaryUpdated = !effectiveSecondaryOnly,
+            secondaryRepaired = secondary != null && deltaResult.secondaryRepaired,
+            secondaryError = deltaResult.secondaryError
+        )
+    }
+
+    /**
+     * Mirrors an already accepted Cloud 1 revision to Cloud 2 without writing Cloud 1 or
+     * creating a new revision. This is used after the PC reloads a revision produced by the
+     * phone or another PC.
+     */
+    fun mirrorSecondaryFromPrimary(snapshot: BackupSnapshot): PublishResult {
+        val source = snapshot.sourceZip.absoluteFile
+        val acceptedManifest = requireNotNull(snapshot.syncManifest) {
+            "Cloud 1 has no revision baseline yet; run a normal synchronization"
+        }
+        val remote = requireNotNull(remoteManifestFor(source)) {
+            "Cloud 1 revision metadata is unavailable; wait for the provider to finish syncing"
+        }
+        require(remote.revisionId == acceptedManifest.revisionId) {
+            "Cloud 1 changed while it was being accepted. Reload the newest cloud version before mirroring Cloud 2."
+        }
+        val entries = DesktopDeltaJournal.reconcile(snapshot)
+        require(entries.none { it.pendingUpload }) {
+            "The accepted copy contains unpublished PC changes; use normal Sync now instead"
+        }
+        val deltaResult = DesktopDeltaCloudTransport.publish(
+            snapshot = snapshot,
+            entries = entries,
+            manifest = acceptedManifest,
+            secondaryZip = DesktopDeviceIdentity.secondaryBackupPath()?.let(::File),
+            primaryAlreadyCurrent = true
+        )
+        DesktopDeltaJournal.write(
+            File(snapshot.extractedRoot, DesktopDeltaJournal.FILE_NAME),
+            entries.map { it.copy(pendingUpload = false) }
+        )
+        DesktopDeviceIdentity.rememberBackupPath(source.absolutePath)
+        val secondary = DesktopDeviceIdentity.secondaryBackupPath()
+            ?.let(::File)
+            ?.absoluteFile
+            ?.takeUnless { target ->
+                runCatching { target.canonicalFile == source.canonicalFile }.getOrDefault(false)
+            }
+        return PublishResult(
+            snapshot = BackupImporter.reload(snapshot),
+            secondaryMirrored = secondary != null && deltaResult.secondaryMirrored,
+            primaryUpdated = false,
+            secondaryRepaired = secondary != null && deltaResult.secondaryRepaired,
+            secondaryError = deltaResult.secondaryError
+        )
     }
 
     fun remoteManifestFor(zipFile: File): SyncManifest? =
         SyncManifestCodec.read(File(zipFile.parentFile, SyncManifestCodec.SIBLING_FILE_NAME))
+
 }

@@ -6,6 +6,7 @@ on:
     branches:
       - milestone-11-windows-companion
       - milestone-12-bidirectional-companion-sync
+      - milestone-13-delta-sync-foundation
     paths:
       - "app/**"
       - "desktopApp/**"
@@ -28,6 +29,12 @@ jobs:
           gradle-version: "9.4.1"
       - name: Test Android and desktop companion
         run: gradle :app:testDebugUnitTest :desktopApp:test
+      - name: Build Android debug APK
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RiderNotes-Android-M13
+          path: app/build/outputs/apk/debug/app-debug.apk
       - name: Build and verify bundled Windows runtime
         shell: pwsh
         run: |

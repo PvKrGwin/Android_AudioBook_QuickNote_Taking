@@ -17,6 +17,7 @@ dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
     implementation(libs.json)
+    implementation("net.java.dev.jna:jna-platform:5.17.0")
     val javafxVersion = "17.0.14"
     implementation("org.openjfx:javafx-base:$javafxVersion:win")
     implementation("org.openjfx:javafx-graphics:$javafxVersion:win")
