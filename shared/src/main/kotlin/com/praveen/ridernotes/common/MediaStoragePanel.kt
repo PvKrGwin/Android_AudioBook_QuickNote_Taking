@@ -114,7 +114,6 @@ fun MediaStorageDialog(
         confirmButton = {
             TextButton(enabled = !draft.enabled || parsed != null, onClick = {
                 onSave(draft.copy(dailyTime = parsed ?: settings.dailyTime))
-                onDismiss()
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }

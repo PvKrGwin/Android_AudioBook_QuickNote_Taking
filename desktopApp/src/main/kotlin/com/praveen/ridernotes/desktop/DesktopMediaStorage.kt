@@ -167,12 +167,14 @@ internal object DesktopMediaStorage {
         snapshot: BackupSnapshot,
         mayRemove: () -> Boolean,
         activeFile: () -> File?,
-        status: (String) -> Unit
+        status: (String) -> Unit,
+        networkAllowed: () -> Boolean = ::connectionAllowed,
+        networkPresent: () -> Boolean = ::connected
     ): Boolean = synchronized(gate) {
         pruneCache(activeFile())
         val settings = settings()
         if (!settings.enabled) return true
-        if (!connectionAllowed()) {
+        if (!networkAllowed()) {
             status("Waiting for the selected connection. Local copies are safe.")
             return false
         }
@@ -201,7 +203,7 @@ internal object DesktopMediaStorage {
         var pending = 0
         var freed = 0L
         candidates.forEachIndexed { index, revision ->
-            if (!settings().enabled || !connected() || !mayRemove()) {
+            if (!settings().enabled || !networkPresent() || !mayRemove()) {
                 status("Cleanup paused. Remaining local copies are safe.")
                 return false
             }
@@ -215,7 +217,7 @@ internal object DesktopMediaStorage {
                     remote.sizeBytes == revision.sizeBytes &&
                     runCatching { verifyRemote(zip, head, revision) }.getOrDefault(false)
             }
-            if (!verified || !connected() || !mayRemove() || !settings().enabled || local == activeFile() ||
+            if (!verified || !networkPresent() || !mayRemove() || !settings().enabled || local == activeFile() ||
                 local.length() != revision.sizeBytes || DeltaContentHash.sha256(local) != revision.sha256 ||
                 checks.any { (zip, _) -> BackupPublisher.remoteManifestFor(zip)?.revisionId != head }) {
                 pending++

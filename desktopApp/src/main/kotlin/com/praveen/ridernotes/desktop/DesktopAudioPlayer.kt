@@ -117,6 +117,8 @@ class DesktopAudioPlayer : AutoCloseable {
         player?.stop()
         player?.dispose()
         player = null
+        state.file?.takeIf { it.parentFile?.parentFile?.name == "media-cache" }
+            ?.setLastModified(System.currentTimeMillis())
     }
 }
 

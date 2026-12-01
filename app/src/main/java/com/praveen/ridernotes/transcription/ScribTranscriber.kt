@@ -1,7 +1,5 @@
 package com.praveen.ridernotes.transcription
 
-import com.praveen.ridernotes.common.TranscriptEdits
-
 import com.praveen.ridernotes.cloud.DeltaChangeJournal
 import com.praveen.ridernotes.cloud.DeltaEntityKind
 import com.praveen.ridernotes.cloud.SyncRevisionStore
@@ -16,6 +14,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import org.json.JSONArray
 import org.json.JSONObject
+import com.praveen.ridernotes.common.TranscriptEdits
 import org.opentranscribe.api.ITranscriptionCallback
 import org.opentranscribe.api.ITranscriptionService
 import org.opentranscribe.api.ITranscriptionSession
@@ -443,32 +442,32 @@ object ScribTranscriber {
     ) {
         try {
             synchronized(TranscriptEdits) {
-            val json = if (metadataFile.exists()) {
-                JSONObject(metadataFile.readText())
-            } else {
-                JSONObject()
-            }
-            json.put("transcriptionStatus", status)
-            if (timeoutMs != null) json.put("transcriptionTimeoutMs", timeoutMs)
-            if (transcript != null) json.put("transcript", transcript)
-            if (segments != null) {
-                val array = JSONArray()
-                segments.forEach { segment ->
-                    array.put(
-                        JSONObject()
-                            .put("startMs", segment.startMs)
-                            .put("endMs", segment.endMs)
-                            .put("text", segment.text)
-                    )
+                val json = if (metadataFile.exists()) {
+                    JSONObject(metadataFile.readText())
+                } else {
+                    JSONObject()
                 }
-                json.put("transcriptSegments", array)
-            }
-            if (error != null) {
-                json.put("transcriptionError", error)
-            } else {
-                json.remove("transcriptionError")
-            }
-            metadataFile.writeText(json.toString(2))
+                json.put("transcriptionStatus", status)
+                if (timeoutMs != null) json.put("transcriptionTimeoutMs", timeoutMs)
+                if (transcript != null) json.put("transcript", transcript)
+                if (segments != null) {
+                    val array = JSONArray()
+                    segments.forEach { segment ->
+                        array.put(
+                            JSONObject()
+                                .put("startMs", segment.startMs)
+                                .put("endMs", segment.endMs)
+                                .put("text", segment.text)
+                        )
+                    }
+                    json.put("transcriptSegments", array)
+                }
+                if (error != null) {
+                    json.put("transcriptionError", error)
+                } else {
+                    json.remove("transcriptionError")
+                }
+                metadataFile.writeText(json.toString(2))
             }
             revisionContext?.let { context ->
                 DeltaChangeJournal.recordFile(

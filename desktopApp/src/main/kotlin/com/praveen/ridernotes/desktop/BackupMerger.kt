@@ -54,6 +54,11 @@ object BackupMerger {
     private fun copyLocalOnlyRecordings(local: BackupSnapshot, cloud: BackupSnapshot) {
         val cloudIds = cloud.notes.mapTo(mutableSetOf()) { it.id }
         local.notes.filter { it.id !in cloudIds }.forEach { note ->
+            note.audioFile?.takeIf { DesktopMediaStorage.isCloudOnly(local, it) }?.let { reference ->
+                val target = File(cloud.extractedRoot, "recordings/${reference.name}")
+                target.parentFile?.mkdirs()
+                DesktopMediaStorage.obtain(local, reference).copyTo(target, overwrite = false)
+            }
             local.extractedRoot.walkTopDown()
                 .filter { it.isFile && it.nameWithoutExtension == note.id }
                 .forEach { source ->

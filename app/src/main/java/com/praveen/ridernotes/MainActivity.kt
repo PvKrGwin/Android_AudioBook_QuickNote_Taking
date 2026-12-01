@@ -859,6 +859,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun removeCloudFolder(cloud: CloudSyncManager.Destination) {
+        if (CloudSyncManager.configuredDestinations(this).map { it.first } == listOf(cloud) &&
+            (PhoneMediaStorage.evictedRecordings(this).isNotEmpty() || PhoneMediaStorage.evictedAttachments(this).isNotEmpty())) {
+            backupStatus.value = "Download all media from Media storage before removing your last cloud link."
+            return
+        }
         val uri = CloudSyncManager.destinationUri(this, cloud)
         CloudSyncManager.removeDestination(this, cloud)
         if (uri != null) {
@@ -1593,7 +1598,9 @@ private fun DetectorScreen(
         if (!showMediaStorage) return@LaunchedEffect
         while (true) {
             storageStats = withContext(Dispatchers.IO) { PhoneMediaStorage.statistics(context) }
-            storageStatus = PhoneMediaStorage.status(context)
+            storageStatus = if (storageSettings.enabled && !PhoneMediaStorage.connected(context)) {
+                "Waiting for the selected connection. Local copies are safe."
+            } else PhoneMediaStorage.status(context)
             delay(2_000)
         }
     }
@@ -1609,7 +1616,10 @@ private fun DetectorScreen(
                 PhoneMediaStorage.saveSettings(context, it)
                 storageSettings = it
             },
-            onRun = { PhoneMediaStorage.runNow(context) },
+            onRun = {
+                PhoneMediaStorage.runNow(context)
+                storageStatus = PhoneMediaStorage.status(context)
+            },
             onDownloadAll = {
                 mediaScope.launch {
                     restoringAll = true
