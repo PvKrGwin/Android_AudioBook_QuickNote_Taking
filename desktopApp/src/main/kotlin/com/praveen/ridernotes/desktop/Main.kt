@@ -213,6 +213,7 @@ private fun RiderNotesDesktopApp(
     var showLastApplied by remember { mutableStateOf(false) }
     val mediaScope = rememberCoroutineScope()
     var showMediaStorage by remember { mutableStateOf(false) }
+    var showCloudDownloadVerification by remember { mutableStateOf(false) }
     var storageSettings by remember { mutableStateOf(DesktopMediaStorage.settings()) }
     var storageStatus by remember { mutableStateOf("No cleanup has run.") }
     var storageBusy by remember { mutableStateOf(false) }
@@ -386,7 +387,47 @@ private fun RiderNotesDesktopApp(
                     }
                 }
             },
-            onDismiss = { showMediaStorage = false }
+            onDismiss = { showMediaStorage = false },
+            onVerifyCloudDownload = { showCloudDownloadVerification = true }
+        )
+    }
+    if (showCloudDownloadVerification) {
+        AlertDialog(
+            onDismissRequest = { showCloudDownloadVerification = false },
+            title = { Text("Verify a Cloud 1 download") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val cloudFolder = snapshot?.sourceZip?.absoluteFile?.parentFile?.name ?: "Rider Notes"
+                    Text("In Google Drive on the web, download the $cloudFolder folder as a ZIP and save it to Downloads.")
+                    Text("Choose that browser download here. Rider Notes checks its contents against Cloud 1 before freeing eligible local media.")
+                    TextButton(onClick = { openUrl("https://drive.google.com/") }) { Text("Open Google Drive") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCloudDownloadVerification = false
+                    val current = snapshot ?: return@TextButton
+                    val chooser = JFileChooser(File(System.getProperty("user.home"), "Downloads")).apply {
+                        dialogTitle = "Choose the ZIP downloaded from Google Drive"
+                        fileFilter = javax.swing.filechooser.FileNameExtensionFilter("ZIP archive", "zip")
+                    }
+                    if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return@TextButton
+                    val download = chooser.selectedFile
+                    storageBusy = true
+                    storageStatus = "Verifying the Cloud 1 download…"
+                    mediaScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { DesktopMediaStorage.verifyCloud1Download(current, download) }
+                        }
+                        storageBusy = false
+                        result.onSuccess {
+                            storageStatus = it
+                            if (snapshot === current && storageSettings.enabled) runStorageCleanup()
+                        }.onFailure { storageStatus = it.message ?: "The Cloud 1 download could not be verified." }
+                    }
+                }) { Text("Choose downloaded ZIP…") }
+            },
+            dismissButton = { TextButton(onClick = { showCloudDownloadVerification = false }) { Text("Cancel") } }
         )
     }
 

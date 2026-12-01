@@ -4,6 +4,7 @@ import com.praveen.ridernotes.common.DeviceStorage
 
 import com.praveen.ridernotes.common.MediaRetentionSettings
 import com.praveen.ridernotes.common.storageSize
+import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
@@ -175,6 +176,89 @@ internal object DesktopMediaStorage {
         status("All media is available on this PC.")
     }
 
+    fun verifyCloud1Download(snapshot: BackupSnapshot, download: File): String = synchronized(gate) {
+        val source = snapshot.sourceZip.absoluteFile
+        val archive = download.canonicalFile
+        val localAppData = File(System.getProperty("user.home"), "RiderNotesPC").canonicalFile.toPath()
+        val linkedFolders = locations(snapshot).map { it.canonicalFile.parentFile.toPath() }
+        require(archive.isFile && archive.extension.equals("zip", ignoreCase = true)) { "Choose the ZIP downloaded from Google Drive." }
+        require(!archive.toPath().startsWith(localAppData) && linkedFolders.none { archive.toPath().startsWith(it) }) {
+            "Choose the browser download from your Downloads folder, outside the linked cloud folders and Rider Notes app data."
+        }
+
+        val state = requireNotNull(BackupPublisher.remoteManifestFor(source)) { "Open the current Cloud 1 backup first." }
+        require(state.revisionId == snapshot.syncManifest?.revisionId) {
+            "Cloud 1 changed. Open the latest version before verifying a download."
+        }
+        val indexFile = File(source.parentFile, DesktopDeltaCloudTransport.INDEX_FILE)
+        val checkpointHash = DeltaContentHash.sha256(source)
+        var checkpointMatches = archive.length() == source.length() && DeltaContentHash.sha256(archive) == checkpointHash
+        val verifiedObjects = mutableSetOf<String>()
+        var verifiedIndexHash: String? = null
+        if (!checkpointMatches) {
+            ZipFile(archive).use { zip ->
+                val checkpointNames = zip.entries().asSequence().filter {
+                    !it.isDirectory && it.name.substringAfterLast('/') == DesktopDeltaCloudTransport.FULL_BACKUP_NAME &&
+                        it.size == source.length()
+                }
+                checkpointMatches = checkpointNames.any {
+                    zip.getInputStream(it).buffered().use(DeltaContentHash::sha256) == checkpointHash
+                }
+                if (indexFile.isFile) {
+                    val indexHash = DeltaContentHash.sha256(indexFile)
+                    val prefix = matchingDownloadedIndex(zip, state, indexHash, indexFile.length())
+                    if (prefix != null) {
+                        verifiedIndexHash = indexHash
+                        references(snapshot).forEach { revision ->
+                            val hash = requireNotNull(revision.sha256)
+                            val name = deltaFile(source, revision).name
+                            val entry = zip.getEntry("$prefix${DesktopDeltaCloudTransport.OBJECT_DIRECTORY}/$name")
+                            if (entry != null && !entry.isDirectory && entry.size == revision.sizeBytes &&
+                                zip.getInputStream(entry).buffered().use(DeltaContentHash::sha256) == hash
+                            ) verifiedObjects.add(hash)
+                        }
+                    }
+                }
+            }
+        }
+        require(checkpointMatches || verifiedObjects.isNotEmpty()) {
+            "The download does not match the linked Cloud 1 backup. Download the current Rider Notes folder from Google Drive and try again."
+        }
+        check(BackupPublisher.remoteManifestFor(source) == state) {
+            "Cloud 1 changed during verification. Download the latest copy and retry."
+        }
+        val store = ledger(source)
+        if (checkpointMatches) store.put(WEB_CHECKPOINT_HASH, checkpointHash)
+        val indexHash = verifiedIndexHash
+        if (indexHash != null) {
+            verifiedObjects.forEach { hash -> store.put(webObjectKey(hash), "${state.revisionId}:$indexHash") }
+        }
+        store.flush()
+        if (checkpointMatches) "Cloud 1 checkpoint verified from your download."
+        else "${verifiedObjects.size} Cloud 1 media objects verified from your download."
+    }
+
+    private fun matchingDownloadedIndex(zip: ZipFile, state: SyncManifest, indexHash: String, indexSize: Long): String? {
+        if (state.deltaIndexSha256 != null && state.deltaIndexSha256 != indexHash) return null
+        val stateName = SyncManifestCodec.SIBLING_FILE_NAME
+        return zip.entries().asSequence().filter {
+            it.name.substringAfterLast('/') == stateName && it.size in 1L..8192L
+        }.firstNotNullOfOrNull { manifest ->
+            val prefix = manifest.name.removeSuffix(stateName)
+            val remoteState = runCatching {
+                zip.getInputStream(manifest).bufferedReader().use { SyncManifestCodec.fromJson(JSONObject(it.readText())) }
+            }.getOrNull()
+            val index = zip.getEntry("$prefix${DesktopDeltaCloudTransport.INDEX_FILE}")
+            prefix.takeIf {
+                remoteState == state && index != null && !index.isDirectory && index.size == indexSize &&
+                    zip.getInputStream(index).buffered().use(DeltaContentHash::sha256) == indexHash
+            }
+        }
+    }
+
+    private const val WEB_CHECKPOINT_HASH = "web-checkpoint-hash"
+    private fun webObjectKey(hash: String) = "web-object:$hash"
+
     fun cleanup(
         snapshot: BackupSnapshot,
         mayRemove: () -> Boolean,
@@ -221,6 +305,16 @@ internal object DesktopMediaStorage {
         var localChecksChanged = 0
         val cloudIssues = List(checks.size) { linkedMapOf<Verification, Int>() }
         val recalledBackups = mutableMapOf<File, Pair<Long, Long>>()
+        val cloud1Proofs = ledger(snapshot.sourceZip)
+        val webCheckpointMatches by lazy {
+            val hash = cloud1Proofs.get(WEB_CHECKPOINT_HASH, null)
+            hash != null && runCatching { DeltaContentHash.sha256(snapshot.sourceZip) == hash }.getOrDefault(false)
+        }
+        val cloud1IndexHash by lazy {
+            runCatching {
+                DeltaContentHash.sha256(File(snapshot.sourceZip.absoluteFile.parentFile, DesktopDeltaCloudTransport.INDEX_FILE))
+            }.getOrNull()
+        }
         var freed = 0L
         candidates.forEachIndexed { index, revision ->
             if (!settings().enabled || !networkPresent() || !mayRemove()) {
@@ -236,7 +330,14 @@ internal object DesktopMediaStorage {
                 val result = if (remote != null && remote.operation == DeltaOperation.UPSERT &&
                     remote.relativePath == revision.relativePath && remote.sha256 == revision.sha256 &&
                     remote.sizeBytes == revision.sizeBytes
-                ) verifyRemote(zip, head, revision, placeholder, recalledBackups)
+                ) verifyRemote(zip, head, revision, placeholder, recalledBackups) { file ->
+                    if (cloudIndex != 0) false
+                    else if (file == zip) webCheckpointMatches
+                    else {
+                        val objectProof = revision.sha256?.let { cloud1Proofs.get(webObjectKey(it), null) }
+                        objectProof != null && cloud1IndexHash?.let { objectProof == "$head:$it" } == true
+                    }
+                }
                 else Verification.INDEX_MISMATCH
                 if (result != Verification.VERIFIED) {
                     verified = false
@@ -298,7 +399,8 @@ internal object DesktopMediaStorage {
         head: String,
         revision: DeltaEntityRevision,
         placeholder: (File) -> WindowsCloudFiles.Placeholder?,
-        recalledBackups: MutableMap<File, Pair<Long, Long>>
+        recalledBackups: MutableMap<File, Pair<Long, Long>>,
+        verifiedFromDownload: (File) -> Boolean
     ): Verification {
         val hash = revision.sha256 ?: return Verification.CONTENT_UNAVAILABLE
         val proof = File(zip.absoluteFile.parentFile, "RiderNotes_Media_Receipts/$hash.verified")
@@ -319,7 +421,7 @@ internal object DesktopMediaStorage {
             val onlineOnly = before == null && WindowsCloudFiles.isOnlineOnly(file)
             val fingerprint = file.length() to file.lastModified()
             val recalledDuringCheck = file == zip && recalledBackups[file] == fingerprint
-            if (!receipt && before == null && !onlineOnly && !recalledDuringCheck) {
+            if (!receipt && before == null && !onlineOnly && !recalledDuringCheck && !verifiedFromDownload(file)) {
                 unconfirmed = true
                 continue
             }

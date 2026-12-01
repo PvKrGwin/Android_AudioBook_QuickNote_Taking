@@ -8,9 +8,74 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertContains
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class DesktopMediaStorageTest {
+    @Test
+    fun cloud1DownloadVerifiesCheckpointAndDeltaBytesIndependently() {
+        val temp = createTempDirectory("rider-browser-verification-").toFile()
+        val source = File(temp, "cloud1/RiderNotes_Full_Backup.zip").apply { parentFile.mkdirs() }
+        val downloads = File(temp, "downloads").apply { mkdirs() }
+        val originalSettings = DesktopMediaStorage.settings()
+        val originalSecondary = DesktopDeviceIdentity.secondaryBackupPath()
+        val originalPrimary = DesktopDeviceIdentity.lastBackupPath()
+        try {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(null)
+            DesktopMediaStorage.saveSettings(originalSettings.copy(enabled = true, days = 7))
+            ZipOutputStream(source.outputStream()).use { archive ->
+                val metadata = """{"title":"Test","sourceApp":"PC","recordedAtEpochMs":1,"transcriptionStatus":"COMPLETED"}"""
+                val checkpoint = mapOf(
+                    "library.json" to """{"groups":[],"items":[],"placements":[]}""",
+                    "recordings/baseline.json" to metadata,
+                    "recordings/changed.json" to metadata,
+                    "recordings/baseline.wav" to "baseline audio",
+                    "recordings/changed.wav" to "original audio"
+                )
+                checkpoint.forEach { (name, data) ->
+                    archive.putNextEntry(ZipEntry(name))
+                    archive.write(data.toByteArray())
+                    archive.closeEntry()
+                }
+            }
+            val initial = BackupPublisher.publish(BackupImporter.import(source))
+            val changed = requireNotNull(initial.notes.single { it.id == "changed" }.audioFile)
+            changed.writeText("modified audio")
+            val current = BackupPublisher.publish(initial)
+            val baselineFile = requireNotNull(current.notes.single { it.id == "baseline" }.audioFile)
+            val changedFile = requireNotNull(current.notes.single { it.id == "changed" }.audioFile)
+            fun cleanup() = DesktopMediaStorage.cleanup(
+                current, mayRemove = { true }, activeFile = { null }, status = {},
+                networkAllowed = { true }, networkPresent = { true }, placeholder = { null }
+            )
+
+            assertFailsWith<IllegalArgumentException> { DesktopMediaStorage.verifyCloud1Download(current, source) }
+            assertFalse(cleanup())
+            val downloadedCheckpoint = source.copyTo(File(downloads, source.name))
+            DesktopMediaStorage.verifyCloud1Download(current, downloadedCheckpoint)
+            assertFalse(cleanup())
+            assertFalse(baselineFile.exists())
+            assertTrue(changedFile.isFile)
+
+            val downloadedFolder = File(downloads, "Rider Notes.zip")
+            ZipOutputStream(downloadedFolder.outputStream()).use { archive ->
+                source.parentFile.walkTopDown().filter(File::isFile).forEach { file ->
+                    archive.putNextEntry(ZipEntry("Rider Notes/${file.relativeTo(source.parentFile).invariantSeparatorsPath}"))
+                    file.inputStream().use { it.copyTo(archive) }
+                    archive.closeEntry()
+                }
+            }
+            DesktopMediaStorage.verifyCloud1Download(current, downloadedFolder)
+            assertTrue(cleanup())
+            assertFalse(changedFile.exists())
+        } finally {
+            if (originalPrimary != null) DesktopDeviceIdentity.rememberBackupPath(originalPrimary)
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(originalSecondary)
+            DesktopMediaStorage.saveSettings(originalSettings)
+            temp.deleteRecursively()
+        }
+    }
+
     @Test
     fun cleanupRequiresBothCloudsAndAcceptsAnInSyncWindowsPlaceholder() {
         val temp = createTempDirectory("rider-storage-test-").toFile()
