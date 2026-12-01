@@ -79,8 +79,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.praveen.ridernotes.input.BleButtonAccessibilityService
@@ -100,7 +98,7 @@ import com.praveen.ridernotes.recording.SavedVoiceNote
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import com.praveen.ridernotes.recording.RecordingController
 import com.praveen.ridernotes.recording.RiderRecordTileService
-import com.praveen.ridernotes.recording.TranscriptSegment
+import com.praveen.ridernotes.recording.PlaybackHighlightedTranscript
 import com.praveen.ridernotes.recording.VoiceRecordingService
 import com.praveen.ridernotes.transcription.ScribTranscriber
 import com.praveen.ridernotes.topics.TopicLibraryRepository
@@ -3105,15 +3103,11 @@ private fun SavedNoteCard(
             }
             if (!note.textOnly && !note.transcript.isNullOrBlank()) {
                 Text("Transcript", fontWeight = FontWeight.SemiBold)
-                if (isPlaying && playbackDurationMs > 0L) {
-                    PlaybackHighlightedTranscript(
-                        transcript = note.transcript,
-                        segments = note.transcriptSegments,
-                        positionMs = playbackPositionMs
-                    )
-                } else {
-                    Text(note.transcript)
-                }
+                PlaybackHighlightedTranscript(
+                    transcript = note.transcript,
+                    segments = note.transcriptSegments,
+                    positionMs = playbackPositionMs.takeIf { isPlaying && playbackDurationMs > 0L }
+                )
             } else if (!note.textOnly) {
                 Text(
                     "Transcript: ${note.transcriptionStatus.lowercase().replace('_', ' ')}",
@@ -3139,56 +3133,6 @@ private fun gestureLabel(gesture: RemotePressPatternDetector.Gesture): String = 
     RemotePressPatternDetector.Gesture.DOUBLE -> "Double press"
     RemotePressPatternDetector.Gesture.TRIPLE -> "Triple press"
     RemotePressPatternDetector.Gesture.QUADRUPLE -> "Four presses"
-}
-
-@Composable
-private fun PlaybackHighlightedTranscript(
-    transcript: String,
-    segments: List<TranscriptSegment>,
-    positionMs: Long
-) {
-    if (segments.isEmpty()) {
-        // Older transcripts have no timing data; showing them statically is
-        // preferable to misleading full-recording proportional highlighting.
-        Text(transcript)
-        return
-    }
-
-    val activeIndex = segments.indexOfLast { positionMs >= it.startMs }
-        .coerceAtLeast(0)
-        .coerceAtMost(segments.lastIndex)
-    val activeSegment = segments[activeIndex]
-    val segmentWords = Regex("""\S+""").findAll(activeSegment.text).toList()
-    val segmentDuration = (activeSegment.endMs - activeSegment.startMs).coerceAtLeast(1L)
-    val segmentProgress =
-        ((positionMs - activeSegment.startMs).toDouble() / segmentDuration.toDouble())
-            .coerceIn(0.0, 0.999999)
-    val activeWord = if (segmentWords.isEmpty()) {
-        null
-    } else {
-        segmentWords[(segmentProgress * segmentWords.size).toInt()].range
-    }
-
-    Text(
-        buildAnnotatedString {
-            segments.forEachIndexed { index, segment ->
-                if (index > 0) append(" ")
-                val segmentStart = length
-                append(segment.text)
-                if (index == activeIndex && activeWord != null) {
-                    addStyle(
-                        SpanStyle(
-                            background = Color(0xFFFFE082),
-                            color = Color(0xFF1F1F1F),
-                            fontWeight = FontWeight.Bold
-                        ),
-                        start = segmentStart + activeWord.first,
-                        end = segmentStart + activeWord.last + 1
-                    )
-                }
-            }
-        }
-    )
 }
 
 private fun formatPlaybackTime(milliseconds: Long): String {

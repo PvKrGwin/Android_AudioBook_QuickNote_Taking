@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.praveen.ridernotes.recording.PlaybackHighlightedTranscript
 import com.praveen.ridernotes.recording.SavedVoiceNote
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -880,6 +881,8 @@ fun TopicLibraryScreen(
                         }
                         if (originalMissing) Text("Original content is missing — restore it from backup to reactivate this point.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                         if (expanded) {
+                            val isPlaying =
+                                playingFileName != null && note?.audioFile?.name == playingFileName
                             val displayBody = if (item.type == TopicLibraryRepository.TYPE_TEXT) item.text
                             else item.additionalNotes ?: item.text
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -923,11 +926,17 @@ fun TopicLibraryScreen(
                                 it.author?.let { value -> Text("Author / creator: $value", fontSize = 12.sp) }
                                 it.playbackPositionLabel?.let { value -> Text("Media time: $value", fontSize = 12.sp) }
                                 Text("Recorded: ${it.recordedAtLabel}", fontSize = 12.sp)
-                                Text(it.transcript ?: "Transcript not available", fontSize = 12.sp)
+                                PlaybackHighlightedTranscript(
+                                    transcript = it.transcript ?: "Transcript not available",
+                                    segments = it.transcriptSegments,
+                                    positionMs = playbackPositionMs.takeIf {
+                                        isPlaying && playbackDurationMs > 0L
+                                    },
+                                    fontSize = 12.sp
+                                )
                             }
                             when (item.type) {
                                 TopicLibraryRepository.TYPE_RECORDING -> {
-                                    val isPlaying = note?.audioFile?.name == playingFileName
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(enabled = note != null && !originalMissing, onClick = { note?.let(onPlayRecording) }) {
                                             Text(if (!isPlaying) "Play recording" else if (playbackPaused) "Resume" else "Pause")
