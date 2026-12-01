@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.recording
 
+import com.praveen.ridernotes.common.DeviceStorage
+
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -75,6 +77,10 @@ class VoiceRecordingService : Service() {
     private val callSafetyCheck = object : Runnable {
         override fun run() {
             if (!recordingStarted || stopping) return
+            if (DeviceStorage.recordingMustStop(filesDir)) {
+                stopAndSave("low device storage")
+                return
+            }
             val audio = getSystemService(AudioManager::class.java)
             if (audio.mode == AudioManager.MODE_IN_CALL ||
                 audio.mode == AudioManager.MODE_RINGTONE
@@ -148,7 +154,7 @@ class VoiceRecordingService : Service() {
 
     @Suppress("DEPRECATION")
     private fun beginRecording() {
-        if (PhoneBattery.rejectRecording(this)) {
+        if (PhoneBattery.rejectRecording(this) || PhoneStorageFeedback.rejectRecording(this)) {
             RecordingController.isRecordingOrStarting = false
             RecordingController.markStopped()
             RiderRecordTileService.refresh(this)
@@ -200,8 +206,10 @@ class VoiceRecordingService : Service() {
                 "Standalone"
             }
             val file = File(folder, "RiderNote_${sourceName}_${timestamp}.m4a")
+            outputFile = file
 
             val mediaRecorder = MediaRecorder().apply {
+                recorder = this
                 // Speech-optimized capture lets the phone apply its built-in
                 // voice processing/noise suppression where the device supports it.
                 recorderStage = "setAudioSource"
@@ -279,6 +287,9 @@ class VoiceRecordingService : Service() {
             if (!topicOnly) scheduleRecordingDeadline()
             handler.post(callSafetyCheck)
         } catch (error: Exception) {
+            if (DeviceStorage.isFull(error) || DeviceStorage.recordingMustStop(filesDir)) {
+                PhoneStorageFeedback.show(this, recording = true)
+            }
             outputFile?.delete()
             outputFile = null
             recorder?.release()
@@ -334,20 +345,27 @@ class VoiceRecordingService : Service() {
         RecordingController.isRecordingOrStarting = false
         RecordingController.isExtensionWindowOpen = false
         RecordingController.markStopped()
+        val storageStopped = reason == "low device storage" || DeviceStorage.recordingMustStop(filesDir)
         val mediaContext = if (topicOnly) null else MediaControlGateway.currentVoiceNoteContext()
         if (saved && file != null) {
-            saveMetadata(file, mediaContext)
-            TopicLibraryRepository.attachPendingRecording(
-                this,
-                file.name,
-                mediaContext?.title ?: if (topicOnly) {
-                    "Topic recording · " + SimpleDateFormat(
-                        "dd MMM yyyy, h:mm a",
-                        Locale.getDefault()
-                    ).format(Date())
-                } else file.nameWithoutExtension
-            )
-            if (!topicOnly) ScribTranscriber.enqueue(this, file)
+            try {
+                saveMetadata(file, mediaContext)
+                TopicLibraryRepository.attachPendingRecording(
+                    this,
+                    file.name,
+                    mediaContext?.title ?: if (topicOnly) {
+                        "Topic recording · " + SimpleDateFormat(
+                            "dd MMM yyyy, h:mm a",
+                            Locale.getDefault()
+                        ).format(Date())
+                    } else file.nameWithoutExtension
+                )
+                if (!topicOnly) ScribTranscriber.enqueue(this, file)
+            } catch (error: java.io.IOException) {
+                if (!storageStopped && !DeviceStorage.isFull(error)) throw error
+                TopicLibraryRepository.clearPendingRecordingGroup(this)
+                PhoneStorageFeedback.show(this, DeviceStorage.retry, recording = true)
+            }
         } else {
             TopicLibraryRepository.clearPendingRecordingGroup(this)
         }
@@ -372,7 +390,10 @@ class VoiceRecordingService : Service() {
         // Release the microphone route first, but resume media only after the
         // spoken completion announcement.
         releaseBluetoothRoute()
-        playStopConfirmation(autoStopped = reason == "40-second auto-stop")
+        if (storageStopped) {
+            PhoneStorageFeedback.show(this, if (saved) DeviceStorage.recordingStopped else DeviceStorage.retry, recording = true)
+            finishStopAfterAnnouncement()
+        } else playStopConfirmation(autoStopped = reason == "40-second auto-stop")
     }
 
     private fun announceRecordingMode(
@@ -638,7 +659,8 @@ class VoiceRecordingService : Service() {
                 audioFile.parentFile,
                 audioFile.nameWithoutExtension + ".json"
             )
-            metadataFile.writeText(json.toString(2))
+            val data = json.toString(2).toByteArray(Charsets.UTF_8)
+            DeviceStorage.writeAtomically(metadataFile, data.size.toLong(), keepReserve = false) { it.write(data) }
             val baseName = audioFile.nameWithoutExtension
             DeltaChangeJournal.recordFile(
                 this,
@@ -656,6 +678,9 @@ class VoiceRecordingService : Service() {
             )
             SyncRevisionStore.markLocalModified(this)
         } catch (error: Exception) {
+            if (DeviceStorage.isFull(error)) {
+                PhoneStorageFeedback.show(this, "Audio saved. Free up device storage to finish saving recording details.", recording = true)
+            }
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "Audio saved, but metadata failed: ${error.javaClass.simpleName}",

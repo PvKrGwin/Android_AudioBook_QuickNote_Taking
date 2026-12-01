@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.cloud
 
+import com.praveen.ridernotes.common.DeviceStorage
+
 import com.praveen.ridernotes.recording.PhoneBattery
 
 import android.content.Context
@@ -158,34 +160,51 @@ object PhoneMediaStorage {
 
     fun obtain(context: Context, file: File): File {
         if (file.isFile) return file
-        val revision = reference(context, file)?.takeIf { isCloudOnly(context, file) }
+        val revision = downloadableRevision(context, file)
+        cachedCopy(context, file, revision)?.let { return it }
+        val target = File(cache(context), "${revision.sha256}/${file.name}")
+        download(context, revision, target)
+        target.setLastModified(System.currentTimeMillis())
+        return target
+    }
+
+    private fun downloadableRevision(context: Context, file: File): DeltaEntityRevision =
+        reference(context, file)?.takeIf {
+            prefs(context).getString("evicted:${key(context, file)}", null) == it.sha256
+        }
             ?: error("The original file is unavailable.")
+
+    private fun cachedCopy(context: Context, file: File, revision: DeltaEntityRevision): File? {
         val target = File(cache(context), "${revision.sha256}/${file.name}")
         if (target.isFile && (target == protectedPlayback || System.currentTimeMillis() - target.lastModified() < SIX_HOURS)) {
             target.setLastModified(System.currentTimeMillis())
             return target
         }
+        return null
+    }
+
+    private fun download(context: Context, revision: DeltaEntityRevision, target: File) {
         check(connected(context)) { "No allowed internet connection. Tap again when you’re back online." }
+        DeviceStorage.requireSpace(target, revision.sizeBytes ?: 1L)
         val locations = CloudSyncManager.configuredDestinations(context).mapNotNull { (destination, _) ->
             CloudSyncManager.destinationDocument(context, destination)
         }
-        require(locations.any { root -> runCatching { copyVerified(context, root, revision, target) }.getOrDefault(false) }) {
+        require(locations.any { root ->
+            runCatching { copyVerified(context, root, revision, target) }.getOrElse {
+                if (DeviceStorage.isFull(it)) throw DeviceStorage.Full(it)
+                false
+            }
+        }) {
             "The verified media file is unavailable. Try again after cloud sync finishes."
         }
-        target.setLastModified(System.currentTimeMillis())
-        return target
     }
 
     fun restore(context: Context, file: File) = synchronized(operationLock) {
         if (!file.isFile) {
-            val source = obtain(context, file)
-            check(context.filesDir.usableSpace > source.length()) { "There is not enough free space." }
-            file.parentFile.mkdirs()
-            val staged = File.createTempFile("media-restore-", ".tmp", file.parentFile)
-            try {
-                source.copyTo(staged, overwrite = true)
-                Files.move(staged.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            } finally { staged.delete() }
+            val revision = downloadableRevision(context, file)
+            val cached = cachedCopy(context, file, revision)
+            if (cached != null) DeviceStorage.copy(cached, file)
+            else download(context, revision, file)
         }
         prefs(context).edit().remove("evicted:${key(context, file)}").apply()
     }

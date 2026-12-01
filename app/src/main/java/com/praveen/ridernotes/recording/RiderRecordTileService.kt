@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.recording
 
+import com.praveen.ridernotes.common.DeviceStorage
+
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
@@ -43,7 +45,7 @@ class RiderRecordTileService : TileService() {
                 RecordingController.stop(this)
             else -> RecordingController.start(this)
         }
-        if (result != PhoneBattery.recordingBlocked) {
+        if (result != PhoneBattery.recordingBlocked && result != DeviceStorage.retry) {
             Toast.makeText(this, result, Toast.LENGTH_SHORT).show()
         }
         if (result.contains("cloud", ignoreCase = true) &&

@@ -1,5 +1,10 @@
 package com.praveen.ridernotes
 
+import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.DeviceStorageDialog
+import com.praveen.ridernotes.common.DeviceStorageWarning
+import com.praveen.ridernotes.recording.PhoneStorageFeedback
+
 import com.praveen.ridernotes.recording.PhoneBattery
 
 import android.Manifest
@@ -1011,6 +1016,10 @@ class MainActivity : ComponentActivity() {
             backupStatus.value = PhoneBattery.recordingBlocked
             return
         }
+        if (!RecordingController.isRecordingOrStarting && PhoneStorageFeedback.rejectRecording(this)) {
+            backupStatus.value = DeviceStorage.retry
+            return
+        }
         RecordingController.blockingCloudRevision(this)?.let { revision ->
             pendingTopicRecordingRequest = groupId to index
             cloudConflict.value = revision
@@ -1137,7 +1146,10 @@ class MainActivity : ComponentActivity() {
                 result.onSuccess {
                     mediaPlaybackMessage.value = null
                     playOrPauseNoteFile(note, it)
-                }.onFailure { mediaPlaybackMessage.value = it.message ?: "Download failed. Tap Play to try again." }
+                }.onFailure {
+                    PhoneStorageFeedback.report(this, it)
+                    mediaPlaybackMessage.value = it.message ?: "Download failed. Tap Play to try again."
+                }
             }
         }.start()
     }
@@ -1216,6 +1228,7 @@ class MainActivity : ComponentActivity() {
         backupStatus.value = "Preparing export…"
         Thread {
             val result = runCatching {
+                DeviceStorage.requireSpace(cacheDir)
                 val staged = File.createTempFile("rider-note-export-", ".zip", cacheDir)
                 try {
                     ZipOutputStream(staged.outputStream().buffered()).use { zip ->
@@ -1246,6 +1259,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             runOnUiThread {
+                result.exceptionOrNull()?.let { PhoneStorageFeedback.report(this, it) }
                 backupStatus.value = result.fold(
                     onSuccess = { "Exported ${selected.size} note(s)." },
                     onFailure = { "Export failed. ${it.message ?: "Try again."}" }
@@ -1596,9 +1610,12 @@ private fun DetectorScreen(
     val notesSearchQuery = remember { mutableStateOf("") }
     val context = LocalContext.current
     var lowBattery by remember(context) { mutableStateOf(PhoneBattery.lowPercent(context)) }
+    fun storageIsLow() = DeviceStorage.almostFull(context.filesDir) || DeviceStorage.almostFull(context.cacheDir)
+    var lowDeviceStorage by remember(context) { mutableStateOf(storageIsLow()) }
     LaunchedEffect(context) {
         while (true) {
             lowBattery = PhoneBattery.lowPercent(context)
+            lowDeviceStorage = storageIsLow()
             delay(3_000)
         }
     }
@@ -1650,6 +1667,7 @@ private fun DetectorScreen(
                 mediaScope.launch {
                     restoringAll = true
                     withContext(Dispatchers.IO) { runCatching { PhoneMediaStorage.restoreAll(context) } }
+                        .onFailure { PhoneStorageFeedback.report(context, it) }
                     restoringAll = false
                     onRefreshNotes()
                 }
@@ -2069,6 +2087,7 @@ private fun DetectorScreen(
         )
     }
 
+    DeviceStorageDialog()
     Scaffold { innerPadding ->
         Column(
             modifier = Modifier
@@ -2107,6 +2126,8 @@ private fun DetectorScreen(
                     )
                 }
             }
+
+            if (lowDeviceStorage) DeviceStorageWarning(Modifier.padding(top = 8.dp))
 
             if (cloudSyncStatus.value.destinationName == null) {
                 Card(
@@ -3325,7 +3346,10 @@ private fun SavedNoteCard(
                                 pinned = PhoneMediaStorage.isPinned(context, note.audioFile)
                                 pinStatus = null
                                 onTranscriptSaved()
-                            }.onFailure { pinStatus = it.message ?: "Offline copy could not be saved." }
+                            }.onFailure {
+                                PhoneStorageFeedback.report(context, it)
+                                pinStatus = it.message ?: "Offline copy could not be saved."
+                            }
                     }
                 }) { Text(if (pinned) "✓ Kept offline" else "Keep offline") }
                 pinStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

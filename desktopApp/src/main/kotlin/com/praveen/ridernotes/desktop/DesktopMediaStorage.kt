@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.DeviceStorage
+
 import com.praveen.ridernotes.common.MediaRetentionSettings
 import com.praveen.ridernotes.common.storageSize
 import com.sun.jna.Library
@@ -118,19 +120,36 @@ internal object DesktopMediaStorage {
 
     fun obtain(snapshot: BackupSnapshot, file: File): File {
         if (file.isFile) return file
-        val revision = reference(snapshot, file)?.takeIf { isEvicted(snapshot.sourceZip, it) }
+        val revision = downloadableRevision(snapshot, file)
+        cachedCopy(file, revision)?.let { return it }
+        val target = File(cache, "${revision.sha256}/${file.name}")
+        download(snapshot, revision, target)
+        target.setLastModified(System.currentTimeMillis())
+        return target
+    }
+
+    private fun downloadableRevision(snapshot: BackupSnapshot, file: File): DeltaEntityRevision =
+        reference(snapshot, file)?.takeIf { isEvicted(snapshot.sourceZip, it) }
             ?: error("The original media file is unavailable.")
+
+    private fun cachedCopy(file: File, revision: DeltaEntityRevision): File? {
         val target = File(cache, "${revision.sha256}/${file.name}")
         if (target.isFile && System.currentTimeMillis() - target.lastModified() < SIX_HOURS) {
             target.setLastModified(System.currentTimeMillis())
             return target
         }
+        return null
+    }
+
+    private fun download(snapshot: BackupSnapshot, revision: DeltaEntityRevision, target: File) {
         check(connectionAllowed()) { "No allowed internet connection. Tap again when you’re back online." }
+        DeviceStorage.requireSpace(target, revision.sizeBytes ?: 1L)
         check(locations(snapshot).any { zip ->
-            runCatching { copyVerified(zip, revision, target) }.getOrDefault(false)
+            runCatching { copyVerified(zip, revision, target) }.getOrElse {
+                if (DeviceStorage.isFull(it)) throw DeviceStorage.Full(it)
+                false
+            }
         }) { "The verified cloud copy could not be opened. Try again after cloud sync finishes." }
-        target.setLastModified(System.currentTimeMillis())
-        return target
     }
 
     fun pruneCache(activeFile: File?) {
@@ -140,15 +159,11 @@ internal object DesktopMediaStorage {
     }
 
     private fun restore(snapshot: BackupSnapshot, file: File) {
-        val source = obtain(snapshot, file)
-        if (file != source) {
-            check(snapshot.extractedRoot.usableSpace > source.length()) { "There is not enough free space." }
-            file.parentFile.mkdirs()
-            val temp = File.createTempFile("media-restore-", ".tmp", file.parentFile)
-            try {
-                source.copyTo(temp, overwrite = true)
-                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            } finally { temp.delete() }
+        if (!file.isFile) {
+            val revision = downloadableRevision(snapshot, file)
+            val cached = cachedCopy(file, revision)
+            if (cached != null) DeviceStorage.copy(cached, file)
+            else download(snapshot, revision, file)
         }
         ledger(snapshot.sourceZip).remove("e:${pathKey(snapshot, file)}")
     }

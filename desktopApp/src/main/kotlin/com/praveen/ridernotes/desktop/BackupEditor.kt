@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.DeviceStorage
+
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -97,7 +99,7 @@ object BackupEditor {
         val textFile = File(recordings, "$base.txt")
         try {
             // Text-only markers retain compatibility with earlier versions of Rider Notes.
-            if (audio == null) audioFile.writeBytes(byteArrayOf()) else audio.copyTo(audioFile)
+            if (audio == null) audioFile.writeBytes(byteArrayOf()) else DeviceStorage.copy(audio, audioFile)
             if (audio == null) textFile.writeText(
                 buildString {
                     appendLine("TITLE: ${media.title}")
@@ -271,20 +273,26 @@ object BackupEditor {
     ): BackupSnapshot {
         DesktopWriteGate.allow(snapshot) ?: return snapshot
         require(source.isFile) { "Attachment was not found" }
+        DeviceStorage.requireSpace(snapshot.libraryRoot, source.length())
         DesktopUndoStore.capture(snapshot)
         val itemId = id()
         val safeName = source.name.replace(Regex("[^A-Za-z0-9._ -]"), "_")
         val relative = "assets/${itemId}_$safeName"
         val target = File(snapshot.libraryRoot, relative).apply { parentFile?.mkdirs() }
-        source.copyTo(target, overwrite = false)
-        return addPoint(
-            snapshot,
-            groupId,
-            DesktopTopicItem(
-                itemId, "ATTACHMENT", source.name, null, relative, now(),
-                notes?.trim()?.takeIf { it.isNotBlank() }
+        DeviceStorage.copy(source, target)
+        return try {
+            addPoint(
+                snapshot,
+                groupId,
+                DesktopTopicItem(
+                    itemId, "ATTACHMENT", source.name, null, relative, now(),
+                    notes?.trim()?.takeIf { it.isNotBlank() }
+                )
             )
-        )
+        } catch (error: Exception) {
+            if (BackupImporter.reload(snapshot).items.none { it.target == relative }) target.delete()
+            throw error
+        }
     }
 
     fun addRecordingPoint(
@@ -459,15 +467,22 @@ object BackupEditor {
         require(source.isFile) { "Replacement attachment was not found" }
         val item = snapshot.items.firstOrNull { it.id == itemId && it.type == "ATTACHMENT" }
             ?: return snapshot
+        DeviceStorage.requireSpace(snapshot.libraryRoot, source.length())
         DesktopUndoStore.capture(snapshot)
         val safeName = source.name.replace(Regex("[^A-Za-z0-9._ -]"), "_")
-        val relative = "assets/${item.id}_$safeName"
+        val relative = "assets/${item.id}_${id().take(8)}_$safeName"
         val destination = File(snapshot.libraryRoot, relative).apply { parentFile?.mkdirs() }
-        source.copyTo(destination, overwrite = true)
-        item.target?.takeIf { it != relative }?.let { File(snapshot.libraryRoot, it).delete() }
-        return saveLibrary(snapshot, items = snapshot.items.map {
-            if (it.id == itemId) it.copy(target = relative) else it
-        })
+        DeviceStorage.copy(source, destination)
+        val updated = try {
+            saveLibrary(snapshot, items = snapshot.items.map {
+                if (it.id == itemId) it.copy(target = relative) else it
+            })
+        } catch (error: Exception) {
+            if (BackupImporter.reload(snapshot).items.none { it.target == relative }) destination.delete()
+            throw error
+        }
+        item.target?.let { File(snapshot.libraryRoot, it).delete() }
+        return updated
     }
 
     private fun addPoint(
@@ -511,7 +526,10 @@ object BackupEditor {
                     .put("important", placement.important).put("color", placement.color)
             }))
             .put("colorLegend", JSONObject(legend))
-        File(snapshot.libraryRoot, "library.json").writeText(root.toString(2))
+        val data = root.toString(2).toByteArray(Charsets.UTF_8)
+        DeviceStorage.writeAtomically(File(snapshot.libraryRoot, "library.json"), data.size.toLong(), keepReserve = false) {
+            it.write(data)
+        }
         return BackupImporter.reload(snapshot)
     }
 

@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.topics
 
+import com.praveen.ridernotes.recording.PhoneStorageFeedback
+
 import com.praveen.ridernotes.common.TopicLink
 import com.praveen.ridernotes.recording.PhoneBattery
 
@@ -175,14 +177,16 @@ fun TopicLibraryScreen(
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val groupId = currentGroupId
         if (uri != null && groupId != null && !PhoneBattery.rejectAttachment(context)) {
-            TopicLibraryRepository.addAttachment(
+            runCatching { TopicLibraryRepository.addAttachment(
                 context,
                 groupId,
                 uri,
                 insertionIndex.takeIf { it >= 0 },
                 pendingAttachmentNotes
-            )
-            refresh()
+            ) }.onSuccess { refresh() }.onFailure {
+                PhoneStorageFeedback.report(context, it)
+                mediaMessage = it.message ?: "Could not add this attachment."
+            }
         }
         pendingAttachmentNotes = null
         insertionIndex = -1
@@ -190,8 +194,11 @@ fun TopicLibraryScreen(
     val replacementPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val itemId = editingItemId
         if (uri != null && itemId != null && !PhoneBattery.rejectAttachment(context)) {
-            TopicLibraryRepository.replaceAttachment(context, itemId, uri)
-            refresh()
+            runCatching { TopicLibraryRepository.replaceAttachment(context, itemId, uri) }
+                .onSuccess { refresh() }.onFailure {
+                    PhoneStorageFeedback.report(context, it)
+                    mediaMessage = it.message ?: "Could not replace this attachment."
+                }
         }
     }
     val restorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -979,7 +986,10 @@ fun TopicLibraryScreen(
                                             mediaMessage = null
                                             pinVersion++
                                             onRefreshNotes()
-                                        }.onFailure { mediaMessage = it.message ?: "Could not keep this media offline." }
+                                        }.onFailure {
+                                            PhoneStorageFeedback.report(context, it)
+                                            mediaMessage = it.message ?: "Could not keep this media offline."
+                                        }
                                     }
                                 }) { Text(if (pinned) "✓ Kept offline" else "Keep offline") }
                             }
@@ -1024,7 +1034,10 @@ fun TopicLibraryScreen(
                                                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                                                 }.onSuccess { mediaMessage = null }
                                                     .onFailure { mediaMessage = "No app could open this attachment." }
-                                            }.onFailure { mediaMessage = it.message ?: "Download failed. Tap Open file to try again." }
+                                            }.onFailure {
+                                                PhoneStorageFeedback.report(context, it)
+                                                mediaMessage = it.message ?: "Download failed. Tap Open file to try again."
+                                            }
                                         }
                                     }
                                 }) { Text("Open file") }

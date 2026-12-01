@@ -1,5 +1,10 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.DeviceStorageAlerts
+import com.praveen.ridernotes.common.DeviceStorageDialog
+import com.praveen.ridernotes.common.DeviceStorageWarning
+
 import com.praveen.ridernotes.common.CloudStorageFailure
 import com.praveen.ridernotes.common.TopicLink
 
@@ -180,9 +185,15 @@ private fun RiderNotesDesktopApp(
     var baseSnapshot by remember { mutableStateOf<BackupSnapshot?>(null) }
     var status by remember { mutableStateOf("Open RiderNotes_Full_Backup.zip to begin.") }
     var lowBattery by remember { mutableStateOf(DesktopBattery.lowPercent()) }
+    val appDataRoot = remember { File(System.getProperty("user.home"), "RiderNotesPC") }
+    val tempRoot = remember { File(System.getProperty("java.io.tmpdir")) }
+    fun storageIsLow() = DeviceStorage.almostFull(appDataRoot) || DeviceStorage.almostFull(tempRoot) ||
+        snapshot?.extractedRoot?.let(DeviceStorage::almostFull) == true
+    var lowDeviceStorage by remember { mutableStateOf(storageIsLow()) }
     LaunchedEffect(Unit) {
         while (true) {
             lowBattery = DesktopBattery.lowPercent()
+            lowDeviceStorage = storageIsLow()
             delay(3_000)
         }
     }
@@ -366,7 +377,10 @@ private fun RiderNotesDesktopApp(
                     mediaScope.launch {
                         withContext(Dispatchers.IO) {
                             runCatching { DesktopMediaStorage.restoreAll(current) { storageStatus = it } }
-                        }.onFailure { storageStatus = it.message ?: "Download paused. Try again to continue." }
+                        }.onFailure {
+                            DeviceStorageAlerts.report(it)
+                            storageStatus = it.message ?: "Download paused. Try again to continue."
+                        }
                         if (snapshot === current) snapshot = BackupImporter.reload(current)
                         storageBusy = false
                     }
@@ -969,7 +983,23 @@ private fun RiderNotesDesktopApp(
             requestedNoteId = note.id
             selectedTab = 0
             closeMediaNote()
-        }.onFailure { mediaNoteError = it.message ?: "Could not save this note." }
+        }.onFailure {
+            DeviceStorageAlerts.report(it)
+            mediaNoteError = it.message ?: "Could not save this note."
+        }
+    }
+
+    LaunchedEffect(recordingMediaNote) {
+        while (recordingMediaNote) {
+            if (noteRecorder.shouldStop()) {
+                capturedAudio = noteRecorder.stop()
+                recordingMediaNote = false
+                if (capturedAudio != null) DeviceStorageAlerts.show(DeviceStorage.recordingStopped)
+                else mediaNoteError = "Recording stopped before audio could be saved."
+                break
+            }
+            delay(500)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -1338,6 +1368,7 @@ private fun RiderNotesDesktopApp(
                                     mediaNoteError = null
                                 }.onFailure {
                                     temporary?.delete()
+                                    DeviceStorageAlerts.report(it)
                                     mediaNoteError = it.message ?: "Microphone unavailable."
                                 }
                             }
@@ -1380,6 +1411,7 @@ private fun RiderNotesDesktopApp(
         )
     }
 
+    DeviceStorageDialog()
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
             Row(
@@ -1469,6 +1501,7 @@ private fun RiderNotesDesktopApp(
                 }
             }
             Spacer(Modifier.height(6.dp))
+            if (lowDeviceStorage) DeviceStorageWarning(Modifier.padding(bottom = 6.dp))
             lowBattery?.let { percent ->
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -2054,7 +2087,10 @@ private fun DesktopMediaActions(
                 .onSuccess {
                     status = null
                     action(it)
-                }.onFailure { status = it.message ?: "Download failed. Tap again to try." }
+                }.onFailure {
+                    DeviceStorageAlerts.report(it)
+                    status = it.message ?: "Download failed. Tap again to try."
+                }
             busy = false
         }
     }
@@ -2070,7 +2106,14 @@ private fun DesktopMediaActions(
                     else if (playback?.paused == true) "Resume" else "Pause")
             }
             if (current && audioPlayer != null) OutlinedButton(onClick = audioPlayer::stop) { Text("Stop") }
-            if (allowExport) OutlinedButton(enabled = !busy, onClick = { open { saveFileCopy(it) } }) {
+            if (allowExport) OutlinedButton(enabled = !busy, onClick = {
+                open { source ->
+                    saveFileCopy(source).onFailure {
+                        DeviceStorageAlerts.report(it)
+                        status = it.message ?: "Could not save a copy."
+                    }
+                }
+            }) {
                 Text("Download recording")
             }
             TextButton(enabled = !busy, onClick = {
@@ -2081,7 +2124,10 @@ private fun DesktopMediaActions(
                         .onSuccess {
                             pinned = DesktopMediaStorage.pinned(snapshot, file)
                             status = null
-                        }.onFailure { status = it.message ?: "Offline copy could not be saved." }
+                        }.onFailure {
+                            DeviceStorageAlerts.report(it)
+                            status = it.message ?: "Offline copy could not be saved."
+                        }
                     busy = false
                 }
             }) { Text(if (pinned) "✓ Kept offline" else "Keep offline") }
@@ -2345,7 +2391,48 @@ private fun TopicsScreen(
     var showTopicTools by remember { mutableStateOf(false) }
     var sidebarWidth by remember { mutableStateOf(250f) }
     val recorder = remember { DesktopAudioRecorder() }
+    DisposableEffect(recorder) { onDispose { recorder.stop() } }
     var recording by remember { mutableStateOf(false) }
+    var recordingGroup by remember { mutableStateOf<String?>(null) }
+    var pendingTopicAudio by remember { mutableStateOf<Pair<String, File>?>(null) }
+
+    fun saveTopicAudio() {
+        val (groupId, audio) = pendingTopicAudio ?: return
+        runCatching { BackupEditor.addAttachment(snapshot, groupId, audio) }
+            .onSuccess { updated ->
+                if (updated !== snapshot) {
+                    onChanged(updated)
+                    pendingTopicAudio = null
+                }
+            }.onFailure {
+                DeviceStorageAlerts.report(it)
+                onWarning("${it.message ?: "Could not save the recording."} Audio is still at ${audio.absolutePath}")
+            }
+    }
+
+    fun finishTopicRecording(storageStop: Boolean = false) {
+        val audio = recorder.stop()
+        recording = false
+        val groupId = recordingGroup
+        recordingGroup = null
+        if (audio != null && groupId != null) {
+            pendingTopicAudio = groupId to audio
+            if (storageStop) DeviceStorageAlerts.show(DeviceStorage.recordingStopped + " Use Retry saving recording to attach it.")
+            else saveTopicAudio()
+        } else if (storageStop) {
+            onWarning("Recording stopped before audio could be saved.")
+        }
+    }
+
+    LaunchedEffect(recording) {
+        while (recording) {
+            if (recorder.shouldStop()) {
+                finishTopicRecording(storageStop = true)
+                break
+            }
+            delay(500)
+        }
+    }
 
     val searchMode = searchQuery.isNotBlank()
     val itemByIdForSearch = snapshot.items.associateBy { it.id }
@@ -2663,7 +2750,11 @@ private fun TopicsScreen(
                     if (DesktopBattery.lowPercent() != null) {
                         onWarning(DesktopBattery.attachmentBlocked)
                     } else if (source != null && groupId != null) {
-                        onChanged(BackupEditor.addAttachment(snapshot, groupId, source, pointNotes))
+                        runCatching { BackupEditor.addAttachment(snapshot, groupId, source, pointNotes) }
+                            .onSuccess(onChanged).onFailure {
+                                DeviceStorageAlerts.report(it)
+                                onWarning(it.message ?: "Could not add this attachment.")
+                            }
                     }
                     showAttachmentNotesDialog = false
                     pendingAttachment = null
@@ -2878,10 +2969,10 @@ private fun TopicsScreen(
                 }
                 selected?.let { group ->
                     if (recording) {
-                        Button(onClick = {
-                            recorder.stop()?.let { audio -> onChanged(BackupEditor.addAttachment(snapshot, group.id, audio)) }
-                            recording = false
-                        }) { Text("■ Stop recording") }
+                        Button(onClick = { finishTopicRecording() }) { Text("■ Stop recording") }
+                    }
+                    if (pendingTopicAudio != null) {
+                        TextButton(onClick = ::saveTopicAudio) { Text("Retry saving recording") }
                     }
                     if (showTopicTools && !searchMode) {
                     TextButton(onClick = {
@@ -2899,17 +2990,28 @@ private fun TopicsScreen(
                             onWarning(DesktopBattery.attachmentBlocked)
                             return@TextButton
                         }
-                        chooseAttachment()?.let {
-                            pendingAttachment = it
-                            pointNotes = ""
-                            showAttachmentNotesDialog = true
+                        chooseAttachment()?.let { file ->
+                            runCatching { DeviceStorage.requireSpace(snapshot.libraryRoot, file.length()) }
+                                .onSuccess {
+                                    pendingAttachment = file
+                                    pointNotes = ""
+                                    showAttachmentNotesDialog = true
+                                }.onFailure {
+                                    DeviceStorageAlerts.report(it)
+                                    onWarning(it.message ?: "Could not add this attachment.")
+                                }
                         }
                     }) { Text("+ File") }
-                    if (!recording) {
+                    if (!recording && pendingTopicAudio == null) {
                         TextButton(onClick = {
                             runCatching { recorder.start() }
-                                .onSuccess { recording = true }
-                                .onFailure { onWarning(it.message ?: "Microphone unavailable.") }
+                                .onSuccess {
+                                    recordingGroup = group.id
+                                    recording = true
+                                }.onFailure {
+                                    DeviceStorageAlerts.report(it)
+                                    onWarning(it.message ?: "Microphone unavailable.")
+                                }
                         }) { Text("● Record") }
                     }
                     TextButton(onClick = { pendingGroupDeleteId = group.id }) {
@@ -3365,7 +3467,11 @@ private fun TopicPointCard(
                                 if (DesktopBattery.lowPercent() != null) {
                                     replacementWarning = DesktopBattery.attachmentBlocked
                                 } else {
-                                    onChanged(BackupEditor.replaceAttachment(snapshot, item.id, replacement))
+                                    runCatching { BackupEditor.replaceAttachment(snapshot, item.id, replacement) }
+                                        .onSuccess(onChanged).onFailure {
+                                            DeviceStorageAlerts.report(it)
+                                            replacementWarning = it.message ?: "Could not replace this attachment."
+                                        }
                                 }
                             }
                         }) { Text("Replace attachment") }
@@ -3929,7 +4035,7 @@ private fun saveFileCopy(source: File) = runCatching {
         selectedFile = File(source.name)
     }
     if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
-        Files.copy(source.toPath(), chooser.selectedFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        DeviceStorage.copy(source, chooser.selectedFile)
     }
 }
 

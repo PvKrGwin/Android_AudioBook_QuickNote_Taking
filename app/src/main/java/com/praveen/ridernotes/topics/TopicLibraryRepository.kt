@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.topics
 
+import com.praveen.ridernotes.common.DeviceStorage
+
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 
 import android.content.Context
@@ -155,27 +157,20 @@ object TopicLibraryRepository {
         index: Int? = null,
         notes: String? = null
     ): Boolean {
-        val resolver = context.contentResolver
-        val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        } ?: "attachment"
+        val (displayName, size) = attachmentInfo(context, uri)
         val itemId = id()
         val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
         val relative = "assets/${itemId}_$safeName"
-        val output = File(folder(context), relative).apply { parentFile?.mkdirs() }
-        return runCatching {
-            resolver.openInputStream(uri).use { input ->
-                requireNotNull(input)
-                output.outputStream().use(input::copyTo)
-            }
+        val output = File(folder(context), relative)
+        storeAttachment(context, uri, output, size) {
             addNewItem(
                 context,
                 groupId,
                 TopicItem(itemId, TYPE_ATTACHMENT, displayName, null, relative, now(), notes?.trim()?.takeIf { it.isNotBlank() }),
                 index
             )
-            true
-        }.getOrDefault(false)
+        }
+        return true
     }
 
     @Synchronized fun linkItem(context: Context, itemId: String, groupId: String, index: Int? = null) {
@@ -232,26 +227,43 @@ object TopicLibraryRepository {
         val current = load(context)
         val item = current.items.firstOrNull { it.id == itemId && it.type == TYPE_ATTACHMENT }
             ?: return false
-        val resolver = context.contentResolver
-        val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        } ?: "attachment"
+        val (displayName, size) = attachmentInfo(context, uri)
         val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
-        val relative = "assets/${item.id}_$safeName"
-        val destination = File(folder(context), relative).apply { parentFile?.mkdirs() }
-        return runCatching {
-            resolver.openInputStream(uri).use { input ->
-                requireNotNull(input)
-                destination.outputStream().use(input::copyTo)
-            }
-            item.target?.let { old ->
-                if (old != relative) File(folder(context), old).delete()
-            }
+        val relative = "assets/${item.id}_${id().take(8)}_$safeName"
+        val destination = File(folder(context), relative)
+        val oldFile = item.target?.let { File(folder(context), it) }
+        storeAttachment(context, uri, destination, size) {
             save(context, current.copy(items = current.items.map {
                 if (it.id == itemId) it.copy(target = relative) else it
-            }))
-            true
-        }.getOrDefault(false)
+            }), obsoleteAttachment = oldFile)
+        }
+        oldFile?.delete()
+        return true
+    }
+
+    private fun attachmentInfo(context: Context, uri: Uri): Pair<String, Long?> {
+        val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        return context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
+            val name = if (nameColumn >= 0) cursor.getString(nameColumn) else null
+            val size = if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) cursor.getLong(sizeColumn) else null
+            (name ?: "attachment") to size?.takeIf { it >= 0 }
+        } ?: ("attachment" to null)
+    }
+
+    private fun storeAttachment(context: Context, uri: Uri, target: File, size: Long?, commit: () -> Unit) {
+        DeviceStorage.writeAtomically(target, size) { output ->
+            val input = context.contentResolver.openInputStream(uri) ?: error("The selected file could not be opened.")
+            input.use { it.copyTo(output) }
+        }
+        try {
+            commit()
+        } catch (error: Exception) {
+            if (load(context).items.none { attachmentFile(context, it) == target }) target.delete()
+            throw error
+        }
     }
 
     fun willDeleteTopicRecording(context: Context, placementId: String): Boolean {
@@ -374,7 +386,7 @@ object TopicLibraryRepository {
             .getOrDefault(false)
     }
 
-    private fun save(context: Context, library: TopicLibrary) {
+    private fun save(context: Context, library: TopicLibrary, obsoleteAttachment: File? = null) {
         val previous = manifest(context).takeIf(File::exists)
             ?.let { runCatching { readLibrary(it) }.getOrNull() }
             ?: TopicLibrary()
@@ -383,90 +395,98 @@ object TopicLibraryRepository {
             .put("items", JSONArray(library.items.map { JSONObject().put("id", it.id).put("type", it.type).put("title", it.title).put("text", it.text ?: JSONObject.NULL).put("target", it.target ?: JSONObject.NULL).put("createdAt", it.createdAt).put("additionalNotes", it.additionalNotes ?: JSONObject.NULL).put("richText", it.richText ?: JSONObject.NULL) }))
             .put("placements", JSONArray(library.placements.map { JSONObject().put("id", it.id).put("groupId", it.groupId).put("itemId", it.itemId).put("order", it.order).put("important", it.important).put("color", it.color) }))
             .put("colorLegend", JSONObject(library.colorLegend))
-        manifest(context).apply { parentFile?.mkdirs(); writeText(root.toString(2)) }
+        val data = root.toString(2).toByteArray(Charsets.UTF_8)
+        DeviceStorage.writeAtomically(manifest(context), data.size.toLong(), keepReserve = false) { it.write(data) }
         DeltaChangeJournal.recordTopicLibraryDiff(context, previous, library)
         SyncRevisionStore.markLocalModified(context)
-        rebuildBackup(context, library)
+        try {
+            rebuildBackup(context, library, obsoleteAttachment = obsoleteAttachment)
+        } catch (error: java.io.IOException) {
+            // The library and delta journal are already saved. The old backup remains
+            // intact and the next sync can rebuild it after the user frees space.
+            if (!DeviceStorage.isFull(error)) throw error
+        }
     }
 
     private fun rebuildBackup(
         context: Context,
         library: TopicLibrary = load(context),
         target: File = backup(context),
-        includeAllRecordings: Boolean = false
+        includeAllRecordings: Boolean = false,
+        obsoleteAttachment: File? = null
     ) {
         val base = folder(context)
-        val temp = File(base, "topics.tmp")
         val revision = if (includeAllRecordings) {
             SyncRevisionStore.writeManifest(context, base)
         } else null
-        ZipOutputStream(temp.outputStream()).use { zip ->
-            zip.putNextEntry(ZipEntry("rider_notes_backup.json"))
-            zip.write(
-                JSONObject()
-                    .put("formatVersion", 1)
-                    .put("backupType", if (includeAllRecordings) "FULL" else "TOPICS")
-                    .put("createdAtEpochMs", System.currentTimeMillis())
-                    .toString(2)
-                    .toByteArray(Charsets.UTF_8)
-            )
-            zip.closeEntry()
-            if (revision != null) {
-                val revisionFile = File(base, SyncRevisionStore.MANIFEST_FILE)
-                zip.putNextEntry(ZipEntry(SyncRevisionStore.MANIFEST_FILE))
-                revisionFile.inputStream().use { it.copyTo(zip) }
+        DeviceStorage.writeAtomically(target) { output ->
+            ZipOutputStream(output).use { zip ->
+                zip.putNextEntry(ZipEntry("rider_notes_backup.json"))
+                zip.write(
+                    JSONObject()
+                        .put("formatVersion", 1)
+                        .put("backupType", if (includeAllRecordings) "FULL" else "TOPICS")
+                        .put("createdAtEpochMs", System.currentTimeMillis())
+                        .toString(2)
+                        .toByteArray(Charsets.UTF_8)
+                )
                 zip.closeEntry()
-            }
-            val deltaJournal = File(context.filesDir, "sync/${DeltaChangeJournal.FILE_NAME}")
-            if (deltaJournal.isFile) {
-                zip.putNextEntry(ZipEntry(DeltaChangeJournal.FILE_NAME))
-                deltaJournal.inputStream().use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
-            base.walkTopDown().filter {
-                it.isFile && it != backup(context) && it != fullBackup(context) && it != temp &&
-                    it.name != SyncRevisionStore.MANIFEST_FILE
-            }.forEach { file ->
-                zip.putNextEntry(ZipEntry(file.relativeTo(base).invariantSeparatorsPath))
-                file.inputStream().use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
-            if (includeAllRecordings) {
-                PhoneMediaStorage.evictedAttachments(context).forEach { file ->
-                    val source = PhoneMediaStorage.obtain(context, file)
-                    zip.putNextEntry(ZipEntry(file.relativeTo(base).invariantSeparatorsPath))
-                    source.inputStream().use { it.copyTo(zip) }
+                if (revision != null) {
+                    val revisionFile = File(base, SyncRevisionStore.MANIFEST_FILE)
+                    zip.putNextEntry(ZipEntry(SyncRevisionStore.MANIFEST_FILE))
+                    revisionFile.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
                 }
-            }
-            val voiceFolder = File(context.filesDir, "voice_notes")
-            val audioNames = if (includeAllRecordings) {
-                voiceFolder.listFiles().orEmpty()
-                    .filter { it.isFile && it.extension.lowercase() in SavedVoiceNoteRepository.audioExtensions }
-                    .map { it.name } + PhoneMediaStorage.evictedRecordings(context).map(File::getName)
-            } else {
-                library.items.filter { it.type == TYPE_RECORDING }.mapNotNull { it.target }.distinct()
-            }
-            audioNames.distinct().forEach { audioName ->
-                val baseName = audioName.substringBeforeLast('.')
-                listOf(audioName, "$baseName.json", "$baseName.txt", "$baseName.vtt", "$baseName.srt").forEach { name ->
-                    val file = File(voiceFolder, name)
-                    val source = when {
-                        file.isFile -> file
-                        includeAllRecordings && name == audioName && PhoneMediaStorage.isCloudOnly(context, file) ->
-                            PhoneMediaStorage.obtain(context, file)
-                        else -> null
-                    }
-                    if (source != null) {
-                        zip.putNextEntry(ZipEntry("recordings/${file.name}"))
+                val deltaJournal = File(context.filesDir, "sync/${DeltaChangeJournal.FILE_NAME}")
+                if (deltaJournal.isFile) {
+                    zip.putNextEntry(ZipEntry(DeltaChangeJournal.FILE_NAME))
+                    deltaJournal.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+                base.walkTopDown().filter {
+                    it.isFile && it != backup(context) && it != fullBackup(context) && it != obsoleteAttachment &&
+                        !(it.parentFile == base && (it.name == "topics.tmp" || it.name.startsWith("rider-write-"))) &&
+                        it.name != SyncRevisionStore.MANIFEST_FILE
+                }.forEach { file ->
+                    zip.putNextEntry(ZipEntry(file.relativeTo(base).invariantSeparatorsPath))
+                    file.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+                if (includeAllRecordings) {
+                    PhoneMediaStorage.evictedAttachments(context).forEach { file ->
+                        val source = PhoneMediaStorage.obtain(context, file)
+                        zip.putNextEntry(ZipEntry(file.relativeTo(base).invariantSeparatorsPath))
                         source.inputStream().use { it.copyTo(zip) }
                         zip.closeEntry()
                     }
                 }
+                val voiceFolder = File(context.filesDir, "voice_notes")
+                val audioNames = if (includeAllRecordings) {
+                    voiceFolder.listFiles().orEmpty()
+                        .filter { it.isFile && it.extension.lowercase() in SavedVoiceNoteRepository.audioExtensions }
+                        .map { it.name } + PhoneMediaStorage.evictedRecordings(context).map(File::getName)
+                } else {
+                    library.items.filter { it.type == TYPE_RECORDING }.mapNotNull { it.target }.distinct()
+                }
+                audioNames.distinct().forEach { audioName ->
+                    val baseName = audioName.substringBeforeLast('.')
+                    listOf(audioName, "$baseName.json", "$baseName.txt", "$baseName.vtt", "$baseName.srt").forEach { name ->
+                        val file = File(voiceFolder, name)
+                        val source = when {
+                            file.isFile -> file
+                            includeAllRecordings && name == audioName && PhoneMediaStorage.isCloudOnly(context, file) ->
+                                PhoneMediaStorage.obtain(context, file)
+                            else -> null
+                        }
+                        if (source != null) {
+                            zip.putNextEntry(ZipEntry("recordings/${file.name}"))
+                            source.inputStream().use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                    }
+                }
             }
         }
-        temp.copyTo(target, overwrite = true)
-        temp.delete()
     }
 
     /** Rebuild the complete Topics archive from the phone's current local state. */

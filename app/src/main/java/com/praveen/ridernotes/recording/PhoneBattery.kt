@@ -15,9 +15,6 @@ object PhoneBattery {
     const val recordingBlocked = "Battery low and hence cannot record now."
     const val attachmentBlocked = "Battery low. Connect a charger to add an attachment."
 
-    private val main = Handler(Looper.getMainLooper())
-    private var speaker: TextToSpeech? = null
-
     fun lowPercent(context: Context): Int? {
         val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             ?: return null
@@ -32,11 +29,7 @@ object PhoneBattery {
 
     fun rejectRecording(context: Context): Boolean {
         if (lowPercent(context) == null) return false
-        val app = context.applicationContext
-        main.post {
-            Toast.makeText(app, recordingBlocked, Toast.LENGTH_SHORT).show()
-            if (speaker == null) speakRejection(app)
-        }
+        RecordingFeedback.announce(context, recordingBlocked)
         return true
     }
 
@@ -46,7 +39,21 @@ object PhoneBattery {
         return true
     }
 
-    private fun speakRejection(context: Context) {
+}
+
+internal object RecordingFeedback {
+    private val main = Handler(Looper.getMainLooper())
+    private var speaker: TextToSpeech? = null
+
+    fun announce(context: Context, message: String, flash: Boolean = true) {
+        val app = context.applicationContext
+        main.post {
+            if (flash) Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+            if (speaker == null) speak(app, message)
+        }
+    }
+
+    private fun speak(context: Context, message: String) {
         val engine = TextToSpeech(context) { status ->
             main.post {
                 val current = speaker ?: return@post
@@ -61,7 +68,7 @@ object PhoneBattery {
                     @Deprecated("Deprecated in Android")
                     override fun onError(utteranceId: String?) { main.post { release(current) } }
                 })
-                if (current.speak(recordingBlocked, TextToSpeech.QUEUE_FLUSH, null, "low-battery") ==
+                if (current.speak(message, TextToSpeech.QUEUE_FLUSH, null, "recording-feedback") ==
                     TextToSpeech.ERROR
                 ) release(current)
             }

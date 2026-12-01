@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.recording
 
+import com.praveen.ridernotes.common.DeviceStorage
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -32,6 +34,7 @@ object RecordingController {
     fun start(context: Context): String {
         if (isRecordingOrStarting) return "Recording is already active"
         if (PhoneBattery.rejectRecording(context)) return PhoneBattery.recordingBlocked
+        if (PhoneStorageFeedback.rejectRecording(context)) return DeviceStorage.retry
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -66,9 +69,14 @@ object RecordingController {
                 deferredMediaRecordingStart = false
             }
         deferredMediaRecordingStart = false
-        if (PhoneBattery.rejectRecording(context)) {
+        val refusal = when {
+            PhoneBattery.rejectRecording(context) -> PhoneBattery.recordingBlocked
+            PhoneStorageFeedback.rejectRecording(context) -> DeviceStorage.retry
+            else -> null
+        }
+        if (refusal != null) {
             MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
-            return PhoneBattery.recordingBlocked
+            return refusal
         }
         return startPrepared(context, mediaContext)
     }
@@ -106,6 +114,7 @@ object RecordingController {
     fun startTopic(context: Context): String {
         if (isRecordingOrStarting) return "Recording is already active"
         if (PhoneBattery.rejectRecording(context)) return PhoneBattery.recordingBlocked
+        if (PhoneStorageFeedback.rejectRecording(context)) return DeviceStorage.retry
         pendingCloudRevision(context)?.let {
             return "Cloud update from ${it.deviceName} needs review in Rider Notes"
         }
