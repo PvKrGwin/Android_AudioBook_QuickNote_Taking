@@ -514,6 +514,12 @@ private fun RiderNotesDesktopApp(
             DesktopDestinationSyncState.PENDING, "Recovered local PC changes are waiting for Sync now"
         )
         primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
+        if (secondaryZipPath != null) {
+            DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                DesktopDestinationSyncState.PENDING, "Waiting for recovered PC changes to sync to Cloud 1"
+            )
+            secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+        }
         val observation = DesktopSyncMonitor.inspect(saved.working)
         syncObservation = observation
         showCloudChangeDialog = observation.health == DesktopSyncHealth.NEW_CLOUD_VERSION

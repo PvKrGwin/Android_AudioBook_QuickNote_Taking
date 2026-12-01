@@ -33,7 +33,10 @@ class DesktopPendingChangesTest {
             assertEquals(edited.notes.single().id, recovered.working.notes.single().id)
             assertEquals("Keep this through restart", recovered.working.notes.single().typedNote)
             assertEquals(original.revisionId, recovered.working.syncManifest?.revisionId)
-            assertEquals(base.extractedRoot, recovered.base?.extractedRoot)
+            val recoveredBase = assertNotNull(recovered.base)
+            assertEquals(base.extractedRoot.canonicalFile, recoveredBase.extractedRoot.canonicalFile)
+            assertEquals(original.revisionId, recoveredBase.syncManifest?.revisionId)
+            assertTrue(recoveredBase.notes.isEmpty())
             assertEquals(edited.sourceZipLength, recovered.working.sourceZipLength)
             assertTrue(DesktopSyncMonitor.inspect(recovered.working).health in setOf(
                 DesktopSyncHealth.OFFLINE_UNVERIFIED, DesktopSyncHealth.DRIVE_UNVERIFIED
