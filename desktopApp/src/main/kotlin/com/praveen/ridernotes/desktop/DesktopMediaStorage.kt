@@ -17,7 +17,7 @@ import java.util.prefs.Preferences
 import java.util.zip.ZipFile
 
 internal object DesktopMediaStorage {
-    private const val SIX_HOURS = 6 * 60 * 60 * 1000L
+    private const val CACHE_TTL_MS = 2 * 60 * 60 * 1000L
     private val cache = File(System.getProperty("user.home"), "RiderNotesPC/media-cache")
     private val prefs = Preferences.userRoot().node("com/praveen/ridernotes/desktop/media")
     private val gate = Any()
@@ -134,7 +134,7 @@ internal object DesktopMediaStorage {
 
     private fun cachedCopy(file: File, revision: DeltaEntityRevision): File? {
         val target = File(cache, "${revision.sha256}/${file.name}")
-        if (target.isFile && System.currentTimeMillis() - target.lastModified() < SIX_HOURS) {
+        if (target.isFile && System.currentTimeMillis() - target.lastModified() < CACHE_TTL_MS) {
             target.setLastModified(System.currentTimeMillis())
             return target
         }
@@ -153,8 +153,8 @@ internal object DesktopMediaStorage {
     }
 
     fun pruneCache(activeFile: File?) {
-        val cutoff = System.currentTimeMillis() - SIX_HOURS
-        cache.walkTopDown().filter { it.isFile && it != activeFile && it.lastModified() < cutoff }
+        val cutoff = System.currentTimeMillis() - CACHE_TTL_MS
+        cache.walkTopDown().filter { it.isFile && it != activeFile && it.lastModified() <= cutoff }
             .forEach(File::delete)
     }
 
