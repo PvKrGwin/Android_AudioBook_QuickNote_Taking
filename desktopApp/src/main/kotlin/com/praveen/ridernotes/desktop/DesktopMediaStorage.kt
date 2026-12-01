@@ -378,6 +378,9 @@ internal object DesktopMediaStorage {
                         append(issues.entries.joinToString(", ") { (reason, count) -> "$count ${reason.description}" })
                     }
                 }
+                if (cloudIssues.firstOrNull()?.containsKey(Verification.PROOF_UNAVAILABLE) == true) {
+                    append("\nDownload the Rider Notes folder from Google Drive on the web, then choose Verify Cloud 1 download.")
+                }
                 if (localChecksChanged > 0) append("\n$localChecksChanged kept after the final safety check.")
             })
         } else {

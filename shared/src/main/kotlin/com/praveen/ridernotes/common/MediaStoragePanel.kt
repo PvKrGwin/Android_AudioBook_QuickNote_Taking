@@ -2,6 +2,7 @@ package com.praveen.ridernotes.common
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -92,13 +93,16 @@ fun MediaStorageDialog(
                         Text("${draft.days} ${if (draft.days == 1) "day" else "days"}")
                         OutlinedButton(enabled = draft.days < 7, onClick = { draft = draft.copy(days = draft.days + 1) }) { Text("+") }
                     }
+                    Text(
+                        "Eligible media was saved before ${draft.cutoffDate().format(DateTimeFormatter.ofPattern("d MMM yyyy"))}.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (draft.enabled) {
-                        Text("Eligible media was saved before ${draft.cutoffDate().format(DateTimeFormatter.ofPattern("d MMM yyyy"))}.")
                         Text("Pending changes sync before cleanup.", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(time, { time = it }, singleLine = true,
                             label = { Text("Daily cleanup time (24-hour)") },
@@ -111,27 +115,35 @@ fun MediaStorageDialog(
                     }
                     statistics.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                     Text(status)
-                    OutlinedButton(onClick = onRun, enabled = settings.enabled && !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text("Check and free space now")
-                    }
-                    if (onVerifyCloudDownload != null) {
-                        OutlinedButton(
-                            onClick = onVerifyCloudDownload,
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Verify Cloud 1 download…") }
-                    }
-                    OutlinedButton(onClick = onDownloadAll, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text("Download all media")
-                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(enabled = !draft.enabled || parsed != null, onClick = {
-                onSave(draft.copy(dailyTime = parsed ?: settings.dailyTime))
-            }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+            Column(Modifier.fillMaxWidth()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    OutlinedButton(onClick = onRun, enabled = settings.enabled && !busy) {
+                        Text("Check and free space now")
+                    }
+                    if (onVerifyCloudDownload != null) {
+                        OutlinedButton(onClick = onVerifyCloudDownload, enabled = !busy) {
+                            Text("Verify Cloud 1 download…")
+                        }
+                    }
+                    OutlinedButton(onClick = onDownloadAll, enabled = !busy) {
+                        Text("Download all media")
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Close") }
+                    TextButton(enabled = !draft.enabled || parsed != null, onClick = {
+                        onSave(draft.copy(dailyTime = parsed ?: settings.dailyTime))
+                    }) { Text("Save") }
+                }
+            }
+        }
     )
 }

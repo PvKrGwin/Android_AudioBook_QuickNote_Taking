@@ -24,6 +24,8 @@ dependencies {
     implementation("org.openjfx:javafx-graphics:$javafxVersion:win")
     implementation("org.openjfx:javafx-media:$javafxVersion:win")
     testImplementation(kotlin("test"))
+    @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
+    testImplementation(compose.desktop.uiTestJUnit4)
 }
 
 compose.desktop {
