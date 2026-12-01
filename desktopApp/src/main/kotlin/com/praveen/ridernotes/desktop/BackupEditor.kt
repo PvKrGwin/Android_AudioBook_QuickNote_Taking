@@ -13,7 +13,8 @@ data class CapturedMedia(
     val playbackPositionMs: Long?,
     val module: String? = null,
     val chapter: String? = null,
-    val sourceUrl: String? = null
+    val sourceUrl: String? = null,
+    val pausedSessionTitle: String? = null
 )
 
 object BackupEditor {

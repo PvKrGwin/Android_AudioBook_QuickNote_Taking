@@ -140,7 +140,8 @@ object DeltaCloudTransport {
         context: Context,
         destination: CloudSyncManager.Destination,
         backup: File,
-        revision: CloudRevision?
+        revision: CloudRevision?,
+        keepEvictedMedia: Boolean = false
     ): File {
         val root = CloudSyncManager.destinationDocument(context, destination) ?: return backup
         val indexDocument = root.findFile(INDEX_FILE) ?: return backup
@@ -166,7 +167,7 @@ object DeltaCloudTransport {
                 }
             }
             applyTopicPayloads(tempRoot, entries.map(DeltaChangeJournal.Entry::revision))
-            applyFileObjects(context, root, tempRoot, entries.map(DeltaChangeJournal.Entry::revision))
+            applyFileObjects(context, root, tempRoot, entries.map(DeltaChangeJournal.Entry::revision), keepEvictedMedia)
             File(tempRoot, DeltaChangeJournal.FILE_NAME).writeText(
                 DeltaChangeJournal.encode(entries.map { it.copy(pendingUpload = false) })
             )
@@ -224,7 +225,8 @@ object DeltaCloudTransport {
         context: Context,
         cloudRoot: DocumentFile,
         extractedRoot: File,
-        revisions: List<DeltaEntityRevision>
+        revisions: List<DeltaEntityRevision>,
+        keepEvictedMedia: Boolean
     ) {
         val objects = cloudRoot.findFile(OBJECT_DIRECTORY)
         revisions.filter { it.relativePath != null }.forEach { revision ->
@@ -232,6 +234,10 @@ object DeltaCloudTransport {
             val target = File(extractedRoot, relative).canonicalFile
             require(target.path.startsWith(extractedRoot.canonicalPath + File.separator))
             if (revision.operation == DeltaOperation.DELETE) {
+                target.delete()
+                return@forEach
+            }
+            if (keepEvictedMedia && PhoneMediaStorage.wasEvicted(context, revision)) {
                 target.delete()
                 return@forEach
             }

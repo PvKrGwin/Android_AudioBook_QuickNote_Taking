@@ -61,19 +61,22 @@ internal object DesktopMediaStorage {
         !file.isFile && reference(snapshot, file)?.let { isEvicted(snapshot.sourceZip, it) } == true
 
     fun pinned(snapshot: BackupSnapshot, file: File): Boolean =
-        ledger(snapshot.sourceZip).getBoolean("p:${fileKey(file.relativeTo(snapshot.extractedRoot).invariantSeparatorsPath)}", false)
+        ledger(snapshot.sourceZip).getBoolean("p:${pathKey(snapshot, file)}", false)
+
+    private fun pathKey(snapshot: BackupSnapshot, file: File): String =
+        fileKey(file.canonicalFile.relativeTo(snapshot.extractedRoot.canonicalFile).invariantSeparatorsPath)
 
     fun togglePin(snapshot: BackupSnapshot, file: File) = synchronized(gate) {
         val pin = !pinned(snapshot, file)
         if (pin && !file.isFile) restore(snapshot, file)
-        ledger(snapshot.sourceZip).putBoolean("p:${fileKey(file.relativeTo(snapshot.extractedRoot).invariantSeparatorsPath)}", pin)
+        ledger(snapshot.sourceZip).putBoolean("p:${pathKey(snapshot, file)}", pin)
     }
 
     fun evictedAudio(zip: File, root: File): Map<String, File> =
         DesktopDeltaJournal.read(File(root, DesktopDeltaJournal.FILE_NAME))
             .map(DesktopDeltaJournal.Entry::revision)
             .filter { it.kind == DeltaEntityKind.RECORDING_AUDIO && isEvicted(zip, it) }
-            .mapNotNull { localFile(root, it) }.associateBy(File::getNameWithoutExtension)
+            .mapNotNull { localFile(root, it) }.associateBy { it.nameWithoutExtension }
 
     private fun locations(snapshot: BackupSnapshot): List<File> =
         listOfNotNull(snapshot.sourceZip, DesktopDeviceIdentity.secondaryBackupPath()?.let(::File))
@@ -97,15 +100,19 @@ internal object DesktopMediaStorage {
 
     fun connectionAllowed(): Boolean {
         if (!connected()) return false
-        if (!settings().unmeteredOnly) return true
+        val unmetered = settings().unmeteredOnly
         return runCatching {
-            val command = """[Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetInternetConnectionProfile().GetConnectionCost().NetworkCostType"""
+            val command = """
+                ${'$'}profile = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType=WindowsRuntime]::GetInternetConnectionProfile()
+                if (${'$'}null -eq ${'$'}profile -or ${'$'}profile.GetNetworkConnectivityLevel().ToString() -ne 'InternetAccess') { exit 1 }
+                if (${if (unmetered) "\$true" else "\$false"} -and ${'$'}profile.GetConnectionCost().NetworkCostType.ToString() -ne 'Unrestricted') { exit 2 }
+            """.trimIndent()
             val process = ProcessBuilder("powershell.exe", "-NoProfile", "-Command", command)
                 .redirectErrorStream(true).start()
             if (!process.waitFor(4, TimeUnit.SECONDS)) {
                 process.destroyForcibly()
                 false
-            } else process.inputStream.bufferedReader().use { it.readText().trim() } == "Unrestricted"
+            } else process.exitValue() == 0
         }.getOrDefault(false)
     }
 
@@ -143,7 +150,7 @@ internal object DesktopMediaStorage {
                 Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
             } finally { temp.delete() }
         }
-        ledger(snapshot.sourceZip).remove("e:${fileKey(file.relativeTo(snapshot.extractedRoot).invariantSeparatorsPath)}")
+        ledger(snapshot.sourceZip).remove("e:${pathKey(snapshot, file)}")
     }
 
     fun restoreAll(snapshot: BackupSnapshot, status: (String) -> Unit) = synchronized(gate) {

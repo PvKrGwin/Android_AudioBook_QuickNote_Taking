@@ -488,7 +488,7 @@ class MainActivity : ComponentActivity() {
         backupStatus.value = "Updating this phone from ${revision.deviceName}..."
         Thread {
             val review = runCatching { PendingChangeSummaryBuilder.incoming(this, revision.revisionId) }.getOrNull()
-            val remote = CloudSyncManager.downloadRemoteFullBackup(this)
+            val remote = CloudSyncManager.downloadRemoteFullBackup(this, keepEvictedMedia = true)
             val result = if (remote == null) {
                 "Cloud restore failed: full backup ZIP was not found"
             } else if (SyncRevisionStore.revisionInside(remote)?.revisionId != revision.revisionId) {
@@ -1071,6 +1071,19 @@ class MainActivity : ComponentActivity() {
 
     private fun retryTranscription(note: SavedVoiceNote) {
         if (blockWriteForPendingCloud("retrying transcription")) return
+        if (PhoneMediaStorage.isCloudOnly(this, note.audioFile)) {
+            mediaPlaybackMessage.value = "Downloading ${note.title} for transcription…"
+            Thread {
+                val result = runCatching { PhoneMediaStorage.restore(this, note.audioFile) }
+                runOnUiThread {
+                    result.onSuccess {
+                        mediaPlaybackMessage.value = null
+                        retryTranscription(note)
+                    }.onFailure { mediaPlaybackMessage.value = it.message ?: "Tap Retry transcription to try again." }
+                }
+            }.start()
+            return
+        }
         backupStatus.value = ScribTranscriber.retry(this, note.audioFile)
         refreshSavedNotes()
     }
@@ -1193,15 +1206,15 @@ class MainActivity : ComponentActivity() {
                     pendingExportNotes.forEach { note ->
                         val parent = note.audioFile.parentFile ?: return@forEach
                         val base = note.audioFile.nameWithoutExtension
-                        listOf("m4a", "json", "txt", "vtt", "srt").forEach { extension ->
+                        listOf(note.audioFile.extension.lowercase(), "json", "txt", "vtt", "srt").distinct().forEach { extension ->
                             val file = File(parent, "$base.$extension")
                             if (extension == "txt" && added.add("$base.txt")) {
                                 zip.putNextEntry(ZipEntry("$base.txt"))
                                 zip.write(exportText(note).toByteArray(Charsets.UTF_8))
                                 zip.closeEntry()
-                            } else if (file.exists() && added.add(file.name)) {
+                            } else if ((file.isFile || PhoneMediaStorage.isCloudOnly(this, file)) && added.add(file.name)) {
                                 zip.putNextEntry(ZipEntry(file.name))
-                                file.inputStream().use { it.copyTo(zip) }
+                                PhoneMediaStorage.obtain(this, file).inputStream().use { it.copyTo(zip) }
                                 zip.closeEntry()
                             }
                         }
@@ -1228,7 +1241,7 @@ class MainActivity : ComponentActivity() {
         var importedNotes = 0
         try {
             val folder = File(filesDir, "voice_notes").apply { mkdirs() }
-            val allowedExtensions = setOf("m4a", "json", "txt", "vtt", "srt")
+            val allowedExtensions = SavedVoiceNoteRepository.audioExtensions + setOf("json", "txt", "vtt", "srt")
             val entries = linkedMapOf<String, ByteArray>()
             contentResolver.openInputStream(source)?.use { stream ->
                 ZipInputStream(stream).use { zip ->
@@ -1564,6 +1577,12 @@ private fun DetectorScreen(
     var storageStatus by remember { mutableStateOf(PhoneMediaStorage.status(context)) }
     var storageStats by remember { mutableStateOf(emptyList<String>()) }
     var restoringAll by remember { mutableStateOf(false) }
+    LaunchedEffect(context) {
+        while (true) {
+            withContext(Dispatchers.IO) { PhoneMediaStorage.pruneCache(context) }
+            delay(60_000)
+        }
+    }
     LaunchedEffect(mediaPlaybackMessage.value) {
         while (mediaPlaybackMessage.value?.startsWith("No allowed internet") == true) {
             if (PhoneMediaStorage.connected(context)) mediaPlaybackMessage.value = null

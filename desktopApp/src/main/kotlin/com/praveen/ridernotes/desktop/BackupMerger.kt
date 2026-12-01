@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.desktop
 
+import org.json.JSONObject
 import java.io.File
 
 /** Conservative merge: retain every independently identified note and Topic point. */
@@ -11,6 +12,7 @@ object BackupMerger {
     ): BackupSnapshot {
         copyLocalOnlyRecordings(local, cloud)
         copyLocalOnlyAssets(local, cloud)
+        mergeTranscriptEdits(base, local, cloud)
 
         val groups = mergeById(base.groups, local.groups, cloud.groups) { it.id }
         val items = mergeById(base.items, local.items, cloud.items) { it.id }
@@ -27,6 +29,26 @@ object BackupMerger {
             placements = placements,
             legend = cloud.colorLegend + local.colorLegend
         )
+    }
+
+    private fun mergeTranscriptEdits(base: BackupSnapshot, local: BackupSnapshot, cloud: BackupSnapshot) {
+        val commonIds = local.notes.map(DesktopNote::id).intersect(cloud.notes.map(DesktopNote::id).toSet())
+        val edits = listOf("editedTranscript", "editedTranscriptSegments")
+        fun metadata(snapshot: BackupSnapshot, id: String): File? =
+            snapshot.extractedRoot.walkTopDown().firstOrNull { it.isFile && it.name == "$id.json" }
+        commonIds.forEach { id ->
+            val baseFile = metadata(base, id) ?: return@forEach
+            val localFile = metadata(local, id) ?: return@forEach
+            val cloudFile = metadata(cloud, id) ?: return@forEach
+            val original = JSONObject(baseFile.readText())
+            val edited = JSONObject(localFile.readText())
+            if (edits.all { original.opt(it)?.toString() == edited.opt(it)?.toString() }) return@forEach
+            val latest = JSONObject(cloudFile.readText())
+            edits.forEach { key ->
+                if (edited.has(key)) latest.put(key, edited.get(key)) else latest.remove(key)
+            }
+            cloudFile.writeText(latest.toString(2))
+        }
     }
 
     private fun copyLocalOnlyRecordings(local: BackupSnapshot, cloud: BackupSnapshot) {

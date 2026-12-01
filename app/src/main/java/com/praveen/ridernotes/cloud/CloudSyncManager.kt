@@ -476,7 +476,8 @@ object CloudSyncManager {
 
     fun downloadRemoteFullBackup(
         context: Context,
-        destination: Destination = Destination.PRIMARY
+        destination: Destination = Destination.PRIMARY,
+        keepEvictedMedia: Boolean = false
     ): File? {
         val treeUri = destinationUri(context, destination) ?: return null
         val folder = DocumentFile.fromTreeUri(context, treeUri) ?: return null
@@ -495,7 +496,8 @@ object CloudSyncManager {
                     context,
                     destination,
                     backup,
-                    remoteRevision(context, destination)
+                    remoteRevision(context, destination),
+                    keepEvictedMedia
                 )
             }
         }.getOrNull()

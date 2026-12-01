@@ -18,8 +18,10 @@ import com.praveen.ridernotes.common.storageSize
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import com.praveen.ridernotes.topics.TopicLibraryRepository
 import java.io.File
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.time.Duration
 import java.time.LocalTime
 import java.time.ZonedDateTime
@@ -109,6 +111,14 @@ object PhoneMediaStorage {
     fun isCloudOnly(context: Context, file: File): Boolean =
         !file.isFile && prefs(context).contains("evicted:${key(context, file)}") &&
             reference(context, file)?.let { prefs(context).getString("evicted:${key(context, file)}", null) == it.sha256 } == true
+
+    fun wasEvicted(context: Context, revision: DeltaEntityRevision): Boolean =
+        revision.kind in setOf(DeltaEntityKind.RECORDING_AUDIO, DeltaEntityKind.ATTACHMENT) &&
+            revision.sha256 != null &&
+            destinationFile(context, revision)?.let { file ->
+                !isPinned(context, file) &&
+                    prefs(context).getString("evicted:${key(context, file)}", null) == revision.sha256
+            } == true
 
     fun isPinned(context: Context, file: File): Boolean = prefs(context).getBoolean("pin:${key(context, file)}", false)
 
@@ -218,7 +228,10 @@ object PhoneMediaStorage {
             setStatus(context, "Link a cloud folder to free up space.")
             return true
         }
-        val head = SyncRevisionStore.lastSyncedRevision(context) ?: return false
+        val head = SyncRevisionStore.lastSyncedRevision(context) ?: run {
+            setStatus(context, "Sync a cloud backup first. Local copies are safe.")
+            return false
+        }
         val locations = linked.map { (destination, uri) ->
             // A local SAF folder may be fed by another sync client. Its bytes alone
             // cannot prove that the provider received the file.
@@ -315,29 +328,44 @@ object PhoneMediaStorage {
         val name = "$hash.${path.substringAfterLast('.')}"
         val objects = root.findFile(DeltaCloudTransport.OBJECT_DIRECTORY)
         val source = objects?.findFile(name)
-        val staged = File.createTempFile("verify-", ".tmp", context.cacheDir)
+        val size = revision.sizeBytes ?: return false
+        if (source != null) {
+            val input = context.contentResolver.openInputStream(source.uri) ?: return false
+            return input.use { verifyOrSave(it, size, hash, target) }
+        }
+        val zip = root.findFile(DeltaCloudTransport.FULL_BACKUP_NAME) ?: return false
+        val input = context.contentResolver.openInputStream(zip.uri) ?: return false
+        return ZipInputStream(input.buffered()).use { archive ->
+            val wanted = path.removePrefix("topic_library/")
+            var entry = archive.nextEntry
+            while (entry != null && entry.name != wanted) entry = archive.nextEntry
+            entry != null && !entry.isDirectory && verifyOrSave(archive, size, hash, target)
+        }
+    }
+
+    private fun verifyOrSave(input: InputStream, size: Long, hash: String, target: File?): Boolean {
+        target?.parentFile?.mkdirs()
+        val staged = target?.let { File.createTempFile("verified-media-", ".tmp", it.parentFile) }
         try {
-            if (source != null) {
-                val input = context.contentResolver.openInputStream(source.uri) ?: return false
-                input.use { from -> staged.outputStream().use(from::copyTo) }
-            } else {
-                val zip = root.findFile(DeltaCloudTransport.FULL_BACKUP_NAME) ?: return false
-                val input = context.contentResolver.openInputStream(zip.uri) ?: return false
-                ZipInputStream(input.buffered()).use { archive ->
-                    val wanted = path.removePrefix("topic_library/")
-                    var entry = archive.nextEntry
-                    while (entry != null && entry.name != wanted) entry = archive.nextEntry
-                    if (entry == null || entry.isDirectory) return false
-                    staged.outputStream().use(archive::copyTo)
+            val digest = MessageDigest.getInstance("SHA-256")
+            var bytes = 0L
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            staged?.outputStream().use { output ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    bytes += read
+                    if (bytes > size) return false
+                    digest.update(buffer, 0, read)
+                    output?.write(buffer, 0, read)
                 }
             }
-            if (staged.length() != revision.sizeBytes || DeltaContentHash.sha256(staged) != hash) return false
-            if (target != null) {
-                target.parentFile.mkdirs()
+            if (bytes != size || digest.digest().joinToString("") { "%02x".format(it) } != hash) return false
+            if (staged != null && target != null) {
                 Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             }
             return true
-        } finally { staged.delete() }
+        } finally { staged?.delete() }
     }
 }
 

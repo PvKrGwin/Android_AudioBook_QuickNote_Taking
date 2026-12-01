@@ -7,7 +7,9 @@ android {
     namespace = "com.praveen.ridernotes"
     compileSdk = 37
 
-    sourceSets.getByName("main").java.srcDir(rootProject.file("shared/src/main/kotlin"))
+    sourceSets.named("main") {
+        kotlin.directories += rootProject.file("shared/src/main/kotlin").absolutePath
+    }
 
     defaultConfig {
         applicationId = "com.praveen.ridernotes"

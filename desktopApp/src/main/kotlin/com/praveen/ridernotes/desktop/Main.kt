@@ -716,19 +716,42 @@ private fun RiderNotesDesktopApp(
         showMediaNoteDialog = true
     }
 
+    fun holdMediaDraft() {
+        if (!showMediaNoteDialog) return
+        if (recordingMediaNote) {
+            capturedAudio = noteRecorder.stop()
+            recordingMediaNote = false
+        }
+        deferredMediaNoteRequest = true
+        showMediaNoteDialog = false
+    }
+
     fun closeMediaNote() {
-        noteRecorder.stop()
+        val stopped = noteRecorder.stop()
+        stopped?.delete()
         recordingMediaNote = false
         capturedAudio?.delete()
         capturedAudio = null
         mediaNoteError = null
         mediaNoteText = ""
         showMediaNoteDialog = false
+        val source = mediaDraft
+        mediaDraft = null
+        if (source?.pausedSessionTitle != null) {
+            mediaScope.launch { withContext(Dispatchers.IO) { WindowsMediaBridge.resumePausedMedia(source) } }
+        }
     }
 
     fun saveMediaNote() {
         val current = snapshot ?: return
         if (cloudWriteLocked || recordingMediaNote) return
+        val beforeSave = DesktopSyncMonitor.inspect(current)
+        if (beforeSave.health == DesktopSyncHealth.NEW_CLOUD_VERSION) {
+            syncObservation = beforeSave
+            holdMediaDraft()
+            showCloudChangeDialog = true
+            return
+        }
         val audio = capturedAudio
         val media = CapturedMedia(
             sourceApp = mediaSource.ifBlank { if (audio == null) "Windows media" else "Standalone" },
@@ -775,6 +798,7 @@ private fun RiderNotesDesktopApp(
             syncObservation = observation
             val revisionKey = DesktopRevisionNotificationGate.revisionKey(observation, current)
             if (revisionNotifications.shouldNotify(observation.health, revisionKey)) {
+                holdMediaDraft()
                 showCloudChangeDialog = true
                 tray.notify("New Rider Notes backup", observation.message)
             }

@@ -35,11 +35,26 @@ object WindowsMediaBridge {
                 author = json.optString("artist").takeIf(String::isNotBlank),
                 playbackPositionMs = json.optLong("positionMs", -1L).takeIf { it >= 0L },
                 sourceUrl = sourceUrl,
+                pausedSessionTitle = publishedTitle.takeIf { json.optBoolean("pausedPlayingSession") },
                 chapter = publishedTitle.takeIf {
                     !albumTitle.isNullOrBlank() && !it.equals(albumTitle, ignoreCase = true)
                 }
             )
         }.getOrNull()
+    }
+
+    fun resumePausedMedia(media: CapturedMedia?) {
+        val source = media?.sourcePackage ?: return
+        val title = media.pausedSessionTitle ?: return
+        runCatching {
+            val process = ProcessBuilder(
+                "powershell.exe", "-NoProfile", "-Command", RESUME_SCRIPT
+            ).redirectErrorStream(true).apply {
+                environment()["RIDER_MEDIA_SOURCE"] = source
+                environment()["RIDER_MEDIA_TITLE"] = title
+            }.start()
+            if (!process.waitFor(8, TimeUnit.SECONDS)) process.destroyForcibly()
+        }
     }
 
     private fun friendlySource(value: String, sourceUrl: String?, browserTitle: String?): String {
@@ -81,7 +96,7 @@ object WindowsMediaBridge {
             host == "netflix.com" || host.endsWith(".netflix.com")
     }.getOrDefault(false)
 
-    private val SCRIPT = """
+    private val PREAMBLE = """
         ${'$'}ErrorActionPreference = 'Stop'
         Add-Type -AssemblyName System.Runtime.WindowsRuntime
         [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime] > ${'$'}null
@@ -93,12 +108,18 @@ object WindowsMediaBridge {
           ${'$'}task.Wait()
           return ${'$'}task.Result
         }
+    """.trimIndent()
+
+    private val SCRIPT = PREAMBLE + "\n" + """
         ${'$'}manager = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
         ${'$'}session = ${'$'}manager.GetCurrentSession()
         if (${ '$' }null -eq ${ '$' }session) { exit 2 }
         ${'$'}props = Await (${ '$' }session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
         ${'$'}timeline = ${'$'}session.GetTimelineProperties()
-        ${'$'}null = ${'$'}session.TryPauseAsync()
+        ${'$'}paused = ${'$'}false
+        if (${'$'}session.GetPlaybackInfo().PlaybackStatus.ToString() -eq 'Playing') {
+          ${'$'}paused = Await (${'$'}session.TryPauseAsync()) ([bool])
+        }
         ${'$'}browserUrl = ${'$'}null
         ${'$'}browserTitle = ${'$'}null
         try {
@@ -134,8 +155,21 @@ object WindowsMediaBridge {
           artist = ${'$'}props.Artist
           albumTitle = ${'$'}props.AlbumTitle
           positionMs = [long]${'$'}timeline.Position.TotalMilliseconds
+          pausedPlayingSession = ${'$'}paused
           sourceUrl = ${'$'}browserUrl
           browserTitle = ${'$'}browserTitle
         } | ConvertTo-Json -Compress
+    """.trimIndent()
+
+    private val RESUME_SCRIPT = PREAMBLE + "\n" + """
+        ${'$'}manager = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+        foreach (${'$'}session in ${'$'}manager.GetSessions()) {
+          if (${'$'}session.SourceAppUserModelId -ne ${'$'}env:RIDER_MEDIA_SOURCE) { continue }
+          if (${'$'}session.GetPlaybackInfo().PlaybackStatus.ToString() -ne 'Paused') { continue }
+          ${'$'}props = Await (${'$'}session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+          if (${'$'}props.Title -ne ${'$'}env:RIDER_MEDIA_TITLE) { continue }
+          ${'$'}null = Await (${'$'}session.TryPlayAsync()) ([bool])
+          break
+        }
     """.trimIndent()
 }

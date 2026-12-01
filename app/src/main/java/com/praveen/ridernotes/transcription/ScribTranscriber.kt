@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.transcription
 
+import com.praveen.ridernotes.common.TranscriptEdits
+
 import com.praveen.ridernotes.cloud.DeltaChangeJournal
 import com.praveen.ridernotes.cloud.DeltaEntityKind
 import com.praveen.ridernotes.cloud.SyncRevisionStore
@@ -440,6 +442,7 @@ object ScribTranscriber {
         timeoutMs: Long? = null
     ) {
         try {
+            synchronized(TranscriptEdits) {
             val json = if (metadataFile.exists()) {
                 JSONObject(metadataFile.readText())
             } else {
@@ -466,6 +469,7 @@ object ScribTranscriber {
                 json.remove("transcriptionError")
             }
             metadataFile.writeText(json.toString(2))
+            }
             revisionContext?.let { context ->
                 DeltaChangeJournal.recordFile(
                     context,
