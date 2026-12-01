@@ -152,8 +152,13 @@ class VoiceRecordingService : Service() {
             RecordingController.isRecordingOrStarting = false
             RecordingController.markStopped()
             RiderRecordTileService.refresh(this)
-            if (topicOnly) TopicLibraryRepository.clearPendingRecordingGroup(this)
-            else MediaControlGateway.finishVoiceNote(this, delayMs = 0L)
+            if (topicOnly) {
+                TopicLibraryRepository.clearPendingRecordingGroup(this)
+                RecordingController.topicRecordingStartedAtElapsedMs = null
+                sendBroadcast(Intent(ACTION_TOPIC_RECORDING_FINISHED).setPackage(packageName))
+            } else {
+                MediaControlGateway.finishVoiceNote(this, delayMs = 0L)
+            }
             releaseBluetoothRoute()
             releaseRecordingWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
