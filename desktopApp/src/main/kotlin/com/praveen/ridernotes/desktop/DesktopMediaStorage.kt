@@ -198,7 +198,7 @@ internal object DesktopMediaStorage {
         if (!checkpointMatches) {
             ZipFile(archive).use { zip ->
                 val checkpointNames = zip.entries().asSequence().filter {
-                    !it.isDirectory && it.name.substringAfterLast('/') == DesktopDeltaCloudTransport.FULL_BACKUP_NAME &&
+                    !it.isDirectory && it.name.substringAfterLast('/') == source.name &&
                         it.size == source.length()
                 }
                 checkpointMatches = checkpointNames.any {
