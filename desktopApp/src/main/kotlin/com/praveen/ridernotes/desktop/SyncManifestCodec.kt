@@ -9,7 +9,10 @@ object SyncManifestCodec {
     const val SIBLING_FILE_NAME = "RiderNotes_Sync_State.json"
 
     fun read(file: File): SyncManifest? = runCatching {
-        val json = JSONObject(file.readText())
+        fromJson(JSONObject(file.readText()))
+    }.getOrNull()
+
+    fun fromJson(json: JSONObject): SyncManifest =
         SyncManifest(
             schemaVersion = json.optInt("schemaVersion", 1),
             revisionId = json.getString("revisionId"),
@@ -19,7 +22,6 @@ object SyncManifestCodec {
             deviceName = json.optString("deviceName", "Unknown device"),
             deviceType = json.optString("deviceType", "UNKNOWN")
         )
-    }.getOrNull()
 
     fun next(parent: SyncManifest?): SyncManifest = SyncManifest(
         revisionId = UUID.randomUUID().toString(),

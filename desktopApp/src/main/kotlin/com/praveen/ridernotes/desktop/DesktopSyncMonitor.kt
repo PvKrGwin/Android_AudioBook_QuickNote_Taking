@@ -28,6 +28,13 @@ object DesktopSyncMonitor {
                 "New Drive revision from ${remote.deviceName}"
             )
         }
+        if (!snapshot.sourceZip.isFile) {
+            return DesktopSyncObservation(
+                if (online) DesktopSyncHealth.DRIVE_UNVERIFIED else DesktopSyncHealth.OFFLINE_UNVERIFIED,
+                remote,
+                "The backup folder is unavailable — reconnect before syncing"
+            )
+        }
         val zipChanged = snapshot.sourceZip.lastModified() != snapshot.sourceZipLastModified ||
             snapshot.sourceZip.length() != snapshot.sourceZipLength
         if (zipChanged) {

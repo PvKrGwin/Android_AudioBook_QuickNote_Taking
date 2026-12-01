@@ -185,6 +185,8 @@ private fun RiderNotesDesktopApp(
     var localChangedAt by remember { mutableStateOf<Long?>(null) }
     var syncSucceeded by remember { mutableStateOf(false) }
     var undoReturnsDirty by remember { mutableStateOf(false) }
+    var undoReturnsSecondaryOnly by remember { mutableStateOf(false) }
+    val pendingChanges = remember { DesktopPendingChanges() }
     var showSyncPrompt by remember { mutableStateOf(false) }
     var showPendingChanges by remember { mutableStateOf(false) }
     var showLastApplied by remember { mutableStateOf(false) }
@@ -349,7 +351,7 @@ private fun RiderNotesDesktopApp(
         )
     }
 
-    fun loadBackup(zip: File): Boolean {
+    fun loadBackup(zip: File, discardPending: Boolean = false): Boolean {
         var loaded = false
         runCatching { BackupImporter.import(zip) }
             .onSuccess {
@@ -364,6 +366,7 @@ private fun RiderNotesDesktopApp(
                 localChangedAt = null
                 syncSucceeded = false
                 undoReturnsDirty = false
+                undoReturnsSecondaryOnly = false
                 DesktopUndoStore.clear()
                 offlineEditAcknowledged = false
                 showCloudChangeDialog = false
@@ -373,6 +376,11 @@ private fun RiderNotesDesktopApp(
                 revisionNotifications.acknowledge(it.syncManifest?.revisionId)
                 DesktopDeviceIdentity.rememberBackupPath(zip.absolutePath)
                 status = "Loaded ${it.notes.size} notes and ${it.groups.size} topic folders from ${zip.name}"
+                if (discardPending) {
+                    runCatching { pendingChanges.clear(zip) }.onFailure { error ->
+                        status = "Cloud copy loaded, but the previous pending marker could not be cleared: ${error.message}"
+                    }
+                }
             }
             .onFailure { error ->
                 status = "Import failed: ${error.message ?: error.javaClass.simpleName}"
@@ -380,9 +388,9 @@ private fun RiderNotesDesktopApp(
         return loaded
     }
 
-    fun loadCloudOneAndMirror(zip: File) {
+    fun loadCloudOneAndMirror(zip: File, discardPending: Boolean = false) {
         val previous = baseSnapshot
-        if (!loadBackup(zip)) return
+        if (!loadBackup(zip, discardPending)) return
         val accepted = snapshot ?: return
         if (previous != null && previous.sourceZip == accepted.sourceZip &&
             accepted.syncManifest?.revisionId != previous.syncManifest?.revisionId) {
@@ -475,15 +483,99 @@ private fun RiderNotesDesktopApp(
             }
     }
 
+    fun openBackup(zip: File) {
+        val saved = runCatching { pendingChanges.recover(zip) }.getOrElse { error ->
+            status = "Pending PC changes could not be reopened: ${error.message}. The local files were kept."
+            showBackupStatus = true
+            return
+        }
+        if (saved == null) {
+            if (zip.isFile) loadCloudOneAndMirror(zip)
+            return
+        }
+
+        audioPlayer.stop()
+        snapshot = saved.working
+        baseSnapshot = saved.base
+        selectedTab = 0
+        dirty = true
+        secondaryRetryOnly = false
+        localChangedAt = saved.changedAt
+        syncSucceeded = false
+        undoReturnsDirty = false
+        undoReturnsSecondaryOnly = false
+        DesktopUndoStore.clear()
+        offlineEditAcknowledged = false
+        pendingOfflineSnapshot = null
+        showOfflineEditWarning = false
+        showMediaNoteDialog = false
+        DesktopDeviceIdentity.rememberBackupPath(zip.absolutePath)
+        DesktopDeviceIdentity.rememberPrimaryCloudStatus(
+            DesktopDestinationSyncState.PENDING, "Recovered local PC changes are waiting for Sync now"
+        )
+        primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
+        val observation = DesktopSyncMonitor.inspect(saved.working)
+        syncObservation = observation
+        showCloudChangeDialog = observation.health == DesktopSyncHealth.NEW_CLOUD_VERSION
+        showSyncPrompt = observation.health == DesktopSyncHealth.CURRENT
+        status = if (showCloudChangeDialog) {
+            "Unsynced PC changes recovered. Review the newer cloud version before syncing."
+        } else {
+            "Unsynced PC changes recovered — Sync now is recommended"
+        }
+    }
+
+    fun rememberPending(working: BackupSnapshot, changedAt: Long): String? =
+        runCatching { pendingChanges.remember(working, baseSnapshot, changedAt) }
+            .exceptionOrNull()?.let { "Could not save restart recovery: ${it.message ?: it.javaClass.simpleName}" }
+
+    fun restoreUndo(current: BackupSnapshot, discardOfflineEdit: Boolean = false) {
+        runCatching { DesktopUndoStore.restore(current) }.onSuccess { restored ->
+            val working = restored.copy(
+                syncManifest = current.syncManifest,
+                sourceZipLastModified = current.sourceZipLastModified,
+                sourceZipLength = current.sourceZipLength
+            )
+            snapshot = working
+            dirty = undoReturnsDirty
+            secondaryRetryOnly = undoReturnsSecondaryOnly
+            syncSucceeded = false
+            localChangedAt = if (dirty) localChangedAt ?: System.currentTimeMillis() else null
+            val persistenceError = if (dirty && !secondaryRetryOnly) {
+                rememberPending(working, requireNotNull(localChangedAt))
+            } else {
+                runCatching { pendingChanges.clear(working.sourceZip) }.exceptionOrNull()?.message
+            }
+            pendingOfflineSnapshot = null
+            showOfflineEditWarning = false
+            val action = if (discardOfflineEdit) "Offline edit discarded" else "Previous edit undone"
+            status = persistenceError ?: if (dirty) {
+                "$action — earlier changes still need Sync now"
+            } else {
+                "$action — no local changes remain"
+            }
+        }.onFailure { status = "Could not restore the previous local copy: ${it.message}" }
+    }
+
     fun markChanged(updated: BackupSnapshot) {
         if (DesktopWriteGate.readOnly) {
             showCloudChangeDialog = true
             status = "Read-only until the newer Cloud 1 revision is resolved"
             return
         }
-        secondaryRetryOnly = false
+        val previous = snapshot ?: return
+        if (updated === previous) return
+        val working = updated.copy(
+            syncManifest = previous.syncManifest,
+            sourceZipLastModified = previous.sourceZipLastModified,
+            sourceZipLength = previous.sourceZipLength
+        )
+        val changedAt = System.currentTimeMillis()
         undoReturnsDirty = dirty
+        undoReturnsSecondaryOnly = secondaryRetryOnly
+        secondaryRetryOnly = false
         syncSucceeded = false
+        val persistenceError = rememberPending(working, changedAt)
         DesktopDeviceIdentity.rememberPrimaryCloudStatus(
             DesktopDestinationSyncState.PENDING,
             "Local PC changes are waiting for Sync now"
@@ -498,35 +590,49 @@ private fun RiderNotesDesktopApp(
         }
         // Re-check at the exact moment an edit is committed. The background watcher is useful
         // for passive viewing, but this closes the small gap between two polling cycles.
-        val immediateObservation = snapshot?.let(DesktopSyncMonitor::inspect)
-        if (immediateObservation != null) syncObservation = immediateObservation
+        val immediateObservation = DesktopSyncMonitor.inspect(previous)
+        syncObservation = immediateObservation
         if (DesktopSyncMonitor.isOnline() &&
-            immediateObservation?.health == DesktopSyncHealth.NEW_CLOUD_VERSION
+            immediateObservation.health == DesktopSyncHealth.NEW_CLOUD_VERSION
         ) {
-            snapshot = updated
+            snapshot = working
             dirty = true
-            localChangedAt = System.currentTimeMillis()
+            localChangedAt = changedAt
             showCloudChangeDialog = true
-            status = "A newer Drive version was found before this edit was synchronized"
+            status = persistenceError ?: "A newer Drive version was found before this edit was synchronized"
             return
         }
-        val health = immediateObservation?.health ?: syncObservation?.health
+        val health = immediateObservation.health
         if (!offlineEditAcknowledged &&
             (health == DesktopSyncHealth.OFFLINE_UNVERIFIED || health == DesktopSyncHealth.DRIVE_UNVERIFIED)
         ) {
-            pendingOfflineSnapshot = updated
+            pendingOfflineSnapshot = working
+            if (persistenceError != null) status = persistenceError
             showOfflineEditWarning = true
             return
         }
-        snapshot = updated
+        snapshot = working
         dirty = true
-        localChangedAt = System.currentTimeMillis()
-        status = "Local changes are ready — Sync now is recommended"
+        localChangedAt = changedAt
+        status = persistenceError ?: "Local changes are ready — Sync now is recommended"
         showSyncPrompt = true
     }
 
-    fun publishNow(forceAgainstRemote: SyncManifest? = null) {
+    fun publishNow(forceAgainstRemote: SyncManifest? = null, reviewedCloudVersion: Boolean = false) {
         val current = snapshot ?: return
+        if (!current.sourceZip.isFile) {
+            status = "Reconnect the backup folder to sync. Your local changes are still available."
+            return
+        }
+        if (!reviewedCloudVersion) {
+            val observation = DesktopSyncMonitor.inspect(current)
+            syncObservation = observation
+            if (observation.health == DesktopSyncHealth.NEW_CLOUD_VERSION) {
+                showSyncPrompt = false
+                showCloudChangeDialog = true
+                return
+            }
+        }
         val retryingSecondaryOnly = secondaryRetryOnly && forceAgainstRemote == null
         DesktopDeviceIdentity.rememberPrimaryCloudStatus(
             if (retryingSecondaryOnly) {
@@ -557,6 +663,7 @@ private fun RiderNotesDesktopApp(
         }
             .onSuccess { result ->
                 val published = result.snapshot
+                val markerError = runCatching { pendingChanges.clear(current.sourceZip) }.exceptionOrNull()
                 snapshot = published
                 baseSnapshot = runCatching {
                     BackupImporter.import(published.sourceZip)
@@ -566,6 +673,7 @@ private fun RiderNotesDesktopApp(
                 localChangedAt = if (dirty) System.currentTimeMillis() else null
                 syncSucceeded = result.secondaryError == null
                 undoReturnsDirty = false
+                undoReturnsSecondaryOnly = false
                 DesktopUndoStore.clear()
                 showSyncPrompt = false
                 showCloudChangeDialog = false
@@ -612,6 +720,9 @@ private fun RiderNotesDesktopApp(
                     else ->
                         "Cloud delta updated by ${DesktopDeviceIdentity.name()} at " +
                             formatTime(System.currentTimeMillis())
+                }
+                if (markerError != null) {
+                    status += ". The old pending marker could not be cleared: ${markerError.message}"
                 }
                 syncObservation = DesktopSyncMonitor.inspect(published)
                 tray.notify("Rider Notes synchronized", status)
@@ -691,7 +802,7 @@ private fun RiderNotesDesktopApp(
             ?: DesktopDeviceIdentity.lastBackupPath()?.let(::File)?.absoluteFile
         when (destination) {
             DesktopCloudDestination.PRIMARY -> {
-                if (primary?.isFile == true) loadCloudOneAndMirror(primary)
+                if (primary?.isFile == true) loadCloudOneAndMirror(primary, discardPending = true)
                 else status = "Cloud 1 does not contain RiderNotes_Full_Backup.zip yet."
             }
             DesktopCloudDestination.SECONDARY -> {
@@ -703,7 +814,7 @@ private fun RiderNotesDesktopApp(
                         status = "Choose Cloud 1 first, then restore the Cloud 2 copy into it."
                     else -> runCatching {
                         replacePrimaryBackup(primary, secondary)
-                        loadBackup(primary)
+                        loadBackup(primary, discardPending = true)
                         status = "Local copy replaced from Cloud 2. Cloud 1 remains the active source."
                     }.onFailure {
                         status = "Cloud 2 restore failed safely: ${it.message ?: it.javaClass.simpleName}"
@@ -799,7 +910,11 @@ private fun RiderNotesDesktopApp(
                 ?: error("The new note could not be found.")
             markChanged(updated)
             lastSavedNoteLocation = "${note.sourceApp} › ${note.title}"
-            if (snapshot === updated) status = "Saved locally in ${lastSavedNoteLocation}. Sync now is recommended."
+            if (snapshot?.notes?.any { it.id == note.id } == true && dirty && !showCloudChangeDialog &&
+                !status.startsWith("Could not save restart recovery")
+            ) {
+                status = "Saved locally in ${lastSavedNoteLocation}. Sync now is recommended."
+            }
             searchQuery = ""
             requestedNoteId = note.id
             selectedTab = 0
@@ -810,8 +925,7 @@ private fun RiderNotesDesktopApp(
     LaunchedEffect(Unit) {
         DesktopDeviceIdentity.lastBackupPath()
             ?.let { File(it) }
-            ?.takeIf(File::isFile)
-            ?.let(::loadCloudOneAndMirror)
+            ?.let(::openBackup)
     }
 
     LaunchedEffect(externalMediaNoteRequest) {
@@ -847,7 +961,7 @@ private fun RiderNotesDesktopApp(
                 TextButton(onClick = {
                     pendingCloudZip = null
                     if (destination == DesktopCloudDestination.PRIMARY) {
-                        loadCloudOneAndMirror(file)
+                        openBackup(file)
                     } else {
                         pendingRestoreSource = DesktopCloudDestination.SECONDARY
                     }
@@ -934,16 +1048,16 @@ private fun RiderNotesDesktopApp(
                     snapshot = pendingOfflineSnapshot
                     pendingOfflineSnapshot = null
                     dirty = true
-                    localChangedAt = System.currentTimeMillis()
+                    val changedAt = System.currentTimeMillis()
+                    localChangedAt = changedAt
                     showOfflineEditWarning = false
-                    status = "Offline changes are pending — verify Drive before syncing"
+                    status = snapshot?.let { rememberPending(it, changedAt) }
+                        ?: "Offline changes are pending — verify Drive before syncing"
                 }) { Text("Continue editing") }
             },
             dismissButton = {
                 TextButton(onClick = {
-                    pendingOfflineSnapshot = null
-                    showOfflineEditWarning = false
-                    snapshot?.sourceZip?.takeIf(File::isFile)?.let(::loadCloudOneAndMirror)
+                    pendingOfflineSnapshot?.let { restoreUndo(it, discardOfflineEdit = true) }
                 }) { Text("Discard this edit") }
             }
         )
@@ -1002,8 +1116,10 @@ private fun RiderNotesDesktopApp(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        if (dirty) {
+                        if (dirty && baseSnapshot != null) {
                             "This PC and the cloud both contain changes. Merge both is recommended and keeps independently created notes and Topic points."
+                        } else if (dirty) {
+                            "Your local changes were recovered. The original comparison copy is unavailable. You can explicitly choose which version to use."
                         } else {
                             "${observation?.message.orEmpty()}. Reload it before continuing so this PC shows the latest notes."
                         }
@@ -1025,24 +1141,36 @@ private fun RiderNotesDesktopApp(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = !dirty || baseSnapshot != null, onClick = {
                     val current = snapshot
                     val base = baseSnapshot
                     if (dirty && current != null && base != null) {
                         runCatching {
                             val cloud = BackupImporter.import(current.sourceZip)
+                            check(cloudRevision == null || cloud.syncManifest?.revisionId == cloudRevision.revisionId) {
+                                "The cloud changed again. Review the latest version before merging."
+                            }
+                            val cloudBase = BackupImporter.import(current.sourceZip)
+                            check(cloudBase.syncManifest?.revisionId == cloud.syncManifest?.revisionId &&
+                                cloudBase.sourceZipLastModified == cloud.sourceZipLastModified &&
+                                cloudBase.sourceZipLength == cloud.sourceZipLength) {
+                                "The cloud changed again while opening the comparison copy."
+                            }
                             val review = DesktopChangeSummaryBuilder.build(base, cloud)
-                            BackupMerger.keepBoth(base, current, cloud) to review
-                        }.onSuccess { (merged, review) ->
+                            Triple(BackupMerger.keepBoth(base, current, cloud), cloudBase, review)
+                        }.onSuccess { (merged, cloudBase, review) ->
                             DesktopChangeSummaryBuilder.rememberApplied(review)
                             snapshot = merged
-                            baseSnapshot = merged
+                            baseSnapshot = cloudBase
                             dirty = true
+                            val changedAt = localChangedAt ?: System.currentTimeMillis()
+                            localChangedAt = changedAt
+                            rememberPending(merged, changedAt)?.let { status = it }
                             showCloudChangeDialog = false
-                            publishNow(observation?.remoteRevision)
+                            publishNow(observation?.remoteRevision, reviewedCloudVersion = true)
                         }.onFailure { status = "Merge stopped safely: ${it.message}" }
                     } else {
-                        current?.sourceZip?.takeIf(File::isFile)?.let(::loadCloudOneAndMirror)
+                        current?.sourceZip?.takeIf(File::isFile)?.let { loadCloudOneAndMirror(it) }
                         showCloudChangeDialog = false
                         if (deferredMediaNoteRequest) {
                             deferredMediaNoteRequest = false
@@ -1056,7 +1184,7 @@ private fun RiderNotesDesktopApp(
                 Row {
                     if (dirty) {
                         TextButton(onClick = {
-                            snapshot?.sourceZip?.takeIf(File::isFile)?.let(::loadCloudOneAndMirror)
+                            snapshot?.sourceZip?.takeIf(File::isFile)?.let { loadCloudOneAndMirror(it, discardPending = true) }
                             showCloudChangeDialog = false
                             if (deferredMediaNoteRequest) {
                                 deferredMediaNoteRequest = false
@@ -1066,7 +1194,7 @@ private fun RiderNotesDesktopApp(
                         }) { Text("Use cloud") }
                         TextButton(onClick = {
                             showCloudChangeDialog = false
-                            publishNow(observation?.remoteRevision)
+                            publishNow(observation?.remoteRevision, reviewedCloudVersion = true)
                         }) { Text("Keep PC as base") }
                     } else if (!deferredMediaNoteRequest) {
                         TextButton(onClick = {
@@ -1236,18 +1364,7 @@ private fun RiderNotesDesktopApp(
                     enabled = DesktopUndoStore.canUndo(snapshot),
                     onClick = {
                         val current = snapshot ?: return@OutlinedButton
-                        runCatching { DesktopUndoStore.restore(current) }
-                            .onSuccess {
-                                snapshot = it
-                                dirty = undoReturnsDirty
-                                syncSucceeded = false
-                                status = if (dirty) {
-                                    "Previous edit undone — earlier local changes still need Sync now"
-                                } else {
-                                    "Previous edit undone — no local changes remain"
-                                }
-                            }
-                            .onFailure { status = "Undo failed safely: ${it.message}" }
+                        restoreUndo(current)
                     }
                 ) { Text("↶ Undo") }
                 Button(
@@ -1447,7 +1564,7 @@ private fun RiderNotesDesktopApp(
                                 }) { Text("Remove Cloud 2") }
                             }
                             OutlinedButton(
-                                enabled = snapshot != null || secondaryZipPath != null,
+                                enabled = snapshot != null || secondaryZipPath != null || DesktopDeviceIdentity.lastBackupPath() != null,
                                 onClick = { showRestoreSourceDialog = true }
                             ) { Text("Replace local from cloud…") }
                         }

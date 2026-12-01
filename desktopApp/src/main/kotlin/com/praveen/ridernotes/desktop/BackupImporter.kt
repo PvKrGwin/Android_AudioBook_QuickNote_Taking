@@ -14,7 +14,7 @@ object BackupImporter {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val safeName = zipFile.nameWithoutExtension.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val root = File(
-            File(System.getProperty("user.home"), "RiderNotesPC/imports"),
+            importsDirectory(),
             "${safeName}_${timestamp}_${UUID.randomUUID().toString().take(8)}"
         ).apply { mkdirs() }
         extractSafely(zipFile, root)
@@ -25,6 +25,11 @@ object BackupImporter {
 
     fun reload(snapshot: BackupSnapshot): BackupSnapshot =
         readExtracted(snapshot.sourceZip, snapshot.extractedRoot)
+
+    internal fun importsDirectory(): File = File(System.getProperty("user.home"), "RiderNotesPC/imports")
+
+    internal fun reopen(zipFile: File, root: File): BackupSnapshot =
+        readExtracted(zipFile, root)
 
     private fun readExtracted(zipFile: File, root: File): BackupSnapshot {
 
