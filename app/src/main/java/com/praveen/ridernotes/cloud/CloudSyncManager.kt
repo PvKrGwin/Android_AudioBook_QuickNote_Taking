@@ -250,7 +250,7 @@ object CloudSyncManager {
         schedule(context)
     }
 
-    fun enqueueNow(context: Context) {
+    fun enqueueNow(context: Context, replaceQueuedWork: Boolean = true) {
         val selectedMode = mode(context)
         if (destinationUri(context, Destination.PRIMARY) == null || selectedMode == Mode.OFF) return
         val request = OneTimeWorkRequestBuilder<CloudSyncWorker>()
@@ -259,7 +259,7 @@ object CloudSyncManager {
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
             IMMEDIATE_WORK,
-            ExistingWorkPolicy.REPLACE,
+            if (replaceQueuedWork) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             request
         )
         if (isNetworkReady(context, selectedMode)) {
@@ -606,5 +606,5 @@ object CloudSyncManager {
     private const val IMMEDIATE_WORK = "rider-notes-cloud-now"
     private const val FULL_BACKUP_NAME = "RiderNotes_Full_Backup.zip"
     private const val COMPLETION_CONFIRMATION_MS = 5_000L
-    private val SYNCED_EXTENSIONS = setOf("m4a", "json", "txt", "vtt", "srt")
+    private val SYNCED_EXTENSIONS = setOf("m4a", "wav", "json", "txt", "vtt", "srt")
 }

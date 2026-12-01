@@ -244,16 +244,42 @@ private fun RiderNotesDesktopApp(
     SideEffect { DesktopWriteGate.readOnly = cloudWriteLocked }
     DisposableEffect(Unit) { onDispose { DesktopWriteGate.readOnly = false } }
 
+    lateinit var syncBeforeCleanup: () -> Unit
+
     fun runStorageCleanup() {
-        val current = snapshot ?: return
+        val starting = snapshot ?: return
         if (storageBusy || !storageSettings.enabled) return
-        if (dirty || DesktopWriteGate.readOnly) {
-            storageStatus = "Waiting for Notes and Topics to sync. Local copies are safe."
+        if (DesktopWriteGate.readOnly) {
+            storageStatus = "Review the newer cloud version to continue. Local copies are safe."
             retryCleanupAt = System.currentTimeMillis() + 60_000
             return
         }
         storageBusy = true
         mediaScope.launch {
+            if (dirty) {
+                val ready = withContext(Dispatchers.IO) {
+                    DesktopMediaStorage.connectionAllowed() &&
+                        DesktopSyncMonitor.inspect(starting).health == DesktopSyncHealth.CURRENT
+                }
+                if (ready && storageSettings.enabled && snapshot === starting && dirty && !DesktopWriteGate.readOnly) {
+                    storageStatus = "Syncing pending changes before checking media. Keep your connection active."
+                    delay(100)
+                    if (storageSettings.enabled && snapshot === starting && dirty && !DesktopWriteGate.readOnly) {
+                        syncBeforeCleanup()
+                    }
+                } else {
+                    storageStatus = "Waiting for the selected connection and current cloud revision. Local copies are safe."
+                }
+            }
+            val current = snapshot
+            if (current == null || dirty || !storageSettings.enabled) {
+                if (dirty && storageStatus.startsWith("Syncing")) {
+                    storageStatus = "Cloud sync is incomplete. Local copies are safe."
+                }
+                retryCleanupAt = System.currentTimeMillis() + 60_000
+                storageBusy = false
+                return@launch
+            }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     DesktopMediaStorage.cleanup(
@@ -613,6 +639,8 @@ private fun RiderNotesDesktopApp(
                 tray.notify("Rider Notes sync incomplete", status)
             }
     }
+
+    syncBeforeCleanup = { publishNow() }
 
     fun configureCloudZip(destination: DesktopCloudDestination, file: File) {
         val absolute = file.absoluteFile

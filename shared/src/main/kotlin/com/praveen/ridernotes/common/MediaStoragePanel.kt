@@ -92,6 +92,7 @@ fun MediaStorageDialog(
                         OutlinedButton(enabled = draft.days < 7, onClick = { draft = draft.copy(days = draft.days + 1) }) { Text("+") }
                     }
                     Text("Eligible media was saved before ${draft.cutoffDate().format(DateTimeFormatter.ofPattern("d MMM yyyy"))}.")
+                    Text("Pending changes sync before cleanup.", style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(time, { time = it }, singleLine = true,
                         label = { Text("Daily cleanup time (24-hour)") },
                         supportingText = { Text("00:00 is midnight.") },

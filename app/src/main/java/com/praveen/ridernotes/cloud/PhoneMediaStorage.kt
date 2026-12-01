@@ -219,8 +219,8 @@ object PhoneMediaStorage {
             setStatus(context, "Waiting for the selected connection. Local copies are safe.")
             return false
         }
-        if (SyncRevisionStore.isDirty(context) || SyncRevisionStore.pendingRemote(context) != null) {
-            setStatus(context, "Waiting for Notes and Topics to sync. Local copies are safe.")
+        if (SyncRevisionStore.pendingRemote(context) != null) {
+            setStatus(context, "Review the newer cloud version to continue. Local copies are safe.")
             return false
         }
         val linked = CloudSyncManager.configuredDestinations(context)
@@ -228,19 +228,38 @@ object PhoneMediaStorage {
             setStatus(context, "Link a cloud folder to free up space.")
             return true
         }
+        val unsupported = linked.firstOrNull { (_, uri) ->
+            val authority = uri.authority.orEmpty()
+            !authority.startsWith("com.google.android.apps.docs.") && !authority.startsWith("com.microsoft.skydrive.")
+        }
+        if (unsupported != null) {
+            setStatus(context, "${unsupported.first.label} needs a direct Drive or OneDrive link for verification. Local copies are safe.")
+            return true
+        }
+        val cloud = CloudSyncManager.status(context)
+        if (SyncRevisionStore.isDirty(context) || cloud.syncState in setOf(
+                CloudSyncManager.SyncState.QUEUED, CloudSyncManager.SyncState.SYNCING,
+                CloudSyncManager.SyncState.OFFLINE_PENDING, CloudSyncManager.SyncState.FAILED
+            )) {
+            if (cloud.mode == CloudSyncManager.Mode.OFF || cloud.destinationName == null) {
+                setStatus(context, "Enable Cloud 1 sync to protect pending changes. Local copies are safe.")
+                return false
+            }
+            if (cloud.syncState !in setOf(
+                    CloudSyncManager.SyncState.QUEUED,
+                    CloudSyncManager.SyncState.SYNCING,
+                    CloudSyncManager.SyncState.OFFLINE_PENDING
+                )) {
+                CloudSyncManager.enqueueNow(context, replaceQueuedWork = false)
+            }
+            setStatus(context, "Syncing pending changes before checking media. Keep your connection active.")
+            return false
+        }
         val head = SyncRevisionStore.lastSyncedRevision(context) ?: run {
             setStatus(context, "Sync a cloud backup first. Local copies are safe.")
             return false
         }
-        val locations = linked.map { (destination, uri) ->
-            // A local SAF folder may be fed by another sync client. Its bytes alone
-            // cannot prove that the provider received the file.
-            if (uri.authority.orEmpty().let {
-                    !it.startsWith("com.google.android.apps.docs.") && !it.startsWith("com.microsoft.skydrive.")
-                }) {
-                setStatus(context, "${destination.label} needs a direct Drive or OneDrive link for verification. Local copies are safe.")
-                return true
-            }
+        val locations = linked.map { (destination, _) ->
             val root = CloudSyncManager.destinationDocument(context, destination)
                 ?: return false
             if (CloudSyncManager.remoteRevision(context, destination)?.revisionId != head) {
