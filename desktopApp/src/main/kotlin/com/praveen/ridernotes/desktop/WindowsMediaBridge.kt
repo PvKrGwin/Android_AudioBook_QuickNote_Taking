@@ -117,9 +117,11 @@ object WindowsMediaBridge {
         ${'$'}props = Await (${ '$' }session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
         ${'$'}timeline = ${'$'}session.GetTimelineProperties()
         ${'$'}paused = ${'$'}false
-        if (${'$'}session.GetPlaybackInfo().PlaybackStatus.ToString() -eq 'Playing') {
-          ${'$'}paused = Await (${'$'}session.TryPauseAsync()) ([bool])
-        }
+        try {
+          if (${'$'}session.GetPlaybackInfo().PlaybackStatus.ToString() -eq 'Playing') {
+            ${'$'}paused = Await (${'$'}session.TryPauseAsync()) ([bool])
+          }
+        } catch { ${'$'}paused = ${'$'}false }
         ${'$'}browserUrl = ${'$'}null
         ${'$'}browserTitle = ${'$'}null
         try {

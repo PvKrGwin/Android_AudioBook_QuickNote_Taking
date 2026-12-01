@@ -1204,35 +1204,48 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun exportPendingNotes(destination: android.net.Uri) {
-        try {
-            contentResolver.openOutputStream(destination)?.use { stream ->
-                ZipOutputStream(stream).use { zip ->
-                    val added = mutableSetOf<String>()
-                    pendingExportNotes.forEach { note ->
-                        val parent = note.audioFile.parentFile ?: return@forEach
-                        val base = note.audioFile.nameWithoutExtension
-                        listOf(note.audioFile.extension.lowercase(), "json", "txt", "vtt", "srt").distinct().forEach { extension ->
-                            val file = File(parent, "$base.$extension")
-                            if (extension == "txt" && added.add("$base.txt")) {
-                                zip.putNextEntry(ZipEntry("$base.txt"))
-                                zip.write(exportText(note).toByteArray(Charsets.UTF_8))
-                                zip.closeEntry()
-                            } else if ((file.isFile || PhoneMediaStorage.isCloudOnly(this, file)) && added.add(file.name)) {
-                                zip.putNextEntry(ZipEntry(file.name))
-                                PhoneMediaStorage.obtain(this, file).inputStream().use { it.copyTo(zip) }
-                                zip.closeEntry()
+        val selected = pendingExportNotes
+        pendingExportNotes = emptyList()
+        if (selected.isEmpty()) return
+        backupStatus.value = "Preparing export…"
+        Thread {
+            val result = runCatching {
+                val staged = File.createTempFile("rider-note-export-", ".zip", cacheDir)
+                try {
+                    ZipOutputStream(staged.outputStream().buffered()).use { zip ->
+                        val added = mutableSetOf<String>()
+                        selected.forEach { note ->
+                            val parent = note.audioFile.parentFile ?: return@forEach
+                            val base = note.audioFile.nameWithoutExtension
+                            val extensions = listOf(note.audioFile.extension.lowercase(), "json", "txt", "vtt", "srt")
+                            extensions.distinct().forEach { extension ->
+                                val file = File(parent, "$base.$extension")
+                                if (extension == "txt" && added.add("$base.txt")) {
+                                    zip.putNextEntry(ZipEntry("$base.txt"))
+                                    zip.write(exportText(note).toByteArray(Charsets.UTF_8))
+                                    zip.closeEntry()
+                                } else if ((file.isFile || PhoneMediaStorage.isCloudOnly(this, file)) && added.add(file.name)) {
+                                    zip.putNextEntry(ZipEntry(file.name))
+                                    PhoneMediaStorage.obtain(this, file).inputStream().use { it.copyTo(zip) }
+                                    zip.closeEntry()
+                                }
                             }
                         }
                     }
+                    contentResolver.openOutputStream(destination)?.use { stream ->
+                        staged.inputStream().use { it.copyTo(stream) }
+                    } ?: error("The export destination could not be opened.")
+                } finally {
+                    staged.delete()
                 }
-            } ?: error("Google Drive destination could not be opened")
-            backupStatus.value =
-                "Exported ${pendingExportNotes.size} note(s). Google Drive will sync the backup."
-        } catch (error: Exception) {
-            backupStatus.value = "Export failed: ${error.javaClass.simpleName}"
-        } finally {
-            pendingExportNotes = emptyList()
-        }
+            }
+            runOnUiThread {
+                backupStatus.value = result.fold(
+                    onSuccess = { "Exported ${selected.size} note(s)." },
+                    onFailure = { "Export failed. ${it.message ?: "Try again."}" }
+                )
+            }
+        }.start()
     }
 
     private fun requestImport() {

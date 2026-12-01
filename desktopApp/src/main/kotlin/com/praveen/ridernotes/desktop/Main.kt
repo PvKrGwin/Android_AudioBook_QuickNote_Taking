@@ -1100,6 +1100,7 @@ private fun RiderNotesDesktopApp(
     }
 
     if (showMediaNoteDialog) {
+        var showMediaDetails by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!recordingMediaNote && capturedAudio == null) closeMediaNote() },
             title = { Text("Add media note") },
@@ -1132,22 +1133,26 @@ private fun RiderNotesDesktopApp(
                     }
                     if (recordingMediaNote) Text("Recording microphone…", color = MaterialTheme.colorScheme.error)
                     if (capturedAudio != null) Text("Audio captured. Save note to keep it.")
-                    OutlinedTextField(mediaTitle, { mediaTitle = it }, label = { Text("Book / course / video title") })
-                    OutlinedTextField(mediaSource, { mediaSource = it }, label = { Text("Source app") })
-                    OutlinedTextField(mediaAuthor, { mediaAuthor = it }, label = { Text("Author / channel") })
-                    OutlinedTextField(mediaModule, { mediaModule = it }, label = { Text("Module (optional)") })
-                    OutlinedTextField(mediaChapter, { mediaChapter = it }, label = { Text("Chapter / episode (optional)") })
-                    OutlinedTextField(
-                        mediaPosition,
-                        { mediaPosition = it },
-                        label = { Text("Media position (mm:ss or hh:mm:ss)") }
-                    )
-                    OutlinedTextField(
-                        mediaSourceUrl,
-                        { mediaSourceUrl = it },
-                        label = { Text("Source link (optional, verify before saving)") }
-                    )
-                    OutlinedTextField(mediaNoteText, { mediaNoteText = it }, label = { Text("Your note") })
+                    OutlinedTextField(mediaTitle, { mediaTitle = it }, Modifier.fillMaxWidth(),
+                        label = { Text("Book, course or video title") })
+                    OutlinedTextField(mediaNoteText, { mediaNoteText = it }, Modifier.fillMaxWidth(),
+                        label = { Text(if (capturedAudio == null) "Your note" else "Written note (optional)") },
+                        minLines = 2)
+                    val capturedContext = listOf(mediaSource, mediaPosition).filter(String::isNotBlank).joinToString(" · ")
+                    if (capturedContext.isNotEmpty()) Text(capturedContext, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { showMediaDetails = !showMediaDetails }) {
+                        Text(if (showMediaDetails) "Hide media details" else "Edit media details")
+                    }
+                    if (showMediaDetails) {
+                        OutlinedTextField(mediaSource, { mediaSource = it }, label = { Text("Source app") })
+                        OutlinedTextField(mediaAuthor, { mediaAuthor = it }, label = { Text("Author / channel") })
+                        OutlinedTextField(mediaModule, { mediaModule = it }, label = { Text("Module (optional)") })
+                        OutlinedTextField(mediaChapter, { mediaChapter = it }, label = { Text("Chapter / episode (optional)") })
+                        OutlinedTextField(mediaPosition, { mediaPosition = it },
+                            label = { Text("Media position (mm:ss or hh:mm:ss)") })
+                        OutlinedTextField(mediaSourceUrl, { mediaSourceUrl = it },
+                            label = { Text("Source link (optional)") })
+                    }
                 }
             },
             confirmButton = {
