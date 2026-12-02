@@ -38,7 +38,9 @@ internal fun DesktopScrollColumn(
         modifier,
         label,
         state.canScrollBackward || state.canScrollForward,
-        scrollbar = { VerticalScrollbar(it, rememberScrollbarAdapter(state), style = desktopScrollbarStyle()) }
+        scrollbar = {
+            VerticalScrollbar(adapter = rememberScrollbarAdapter(state), modifier = it, style = desktopScrollbarStyle())
+        }
     ) { viewport ->
         Column(viewport.verticalScroll(state).then(contentModifier), verticalArrangement, content = content)
     }
@@ -56,7 +58,9 @@ internal fun DesktopLazyColumn(
         modifier,
         label,
         state.canScrollBackward || state.canScrollForward,
-        scrollbar = { VerticalScrollbar(it, rememberScrollbarAdapter(state), style = desktopScrollbarStyle()) }
+        scrollbar = {
+            VerticalScrollbar(adapter = rememberScrollbarAdapter(state), modifier = it, style = desktopScrollbarStyle())
+        }
     ) { viewport ->
         LazyColumn(viewport, state = state, verticalArrangement = verticalArrangement, content = content)
     }
