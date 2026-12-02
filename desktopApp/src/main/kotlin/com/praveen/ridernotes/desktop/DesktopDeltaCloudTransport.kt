@@ -33,7 +33,6 @@ object DesktopDeltaCloudTransport {
         val canonical = entries.map { it.copy(pendingUpload = false) }
         val primaryRoot = snapshot.sourceZip.absoluteFile.parentFile
             ?: error("Cloud 1 folder is unavailable")
-        val initializingStore = !File(primaryRoot, INDEX_FILE).isFile
         val primaryStats = if (primaryAlreadyCurrent) {
             0 to 0
         } else {
@@ -41,8 +40,7 @@ object DesktopDeltaCloudTransport {
                 primaryRoot,
                 snapshot,
                 entries,
-                manifest,
-                initializingStore
+                manifest
             )
         }
         var secondaryRepaired = false
@@ -114,36 +112,32 @@ object DesktopDeltaCloudTransport {
         cloudRoot: File,
         snapshot: BackupSnapshot,
         entries: List<DesktopDeltaJournal.Entry>,
-        manifest: SyncManifest,
-        initializingStore: Boolean
+        manifest: SyncManifest
     ): Pair<Int, Int> {
         cloudRoot.mkdirs()
         val objects = File(cloudRoot, OBJECT_DIRECTORY).apply { mkdirs() }
-        val checkpointRevisionIds = if (initializingStore) {
-            checkpointRevisionIds(snapshot.sourceZip, entries)
-        } else emptySet()
+        val missingObjects = entries.filter { entry ->
+            val revision = entry.revision
+            revision.operation == DeltaOperation.UPSERT &&
+                revision.sha256 != null && revision.relativePath != null &&
+                !File(objects, objectName(revision)).let { it.isFile && it.length() == revision.sizeBytes }
+        }
+        val checkpointRevisions = checkpointRevisionIds(snapshot.sourceZip, missingObjects, pendingOnly = false)
         var uploaded = 0
-        var unchanged = 0
-        entries.asSequence()
-            .filter(DesktopDeltaJournal.Entry::pendingUpload)
-            .map(DesktopDeltaJournal.Entry::revision)
-            .filter {
-                it.operation == DeltaOperation.UPSERT &&
-                    it.sha256 != null && it.relativePath != null
+        missingObjects.forEach { entry ->
+            val revision = entry.revision
+            if (revision.revisionId !in checkpointRevisions) {
+                val source = localFile(snapshot, revision)?.takeIf { objectMatches(it, revision) }
+                    ?: error("Cloud media is missing and no matching local copy is available: ${revision.relativePath}")
+                atomicCopy(source, File(objects, objectName(revision)))
+                uploaded += 1
             }
-            .forEach { revision ->
-                val target = File(objects, objectName(revision))
-                if (target.isFile && target.length() == revision.sizeBytes) {
-                    unchanged += 1
-                } else if (revision.revisionId in checkpointRevisionIds) {
-                    unchanged += 1
-                } else {
-                    val source = localFile(snapshot, revision)
-                        ?: error("Local delta file is missing: ${revision.relativePath}")
-                    atomicCopy(source, target)
-                    uploaded += 1
-                }
-            }
+        }
+        val uploadedPending = missingObjects.count { it.pendingUpload && it.revision.revisionId !in checkpointRevisions }
+        val unchanged = entries.count {
+            it.pendingUpload && it.revision.operation == DeltaOperation.UPSERT &&
+                it.revision.sha256 != null && it.revision.relativePath != null
+        } - uploadedPending
         DesktopDeltaJournal.write(
             File(cloudRoot, INDEX_FILE),
             entries.map { it.copy(pendingUpload = false) }
@@ -264,7 +258,7 @@ object DesktopDeltaCloudTransport {
         entries: List<DesktopDeltaJournal.Entry>,
         pendingOnly: Boolean = true
     ): Set<String> {
-        if (!zip.isFile) return emptySet()
+        if (entries.isEmpty() || !zip.isFile) return emptySet()
         return ZipFile(zip).use { archive ->
             entries.asSequence()
                 .filter { !pendingOnly || it.pendingUpload }

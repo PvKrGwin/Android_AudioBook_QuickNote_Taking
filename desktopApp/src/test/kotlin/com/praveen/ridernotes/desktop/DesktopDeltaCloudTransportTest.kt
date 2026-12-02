@@ -61,6 +61,32 @@ class DesktopDeltaCloudTransportTest {
     }
 
     @Test
+    fun publishingRepairsMissingPreviouslySyncedRecording() {
+        val cloud = createTempDirectory("rider-missing-recording-").toFile()
+        val zip = File(cloud, "RiderNotes_Full_Backup.zip")
+        ZipOutputStream(zip.outputStream()).use { output ->
+            output.entry("library.json", """{"version":2,"groups":[],"items":[],"placements":[],"colorLegend":{}}""")
+            output.entry("recordings/n1.json", """{"recordedAtEpochMs":1,"title":"Test","sourceApp":"Standalone"}""")
+            output.entry("recordings/n1.wav", "checkpoint audio")
+        }
+        val snapshot = BackupImporter.import(zip)
+        val audio = File(snapshot.extractedRoot, "recordings/n1.wav")
+        audio.writeText("new PC recording bytes")
+        val published = BackupPublisher.publishDetailed(snapshot).snapshot
+        val objectFile = File(cloud, "${DesktopDeltaCloudTransport.OBJECT_DIRECTORY}/${sha256(audio)}.wav")
+        assertTrue(objectFile.delete())
+        assertTrue(DesktopDeltaJournal.reconcile(published).none { it.pendingUpload })
+
+        BackupPublisher.publishDetailed(published)
+
+        assertEquals("new PC recording bytes", objectFile.readText())
+        assertEquals(
+            sha256(File(cloud, DesktopDeltaCloudTransport.INDEX_FILE)),
+            BackupPublisher.remoteManifestFor(zip)?.deltaIndexSha256
+        )
+    }
+
+    @Test
     fun secondaryFailureIsReportedWhilePrimaryStoreRemainsAvailable() {
         val root = createTempDirectory("rider-partial-cloud-").toFile()
         val primary = File(root, "primary").apply { mkdirs() }
