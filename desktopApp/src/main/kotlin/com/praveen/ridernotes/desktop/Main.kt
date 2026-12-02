@@ -26,13 +26,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -1383,7 +1380,9 @@ private fun RiderNotesDesktopApp(
             onDismissRequest = { if (!recordingMediaNote && capturedAudio == null) closeMediaNote() },
             title = { Text("Add media note") },
             text = {
-                Column(Modifier.heightIn(max = 510.dp).verticalScroll(rememberScrollState()),
+                DesktopScrollColumn(
+                    label = "Media note scrollbar",
+                    modifier = Modifier.heightIn(max = 510.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     mediaNoteError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (cloudWriteLocked) Text("Resolve the newer cloud version to save. Your draft is still here.")
@@ -1648,7 +1647,11 @@ private fun RiderNotesDesktopApp(
                     OutlinedButton(onClick = { showLastApplied = true }) { Text("Last applied cloud update") }
                 }
                 SelectionContainer {
-                    Column(Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) {
+                    DesktopScrollColumn(
+                        label = "Backup and cloud scrollbar",
+                        modifier = Modifier.heightIn(max = 275.dp),
+                        contentModifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
                         Text("Current ZIP: ${snapshot?.sourceZip?.absolutePath ?: "No backup ZIP selected"}", fontSize = 12.sp)
                         Text(
                             "Cloud 2 mirror: ${secondaryZipPath ?: "Not configured"}",
@@ -1967,7 +1970,10 @@ private fun NotesScreen(
             Column(Modifier.fillMaxSize().padding(7.dp)) {
                 Text("Media folders", fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                DesktopScrollColumn(
+                    label = "Media folders scrollbar",
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
                     grouped.forEach { (source, sourceNotes) ->
                         val expanded = source in expandedSources
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2042,7 +2048,12 @@ private fun NotesScreen(
                     ) { Text("🗑 Delete") }
                 }
             }
-            LazyColumn(Modifier.fillMaxSize(), state = notesListState, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            DesktopLazyColumn(
+                label = "Notes scrollbar",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                state = notesListState,
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
                 items(visibleNotes, key = { it.id }) { note ->
                     val goToSource = {
                                 selectedSource = note.sourceApp
@@ -2367,7 +2378,7 @@ private fun TopicFolderPickerDialog(
                         Text(if (current == null) "+ New main folder" else "+ New subfolder")
                     }
                 }
-                LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                DesktopLazyColumn(label = "Topic folder picker scrollbar", modifier = Modifier.heightIn(max = 300.dp)) {
                     items(children, key = { it.id }) { group ->
                         TextButton(
                             onClick = { currentGroupId = group.id },
@@ -2557,7 +2568,7 @@ private fun TopicsScreen(
                             Text(if (alreadyLinkedHere) "Already linked here" else "Link to this folder")
                         }
                     }
-                    LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                    DesktopLazyColumn(label = "Topic link picker scrollbar", modifier = Modifier.heightIn(max = 300.dp)) {
                         items(children, key = { it.id }) { group ->
                             TextButton(
                                 onClick = { linkPickerGroupId = group.id },
@@ -2867,8 +2878,9 @@ private fun TopicsScreen(
             onDismissRequest = { pointDialogMode = null; pointNotes = "" },
             title = { Text(if (mode == "TEXT") "New text point" else "New link point") },
             text = {
-                Column(
-                    modifier = Modifier.heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
+                DesktopScrollColumn(
+                    label = "Topic editor scrollbar",
+                    modifier = Modifier.heightIn(max = 620.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(pointTitle, { pointTitle = it }, label = { Text("Title") })
@@ -2931,7 +2943,10 @@ private fun TopicsScreen(
                     }) { Text("+ Folder") }
                 }
                 Spacer(Modifier.height(4.dp))
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                DesktopScrollColumn(
+                    label = "Topic folders scrollbar",
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
                     filteredVisibleGroups.forEach { (group, depth) ->
                         val hasChildren = filteredGroups.any { it.parentId == group.id }
                         Row(
@@ -3148,7 +3163,11 @@ private fun TopicsScreen(
             }
             }
             Spacer(Modifier.height(6.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            DesktopLazyColumn(
+                label = "Topic points scrollbar",
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
                 itemsIndexed(placements, key = { _, placement -> placement.id }) { index, placement ->
                     itemById[placement.itemId]?.let { item ->
                         val linkedNote = item.target?.let { target ->
@@ -3403,8 +3422,9 @@ private fun TopicPointCard(
             onDismissRequest = { showEditDialog = false },
             title = { Text("Edit Topic point") },
             text = {
-                Column(
-                    modifier = Modifier.heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
+                DesktopScrollColumn(
+                    label = "Topic point editor scrollbar",
+                    modifier = Modifier.heightIn(max = 620.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
@@ -3780,11 +3800,11 @@ private fun PlaybackTranscript(
     followPlayback: Boolean
 ) {
     if (segments.isEmpty()) {
-        Column(
-            Modifier.fillMaxWidth().heightIn(max = 220.dp)
-                .verticalScroll(rememberScrollState())
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(8.dp)
+        DesktopScrollColumn(
+            label = "Transcript scrollbar",
+            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                .background(MaterialTheme.colorScheme.surface),
+            contentModifier = Modifier.padding(8.dp)
         ) {
             Text(transcript)
         }
@@ -3797,7 +3817,8 @@ private fun PlaybackTranscript(
     LaunchedEffect(activeIndex, followPlayback) {
         if (followPlayback) listState.animateScrollToItem(activeIndex)
     }
-    LazyColumn(
+    DesktopLazyColumn(
+        label = "Transcript scrollbar",
         state = listState,
         modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
             .background(MaterialTheme.colorScheme.surface)
@@ -3843,8 +3864,10 @@ private fun highlightedSegment(
 
 @Composable
 private fun UserManualScreen() {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+    DesktopScrollColumn(
+        label = "User manual scrollbar",
+        modifier = Modifier.fillMaxSize(),
+        contentModifier = Modifier.padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         ManualSection(
