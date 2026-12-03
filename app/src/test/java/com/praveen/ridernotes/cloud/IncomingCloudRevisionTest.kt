@@ -1,6 +1,10 @@
 package com.praveen.ridernotes.cloud
 
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -36,6 +40,25 @@ class IncomingCloudRevisionTest {
         val matching = DeltaCloudTransport.parsePublishedIndex(newIndex, newHash)
         assertEquals(listOf(pcRecording), PendingChangeSummaryBuilder.incomingEntries(emptyList(), matching))
         assertEquals(emptyList<DeltaChangeJournal.Entry>(), PendingChangeSummaryBuilder.incomingEntries(matching, matching))
+    }
+
+    @Test
+    fun downloadedRecordingMustMatchBothPublishedSizeAndChecksum() {
+        val audio = "correct WAV".toByteArray()
+        val revision = pcRecording.revision.copy(
+            sizeBytes = audio.size.toLong(),
+            sha256 = DeltaContentHash.sha256("correct WAV")
+        )
+        val output = ByteArrayOutputStream()
+
+        assertTrue(DeltaCloudTransport.copyMatchingObject(audio.inputStream(), output, revision))
+        assertArrayEquals(audio, output.toByteArray())
+        assertFalse(DeltaCloudTransport.copyMatchingObject(
+            "changed WAV".byteInputStream(), ByteArrayOutputStream(), revision
+        ))
+        assertFalse(DeltaCloudTransport.copyMatchingObject(
+            audio.inputStream(), ByteArrayOutputStream(), revision.copy(sizeBytes = revision.sizeBytes!! + 1)
+        ))
     }
 
     @Test

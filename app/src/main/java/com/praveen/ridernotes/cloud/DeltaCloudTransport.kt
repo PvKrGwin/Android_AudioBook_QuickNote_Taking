@@ -22,6 +22,8 @@ import java.util.zip.ZipOutputStream
  */
 internal class CloudRevisionNotReady(message: String) : IOException(message)
 
+internal class CloudRecordingUnavailable(val relativePath: String, message: String) : IOException(message)
+
 object DeltaCloudTransport {
     const val INDEX_FILE = "RiderNotes_Delta_Index.json"
     const val OBJECT_DIRECTORY = "RiderNotes_Delta_Objects"
@@ -188,7 +190,8 @@ object DeltaCloudTransport {
         backup: File,
         revision: CloudRevision?,
         entries: List<DeltaChangeJournal.Entry>?,
-        keepEvictedMedia: Boolean = false
+        keepEvictedMedia: Boolean = false,
+        downloadedRecordings: Map<String, Uri> = emptyMap()
     ): File {
         if (entries == null) return backup
         val tempRoot = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "delta-overlay-").toFile()
@@ -206,7 +209,10 @@ object DeltaCloudTransport {
                 }
             }
             applyTopicPayloads(tempRoot, entries.map(DeltaChangeJournal.Entry::revision))
-            applyFileObjects(context, root, tempRoot, entries.map(DeltaChangeJournal.Entry::revision), keepEvictedMedia)
+            applyFileObjects(
+                context, root, tempRoot, entries.map(DeltaChangeJournal.Entry::revision),
+                keepEvictedMedia, downloadedRecordings
+            )
             File(tempRoot, DeltaChangeJournal.FILE_NAME).writeText(
                 DeltaChangeJournal.encode(entries.map { it.copy(pendingUpload = false) })
             )
@@ -264,12 +270,13 @@ object DeltaCloudTransport {
         cloudRoot: DocumentFile,
         extractedRoot: File,
         revisions: List<DeltaEntityRevision>,
-        keepEvictedMedia: Boolean
+        keepEvictedMedia: Boolean,
+        downloadedRecordings: Map<String, Uri>
     ) {
         val objects = cloudRoot.findFile(OBJECT_DIRECTORY)
         revisions.filter { it.relativePath != null }.forEach { revision ->
-            val relative = archivePath(revision.relativePath ?: return@forEach)
-            val target = File(extractedRoot, relative).canonicalFile
+            val path = revision.relativePath ?: return@forEach
+            val target = File(extractedRoot, archivePath(path)).canonicalFile
             require(target.path.startsWith(extractedRoot.canonicalPath + File.separator))
             if (revision.operation == DeltaOperation.DELETE) {
                 target.delete()
@@ -285,19 +292,73 @@ object DeltaCloudTransport {
             ) {
                 return@forEach
             }
-            val source = objects?.findFile(objectName(revision))
-                ?: throw CloudRevisionNotReady("A cloud file is still syncing (${target.name}). Wait for Drive to finish, then retry.")
-            DeviceStorage.writeAtomically(target, revision.sizeBytes) { output ->
-                val digest = MessageDigest.getInstance("SHA-256")
-                val input = context.contentResolver.openInputStream(source.uri)
-                    ?: throw CloudRevisionNotReady("A cloud file could not be opened (${target.name}). Please retry.")
-                val bytes = input.use { it.copyTo(DigestOutputStream(output, digest)) }
-                val hash = digest.digest().joinToString("") { "%02x".format(it) }
-                if (bytes != revision.sizeBytes || hash != revision.sha256) {
-                    throw CloudRevisionNotReady("A cloud file has not finished syncing (${target.name}). Please retry.")
+            val selected = downloadedRecordings[path].takeIf {
+                revision.kind == DeltaEntityKind.RECORDING_AUDIO
+            }
+            val source = selected ?: findPublishedObject(context, cloudRoot, objects, objectName(revision))
+            val input = source?.let {
+                runCatching { context.contentResolver.openInputStream(it) }.getOrNull()
+            } ?: throw unavailableFile(revision, selected != null)
+            input.use {
+                DeviceStorage.writeAtomically(target, revision.sizeBytes) { output ->
+                    if (!copyMatchingObject(it, output, revision)) {
+                        throw unavailableFile(revision, selected != null)
+                    }
                 }
             }
         }
+    }
+
+    private fun findPublishedObject(
+        context: Context,
+        root: DocumentFile,
+        objects: DocumentFile?,
+        name: String
+    ): Uri? {
+        objects?.findFile(name)?.let { return it.uri }
+        val resolver = context.contentResolver
+        runCatching { resolver.refresh(objects?.uri ?: root.uri, null, null) }
+        val folder = objects ?: root.findFile(OBJECT_DIRECTORY) ?: return null
+        return runCatching {
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                folder.uri, DocumentsContract.getDocumentId(folder.uri)
+            )
+            val columns = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+            )
+            resolver.query(children, columns, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(1) == name) {
+                        return@use DocumentsContract.buildDocumentUriUsingTree(folder.uri, cursor.getString(0))
+                    }
+                }
+                null
+            }
+        }.getOrNull() ?: folder.findFile(name)?.uri
+    }
+
+    private fun unavailableFile(revision: DeltaEntityRevision, selected: Boolean): IOException {
+        val path = requireNotNull(revision.relativePath)
+        val name = path.substringAfterLast('/')
+        return if (revision.kind == DeltaEntityKind.RECORDING_AUDIO) {
+            val reason = if (selected) "The selected file could not be verified for $name."
+            else "Android could not read $name from the linked cloud folder."
+            CloudRecordingUnavailable(path, "$reason You can select the original downloaded recording and retry.")
+        } else {
+            CloudRevisionNotReady("A cloud file could not be read or verified ($name). Wait for Drive to finish, then retry.")
+        }
+    }
+
+    internal fun copyMatchingObject(
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+        revision: DeltaEntityRevision
+    ): Boolean {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val bytes = input.copyTo(DigestOutputStream(output, digest))
+        val hash = digest.digest().joinToString("") { "%02x".format(it) }
+        return bytes == revision.sizeBytes && hash == revision.sha256
     }
 
     private fun localFile(context: Context, revision: DeltaEntityRevision): File? {

@@ -494,7 +494,8 @@ object CloudSyncManager {
         context: Context,
         destination: Destination = Destination.PRIMARY,
         keepEvictedMedia: Boolean = false,
-        expectedRevisionId: String? = null
+        expectedRevisionId: String? = null,
+        downloadedRecordings: Map<String, Uri> = emptyMap()
     ): File? {
         val treeUri = destinationUri(context, destination) ?: return null
         val folder = DocumentFile.fromTreeUri(context, treeUri) ?: return null
@@ -522,7 +523,9 @@ object CloudSyncManager {
             if (revision != null && remoteRevision(context, destination) != revision) {
                 throw CloudRevisionNotReady("The cloud version changed while downloading. Check for the latest version and retry.")
             }
-            DeltaCloudTransport.overlayRemoteOnBackup(context, folder, target, revision, index, keepEvictedMedia).also {
+            DeltaCloudTransport.overlayRemoteOnBackup(
+                context, folder, target, revision, index, keepEvictedMedia, downloadedRecordings
+            ).also {
                 if (revision != null && remoteRevision(context, destination) != revision) {
                     throw CloudRevisionNotReady("The cloud version changed while preparing the restore. Please retry.")
                 }

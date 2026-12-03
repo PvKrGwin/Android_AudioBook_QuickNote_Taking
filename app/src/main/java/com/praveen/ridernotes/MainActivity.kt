@@ -26,6 +26,7 @@ import android.media.session.PlaybackState
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -98,6 +99,7 @@ import com.praveen.ridernotes.cloud.CloudSyncManager
 import com.praveen.ridernotes.cloud.CloudRevision
 import com.praveen.ridernotes.cloud.PendingChangeSummaryBuilder
 import com.praveen.ridernotes.cloud.CloudRevisionNotReady
+import com.praveen.ridernotes.cloud.CloudRecordingUnavailable
 import com.praveen.ridernotes.common.TranscriptEditor
 import com.praveen.ridernotes.common.ChangeDetails
 import com.praveen.ridernotes.cloud.PendingChangeSummary
@@ -221,6 +223,23 @@ class MainActivity : ComponentActivity() {
     ) { source ->
         if (source != null) importBackup(source)
     }
+    private val downloadedRecordingLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { source ->
+        val requested = requestedCloudRecording
+        requestedCloudRecording = null
+        if (source != null && requested != null && cloudResolutionProgress.value == null) {
+            val revision = cloudConflict.value ?: SyncRevisionStore.pendingRemote(this)
+            if (revision != null && revision.revisionId == requested.first) {
+                if (downloadedRecordingsRevision != revision.revisionId) downloadedRecordings.clear()
+                downloadedRecordingsRevision = revision.revisionId
+                downloadedRecordings[requested.second] = source
+                cloudConflict.value = revision
+                resolveCloudRevision(revision, merge = true, preview = null)
+            }
+        }
+    }
+
     private val cloudFolderLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { destination ->
@@ -377,7 +396,8 @@ class MainActivity : ComponentActivity() {
                     var incomingError by remember(revision.revisionId) { mutableStateOf<String?>(null) }
                     var refreshPreview by remember(revision.revisionId) { mutableStateOf(0) }
                     val progress = cloudResolutionProgress.value
-                    val resolutionError = cloudResolutionError.value?.takeIf { it.first == revision.revisionId }?.second
+                    val resolutionFailure = cloudResolutionError.value?.takeIf { it.revisionId == revision.revisionId }
+                    val resolutionError = resolutionFailure?.message
                     LaunchedEffect(showIncoming, revision.revisionId, refreshPreview, progress == null) {
                         if (!showIncoming || progress != null) return@LaunchedEffect
                         incomingError = null
@@ -411,6 +431,12 @@ class MainActivity : ComponentActivity() {
                                 }
                                 if (resolutionError != null) {
                                     Text(resolutionError, color = MaterialTheme.colorScheme.error)
+                                    resolutionFailure?.missingRecording?.let { path ->
+                                        TextButton(enabled = progress == null, onClick = {
+                                            requestedCloudRecording = revision.revisionId to path
+                                            downloadedRecordingLauncher.launch(arrayOf("*/*"))
+                                        }) { Text("Choose downloaded recording and merge") }
+                                    }
                                     TextButton(enabled = progress == null, onClick = { cloudConflict.value = null }) {
                                         Text("Review later")
                                     }
@@ -531,10 +557,17 @@ class MainActivity : ComponentActivity() {
 
     private fun resolveCloudRevision(revision: CloudRevision, merge: Boolean, preview: PendingChangeSummary?) {
         if (cloudResolutionProgress.value != null) return
+        val supplied = if (downloadedRecordingsRevision == revision.revisionId) {
+            downloadedRecordings.toMap()
+        } else {
+            downloadedRecordings.clear()
+            emptyMap()
+        }
         if (!merge) stopNotePlayback()
         runCloudResolution(revision, "Downloading and verifying the cloud version…") { progress ->
             val remote = CloudSyncManager.downloadRemoteFullBackup(
-                this, keepEvictedMedia = !merge, expectedRevisionId = revision.revisionId
+                this, keepEvictedMedia = !merge, expectedRevisionId = revision.revisionId,
+                downloadedRecordings = supplied
             ) ?: throw CloudRevisionNotReady("The cloud backup ZIP is unavailable. Wait for Drive to finish syncing, then retry.")
             try {
                 val stagedRevision = SyncRevisionStore.revisionInside(remote)?.takeIf { it.revisionId == revision.revisionId }
@@ -582,6 +615,8 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 cloudResolutionProgress.value = null
                 result.onSuccess {
+                    downloadedRecordings.clear()
+                    downloadedRecordingsRevision = null
                     cloudConflict.value = null
                     backupStatus.value = it
                     refreshSavedNotes()
@@ -591,7 +626,9 @@ class MainActivity : ComponentActivity() {
                         PhoneStorageFeedback.report(this, error)
                         DeviceStorage.retry
                     } else error.message?.takeIf(String::isNotBlank) ?: "The cloud update could not be applied. Please retry."
-                    cloudResolutionError.value = revision.revisionId to message
+                    val missingRecording = (error as? CloudRecordingUnavailable)?.relativePath
+                    if (missingRecording != null) downloadedRecordings.remove(missingRecording)
+                    cloudResolutionError.value = CloudResolutionFailure(revision.revisionId, message, missingRecording)
                     backupStatus.value = message
                 }
                 cloudSyncStatus.value = CloudSyncManager.status(this)
@@ -1554,9 +1591,18 @@ class MainActivity : ComponentActivity() {
         clipboard.setPrimaryClip(ClipData.newPlainText("Beauty-R1 signal test", text))
     }
 
+    private data class CloudResolutionFailure(
+        val revisionId: String,
+        val message: String,
+        val missingRecording: String?
+    )
+
     companion object {
         private val cloudResolutionProgress = mutableStateOf<String?>(null)
-        private val cloudResolutionError = mutableStateOf<Pair<String, String>?>(null)
+        private val cloudResolutionError = mutableStateOf<CloudResolutionFailure?>(null)
+        private var requestedCloudRecording: Pair<String, String>? = null
+        private var downloadedRecordingsRevision: String? = null
+        private val downloadedRecordings = mutableMapOf<String, Uri>()
         private const val RECORDING_PERMISSION_REQUEST = 4102
         private const val REMOTE_TRAINING_TIMEOUT_MS = 15_000L
         private const val PLAYBACK_PROGRESS_STEP_MS = 250L
