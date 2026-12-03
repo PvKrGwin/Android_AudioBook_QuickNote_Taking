@@ -89,6 +89,65 @@ object DesktopDeltaCloudTransport {
         )
     }
 
+    /** Re-offers one file already referenced by the published revision to the sync clients. */
+    fun resendPublishedRecording(
+        primaryZip: File,
+        secondaryZip: File?,
+        fileName: String,
+        localRoots: Sequence<File>
+    ): String {
+        val primaryRoot = requireNotNull(primaryZip.absoluteFile.parentFile)
+        val primaryManifest = requireNotNull(BackupPublisher.remoteManifestFor(primaryZip)) {
+            "Cloud 1 has no published revision. Sync the PC copy first."
+        }
+        val revisions = publishedEntries(primaryRoot, primaryManifest)
+        val entry = revisions.singleOrNull { (revision) ->
+            revision.kind == DeltaEntityKind.RECORDING_AUDIO &&
+                revision.operation == DeltaOperation.UPSERT &&
+                revision.relativePath == "recordings/$fileName"
+        } ?: error("That recording is not in the published Cloud 1 index. Check the filename shown on Android.")
+        val revision = entry.revision
+        val source = localRoots.mapNotNull { root ->
+            val recording = File(root, "recordings/$fileName").canonicalFile
+            recording.takeIf { it.toPath().startsWith(root.canonicalFile.toPath()) && objectMatches(it, revision) }
+        }.firstOrNull() ?: error("No matching PC copy of $fileName was found. Keep the existing copies and check the recording on the PC.")
+
+        check(BackupPublisher.remoteManifestFor(primaryZip) == primaryManifest) {
+            "Cloud 1 changed during the check. Wait for Drive to finish, then retry."
+        }
+        writeCloudObject(source, File(primaryRoot, OBJECT_DIRECTORY), revision)
+        val primaryMessage = "Recording resent to the Cloud 1 folder."
+        if (secondaryZip == null) return "$primaryMessage Wait for Google Drive to show Up to date, then retry on Android."
+        val secondaryResult = runCatching {
+            val secondaryRoot = requireNotNull(secondaryZip.absoluteFile.parentFile)
+            val secondaryManifest = requireNotNull(BackupPublisher.remoteManifestFor(secondaryZip)) {
+                "Cloud 2 has no published revision. Run normal PC sync to update it."
+            }
+            check(publishedEntries(secondaryRoot, secondaryManifest).any { it.revision == revision }) {
+                "Cloud 2 has a different recording revision. Run normal PC sync to update it."
+            }
+            if (secondaryRoot.canonicalFile != primaryRoot.canonicalFile) {
+                val current = BackupPublisher.remoteManifestFor(secondaryZip)
+                check(current == secondaryManifest) { "Cloud 2 changed during the check. Retry after OneDrive finishes." }
+                writeCloudObject(source, File(secondaryRoot, OBJECT_DIRECTORY), revision)
+            }
+        }
+        return secondaryResult.fold(
+            onSuccess = { "Recording resent to both cloud folders. Wait for Google Drive and OneDrive to show Up to date, then retry on Android." },
+            onFailure = { "$primaryMessage Cloud 2: ${CloudStorageFailure.message(it)}" }
+        )
+    }
+
+    private fun publishedEntries(root: File, manifest: SyncManifest): List<DesktopDeltaJournal.Entry> {
+        val indexFile = File(root, INDEX_FILE)
+        check(indexFile.isFile) { "The published change index is unavailable." }
+        val index = indexFile.readText()
+        check(manifest.deltaIndexSha256 == null || DeltaContentHash.sha256(index) == manifest.deltaIndexSha256) {
+            "The published change index is still syncing. Wait for the provider to finish, then retry."
+        }
+        return DesktopDeltaJournal.decode(index)
+    }
+
     fun overlay(zipFile: File, extractedRoot: File) {
         val cloudRoot = zipFile.absoluteFile.parentFile ?: return
         val indexFile = File(cloudRoot, INDEX_FILE)
@@ -129,7 +188,7 @@ object DesktopDeltaCloudTransport {
             if (revision.revisionId !in checkpointRevisions) {
                 val source = localFile(snapshot, revision)?.takeIf { objectMatches(it, revision) }
                     ?: error("Cloud media is missing and no matching local copy is available: ${revision.relativePath}")
-                atomicCopy(source, File(objects, objectName(revision)))
+                writeCloudObject(source, objects, revision)
                 uploaded += 1
             }
         }
@@ -171,7 +230,7 @@ object DesktopDeltaCloudTransport {
                 val source = File(primaryObjects, name)
                 val targetValid = objectMatches(target, revision)
                 if (!targetValid && objectMatches(source, revision)) {
-                    atomicCopy(source, target)
+                    writeCloudObject(source, secondaryObjects, revision)
                     repairedObjects = true
                 } else if (verifyCompleteMirror &&
                     !targetValid && revision.revisionId !in checkpointRevisionIds
@@ -235,15 +294,15 @@ object DesktopDeltaCloudTransport {
                 target.delete()
             } else {
                 val source = File(objects, objectName(revision))
-                if (!source.isFile && target.isFile &&
-                    target.length() == revision.sizeBytes &&
-                    DeltaContentHash.sha256(target) == revision.sha256
-                ) {
+                if (objectMatches(target, revision)) {
                     return@forEach
                 }
                 require(source.isFile) { "Cloud delta object is missing for ${revision.entityId}" }
                 target.parentFile?.mkdirs()
                 source.copyTo(target, overwrite = true)
+                check(objectMatches(target, revision)) {
+                    "Cloud delta object is still syncing for ${revision.entityId}"
+                }
             }
         }
     }
@@ -295,6 +354,20 @@ object DesktopDeltaCloudTransport {
     private fun objectMatches(file: File, revision: DeltaEntityRevision): Boolean =
         file.isFile && file.length() == revision.sizeBytes &&
             DeltaContentHash.sha256(file) == revision.sha256
+
+    private fun writeCloudObject(source: File, objects: File, revision: DeltaEntityRevision) {
+        require(revision.sha256?.matches(Regex("[0-9a-f]{64}")) == true) { "Invalid cloud object checksum." }
+        val target = File(objects, objectName(revision))
+        require(target.canonicalFile.parentFile == objects.canonicalFile)
+        require(target.canonicalFile != source.canonicalFile)
+        objects.mkdirs()
+        // Create or modify the final name so the sync client observes the content write.
+        // Readers validate the checksum and can retry if they see a partially written object.
+        source.inputStream().buffered().use { input ->
+            target.outputStream().buffered().use { output -> input.copyTo(output) }
+        }
+        check(objectMatches(target, revision)) { "Cloud folder write could not be verified for ${revision.relativePath}." }
+    }
 
     private fun atomicCopy(source: File, target: File) {
         target.parentFile?.mkdirs()

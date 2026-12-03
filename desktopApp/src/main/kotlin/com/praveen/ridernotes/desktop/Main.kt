@@ -210,6 +210,9 @@ private fun RiderNotesDesktopApp(
     var showLastApplied by remember { mutableStateOf(false) }
     val mediaScope = rememberCoroutineScope()
     var showMediaStorage by remember { mutableStateOf(false) }
+    var showRecordingResend by remember { mutableStateOf(false) }
+    var recordingToResend by remember { mutableStateOf("") }
+    var recordingResendStatus by remember { mutableStateOf<String?>(null) }
     var showCloudDownloadVerification by remember { mutableStateOf(false) }
     var storageSettings by remember { mutableStateOf(DesktopMediaStorage.settings()) }
     var storageStatus by remember { mutableStateOf("No cleanup has run.") }
@@ -425,6 +428,61 @@ private fun RiderNotesDesktopApp(
                 }) { Text("Choose downloaded ZIP…") }
             },
             dismissButton = { TextButton(onClick = { showCloudDownloadVerification = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showRecordingResend) {
+        val primaryZip = snapshot?.sourceZip ?: DesktopDeviceIdentity.lastBackupPath()?.let(::File)
+        val fileName = recordingToResend.trim()
+        AlertDialog(
+            onDismissRequest = { if (!storageBusy) showRecordingResend = false },
+            title = { Text("Resend a cloud recording") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Enter the WAV or M4A filename shown in the Android sync error.")
+                    OutlinedTextField(
+                        value = recordingToResend,
+                        onValueChange = { recordingToResend = it; recordingResendStatus = null },
+                        enabled = !storageBusy,
+                        label = { Text("Recording filename") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    recordingResendStatus?.let { Text(it) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !storageBusy && primaryZip != null &&
+                        fileName.matches(Regex("[A-Za-z0-9_.-]+[.](wav|m4a)", RegexOption.IGNORE_CASE)),
+                    onClick = {
+                        val zip = primaryZip ?: return@TextButton
+                        val currentRoot = snapshot?.extractedRoot
+                        val secondaryZip = secondaryZipPath?.let(::File)
+                        storageBusy = true
+                        recordingResendStatus = "Checking the PC copy and resending the recording…"
+                        mediaScope.launch {
+                            try {
+                                recordingResendStatus = withContext(Dispatchers.IO) {
+                                    val roots = listOfNotNull(currentRoot).asSequence() +
+                                        BackupImporter.importsDirectory().listFiles().orEmpty()
+                                            .asSequence().filter(File::isDirectory)
+                                    runCatching {
+                                        DesktopDeltaCloudTransport.resendPublishedRecording(
+                                            zip, secondaryZip, fileName, roots
+                                        )
+                                    }.getOrElse { CloudStorageFailure.message(it) }
+                                }
+                            } finally {
+                                storageBusy = false
+                            }
+                        }
+                    }
+                ) { Text("Resend recording") }
+            },
+            dismissButton = {
+                TextButton(enabled = !storageBusy, onClick = { showRecordingResend = false }) { Text("Close") }
+            }
         )
     }
 
@@ -1645,6 +1703,16 @@ private fun RiderNotesDesktopApp(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { showMediaStorage = true }) { Text("Media storage") }
                     OutlinedButton(onClick = { showLastApplied = true }) { Text("Last applied cloud update") }
+                    OutlinedButton(
+                        enabled = !storageBusy && (snapshot != null || DesktopDeviceIdentity.lastBackupPath() != null),
+                        onClick = {
+                            recordingToResend = snapshot?.notes?.firstOrNull {
+                                it.audioFile?.let { audio -> audio.name.startsWith("RiderPCRecording_") && audio.isFile } == true
+                            }?.audioFile?.name.orEmpty()
+                            recordingResendStatus = null
+                            showRecordingResend = true
+                        }
+                    ) { Text("Resend cloud recording…") }
                 }
                 SelectionContainer {
                     DesktopScrollColumn(

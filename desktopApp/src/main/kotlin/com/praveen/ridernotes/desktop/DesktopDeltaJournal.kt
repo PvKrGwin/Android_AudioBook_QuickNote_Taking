@@ -69,16 +69,19 @@ object DesktopDeltaJournal {
     }
 
     fun read(file: File): List<Entry> = runCatching {
-        if (!file.isFile) return@runCatching emptyList()
-        val array = JSONObject(file.readText()).optJSONArray("entries") ?: JSONArray()
-        buildList {
+        if (file.isFile) decode(file.readText()) else emptyList()
+    }.getOrDefault(emptyList())
+
+    internal fun decode(text: String): List<Entry> {
+        val array = JSONObject(text).optJSONArray("entries") ?: JSONArray()
+        return buildList {
             for (index in 0 until array.length()) {
                 val wrapper = array.optJSONObject(index) ?: continue
                 val revision = fromJson(wrapper.optJSONObject("revision") ?: continue) ?: continue
                 add(Entry(revision, wrapper.optBoolean("pendingUpload", false)))
             }
         }
-    }.getOrDefault(emptyList())
+    }
 
     private fun desiredEntities(snapshot: BackupSnapshot): Map<String, DeltaEntityRevision> {
         val values = linkedMapOf<String, DeltaEntityRevision>()

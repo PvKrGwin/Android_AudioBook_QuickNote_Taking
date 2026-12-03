@@ -7,6 +7,7 @@ import java.util.zip.ZipOutputStream
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -84,6 +85,59 @@ class DesktopDeltaCloudTransportTest {
             sha256(File(cloud, DesktopDeltaCloudTransport.INDEX_FILE)),
             BackupPublisher.remoteManifestFor(zip)?.deltaIndexSha256
         )
+    }
+
+    @Test
+    fun resendingPublishedRecordingRepairsBothFoldersWithoutCreatingARevision() {
+        val root = createTempDirectory("rider-resend-recording-").toFile()
+        val primary = File(root, "primary").apply { mkdirs() }
+        val secondary = File(root, "secondary").apply { mkdirs() }
+        val zip = File(primary, "RiderNotes_Full_Backup.zip")
+        val secondaryZip = File(secondary, zip.name)
+        ZipOutputStream(zip.outputStream()).use { output ->
+            output.entry("library.json", """{"version":2,"groups":[],"items":[],"placements":[],"colorLegend":{}}""")
+            output.entry("recordings/n1.json", """{"recordedAtEpochMs":1,"title":"Test","sourceApp":"Standalone"}""")
+            output.entry("recordings/n1.wav", "checkpoint audio")
+        }
+        val snapshot = BackupImporter.import(zip)
+        val audio = File(snapshot.extractedRoot, "recordings/n1.wav").apply {
+            writeText("new PC recording bytes")
+        }
+        val entries = DesktopDeltaJournal.reconcile(snapshot)
+        DesktopDeltaCloudTransport.publish(snapshot, entries, SyncManifestCodec.next(snapshot.syncManifest), secondaryZip)
+        val indexBefore = listOf(primary, secondary).map {
+            sha256(File(it, DesktopDeltaCloudTransport.INDEX_FILE))
+        }
+        val revisionsBefore = listOf(zip, secondaryZip).map(BackupPublisher::remoteManifestFor)
+        val objectName = "${sha256(audio)}.wav"
+        val primaryObject = File(primary, "${DesktopDeltaCloudTransport.OBJECT_DIRECTORY}/$objectName")
+        val secondaryObject = File(secondary, "${DesktopDeltaCloudTransport.OBJECT_DIRECTORY}/$objectName")
+        assertTrue(primaryObject.delete())
+        assertTrue(secondaryObject.delete())
+        val wrongLocalRoot = File(root, "wrong-local-copy").apply { mkdirs() }
+        File(wrongLocalRoot, "recordings/n1.wav").apply {
+            parentFile.mkdirs()
+            writeText("wrong PC recording")
+        }
+        assertFailsWith<IllegalStateException> {
+            DesktopDeltaCloudTransport.resendPublishedRecording(
+                zip, secondaryZip, audio.name, sequenceOf(wrongLocalRoot)
+            )
+        }
+        assertFalse(primaryObject.exists())
+        assertFalse(secondaryObject.exists())
+
+        val result = DesktopDeltaCloudTransport.resendPublishedRecording(
+            zip, secondaryZip, audio.name, sequenceOf(wrongLocalRoot, snapshot.extractedRoot)
+        )
+
+        assertTrue(result.contains("both cloud folders"), result)
+        assertEquals(sha256(audio), sha256(primaryObject))
+        assertEquals(sha256(audio), sha256(secondaryObject))
+        assertEquals(revisionsBefore, listOf(zip, secondaryZip).map(BackupPublisher::remoteManifestFor))
+        assertEquals(indexBefore, listOf(primary, secondary).map {
+            sha256(File(it, DesktopDeltaCloudTransport.INDEX_FILE))
+        })
     }
 
     @Test
