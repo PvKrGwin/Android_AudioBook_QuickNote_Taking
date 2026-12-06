@@ -29,7 +29,7 @@ dependencies {
 }
 
 tasks.named<org.gradle.language.jvm.tasks.ProcessResources>("processResources") {
-    from(rootProject.file("app/src/main/assets/theme-portraits")) { into("theme-portraits") }
+    from(rootProject.file("app/src/main/assets/theme-illustrations")) { into("theme-illustrations") }
 }
 
 compose.desktop {
