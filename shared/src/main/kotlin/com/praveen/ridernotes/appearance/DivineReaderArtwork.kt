@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -18,8 +19,8 @@ internal fun DrawScope.drawDivineReader(theme: ArtTheme) {
     val s = min(w, h)
     if (s <= 0f) return
     val c = Offset(w * .5f, h * .49f)
-    val a = Color(theme.accent)
-    val gold = Color(theme.highlight)
+    val a = lerp(Color(theme.accent),Color.White,.15f)
+    val gold = lerp(Color(theme.highlight),Color(0xFFFFF1C0),.28f)
     val night = Color(theme.base)
     val ganesha = theme.id == "ganesha-reading"
     val krishna = theme.id == "krishna-reading"
@@ -55,19 +56,29 @@ internal fun DrawScope.drawDivineReader(theme: ArtTheme) {
         cubicTo(p(x1,y1).x,p(x1,y1).y,p(x2,y2).x,p(x2,y2).y,p(x3,y3).x,p(x3,y3).y)
     fun edge(width: Float = .003f) = Stroke(max(1f, s * width))
     fun shape(form: Path, color: Color, outline: Color = gold.copy(alpha = .8f), width: Float = .003f) {
-        drawPath(form, color)
+        val bounds=form.getBounds()
+        if(color.alpha>.9f && bounds.height>1f && bounds.width>1f) {
+            drawPath(form,Brush.linearGradient(listOf(
+                lerp(color,Color.White,.23f),color,lerp(color,night,.30f)),
+                start=bounds.topLeft,end=bounds.bottomRight))
+        }else drawPath(form,color)
+        drawPath(form,outline.copy(alpha=outline.alpha*.17f),style=edge(width*3.4f))
         drawPath(form, outline, style = edge(width))
     }
     fun dot(x: Float,y: Float,r: Float,color: Color) = drawCircle(color,r*s,p(x,y))
     fun oval(x: Float,y: Float,rx: Float,ry: Float,color: Color, outline: Color? = null) {
         val tl = p(x-rx,y-ry); val dim = Size(2*s*rx,2*s*ry)
-        drawOval(color,tl,dim)
+        if(color.alpha>.9f && rx>.026f && ry>.026f) {
+            drawOval(Brush.radialGradient(listOf(lerp(color,Color.White,.28f),color,lerp(color,night,.24f)),
+                center=p(x-rx*.32f,y-ry*.25f),radius=s*max(rx,ry)*1.6f),tl,dim)
+        } else drawOval(color,tl,dim)
         if (outline != null) drawOval(outline,tl,dim,style=edge())
     }
     fun line(x: Float,y: Float,x2: Float,y2: Float,color: Color,width: Float = .005f) =
         drawLine(color,p(x,y),p(x2,y2),s*width,StrokeCap.Round)
     fun glow(origin: Offset, r: Float, color: Color) =
-        drawCircle(Brush.radialGradient(listOf(color.copy(alpha=.65f),color.copy(alpha=.16f),Color.Transparent),
+        drawCircle(Brush.radialGradient(0f to lerp(color,Color.White,.26f).copy(alpha=.85f),
+            .19f to color.copy(alpha=.61f),.54f to color.copy(alpha=.25f),1f to Color.Transparent,
             center=origin,radius=s*r),s*r,origin)
     fun petal(origin: Offset,r: Float, angle: Float,color: Color) {
         rotate(angle,origin) {
@@ -82,7 +93,16 @@ internal fun DrawScope.drawDivineReader(theme: ArtTheme) {
     }
 
     // The full-screen sacred halo, lotus pond and decorative border frame the seated reader.
-    glow(p(0f,-.21f),.65f,a); glow(p(0f,.26f),.53f,gold)
+    glow(p(0f,-.21f),.73f,a); glow(p(0f,.26f),.61f,gold)
+    glow(p(0f,-.24f),.36f,Color(0xFFFFDE8B))
+    for(i in 0..31) {
+        val ang=i*2f*PI.toFloat()/32f
+        val from=p(cos(ang)*.29f,-.19f+sin(ang)*.29f)
+        val to=p(cos(ang)*.55f,-.19f+sin(ang)*.55f)
+        drawLine(gold.copy(alpha=.22f),from,to,s*.003f)
+        val dotAt=p(cos(ang)*.51f,-.19f+sin(ang)*.51f)
+        drawCircle(gold.copy(alpha=.74f),s*.0045f,dotAt)
+    }
     for (j in 1..4) {
         drawCircle(gold.copy(alpha=.27f),s*(.22f+j*.07f),p(0f,-.17f),style=edge(.002f))
         for (i in 0..15) petal(p(0f,-.17f),.22f+j*.062f,i*22.5f+j*7f,if(j%2==0)a else gold)
@@ -201,7 +221,7 @@ internal fun DrawScope.drawDivineReader(theme: ArtTheme) {
         shape(bangs,hair,gold.copy(alpha=.5f),.002f)
         val nose=path { m(.003f,-.218f); q(-.018f,-.19f,.009f,-.184f) }
         drawPath(nose,night.copy(alpha=.63f),style=edge(.003f))
-        val smile=path { m(-.033f,-.154f); q(0f,-.132f,.033f,-.154f) }
+        val smile=path { m(-.036f,-.154f); q(0f,-.128f,.036f,-.154f) }
         drawPath(smile,Color(0xFF9B535D),style=edge(.005f))
         for(sign in listOf(-1f,1f)) oval(sign*.081f,-.167f,.028f,.013f,Color(0xFFE6A2A4).copy(alpha=.44f))
     }
@@ -209,8 +229,11 @@ internal fun DrawScope.drawDivineReader(theme: ArtTheme) {
         val eye=path { m(sign*.037f,-.22f); q(sign*.067f,-.245f,sign*.105f,-.216f)
             q(sign*.068f,-.209f,sign*.037f,-.22f); close() }
         shape(eye,Color(0xFFFFF3E2),night,.0025f)
-        oval(sign*.066f,-.222f,.012f,.014f,night)
-        dot(sign*.069f,-.227f,.004f,Color.White)
+        // Gentle larger irises and two catchlights soften the reading expression.
+        oval(sign*.066f,-.222f,.016f,.017f,night)
+        oval(sign*.066f,-.225f,.009f,.011f,lerp(a,night,.55f))
+        dot(sign*.069f,-.229f,.0055f,Color.White)
+        dot(sign*.062f,-.216f,.0028f,Color.White.copy(alpha=.8f))
         val brow=path { m(sign*.04f,-.252f); q(sign*.07f,-.268f,sign*.10f,-.251f) }
         drawPath(brow,hair,style=edge(.005f))
     }
@@ -271,6 +294,7 @@ internal fun DrawScope.drawDivineReader(theme: ArtTheme) {
         q(-.07f,.275f,0f,.338f); close() }
     val rightPage=path { m(0f,.20f); q(.082f,.135f,.21f,.164f); l(.19f,.31f)
         q(.07f,.275f,0f,.338f); close() }
+    glow(p(0f,.245f),.34f,Color(0xFFFFDA85))
     shape(leftPage,Color(0xFFF6E7C3),Color(0xFFD8B67B),.005f)
     shape(rightPage,Color(0xFFF7E9CD),Color(0xFFD8B67B),.005f)
     for(i in 0..4) {
@@ -313,7 +337,7 @@ internal fun DrawScope.drawDivineReader(theme: ArtTheme) {
 internal fun DrawScope.drawAncientScholar(theme: ArtTheme) {
     val s = min(size.width,size.height)
     if(s <= 0f) return
-    val center = Offset(size.width*.5f,size.height*.37f)
+    val center = Offset(size.width*.72f,size.height*.69f)
     val a = Color(theme.accent)
     val gold = Color(theme.highlight)
     val dark = Color(theme.base)
