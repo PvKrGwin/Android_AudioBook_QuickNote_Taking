@@ -62,7 +62,7 @@ object PersonalArtwork {
 }
 
 @Composable
-fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier, revision: Long = 0L) {
+fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier, revision: Long = 0L, preview: Boolean = false) {
     val context = LocalContext.current
     val custom = produceState<Bitmap?>(null, theme.id, revision) {
         value = if (theme.motif == ArtMotif.CUSTOM) withContext(Dispatchers.IO) {
@@ -77,7 +77,7 @@ fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier
             } else {
                 Canvas(Modifier.fillMaxSize()) { paintTheme(theme) }
             }
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = ThemeCatalog.scrimAlpha(strength))))
+            if (!preview) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = ThemeCatalog.scrimAlpha(strength))))
         }
     }
 }
