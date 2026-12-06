@@ -52,6 +52,123 @@ class DesktopPendingDeviceSignalsTest {
     }
 
     @Test
+    fun mirrorsPhoneAndPcPendingStatesAndClearsIndependentlyWithoutPublishingARevision() {
+        val temp = createTempDirectory("rider-two-cloud-notices-").toFile()
+        try {
+            val cloud1 = File(temp, "cloud1").apply { mkdirs() }
+            val cloud2 = File(temp, "cloud2").apply { mkdirs() }
+            val primary = File(cloud1, "backup.zip").apply { writeText("primary backup") }
+            val secondary = File(cloud2, "backup.zip").apply { writeText("secondary backup") }
+            val protectedFiles = listOf(cloud1, cloud2).flatMap { folder ->
+                listOf(SyncManifestCodec.SIBLING_FILE_NAME, DesktopDeltaCloudTransport.INDEX_FILE).map { name ->
+                    File(folder, name).apply { writeText("${folder.name}:$name") }
+                }
+            }
+            val before = (protectedFiles + primary + secondary).associateWith { it.readText() }
+            val signals = DesktopPendingDeviceSignals(File(temp, "cache"), pc, "Office PC") { true }
+            val phonePending = assertNotNull(PendingDeviceNotice.transition(null, phone, "Phone", "ANDROID", true, 10L))
+            File(cloud1, phonePending.fileName).writeText(phonePending.encode())
+
+            val observation = signals.exchange(primary, true, secondary, mirrorEnabled = true)
+            assertEquals(listOf(phone), observation.notices.map { it.deviceId })
+            assertEquals(listOf(phone), observation.newEpisodes.map { it.deviceId })
+            val pcPending = assertNotNull(readNotice(cloud1, pc))
+            assertTrue(pcPending.pending)
+            assertEquals(pcPending, readNotice(cloud2, pc))
+            assertEquals(phonePending, readNotice(cloud2, phone))
+
+            val phoneClear = assertNotNull(PendingDeviceNotice.transition(phonePending, phone, "Phone", "ANDROID", false, 20L))
+            File(cloud1, phoneClear.fileName).writeText(phoneClear.encode())
+            assertTrue(signals.exchange(primary, true, secondary, mirrorEnabled = true).notices.isEmpty())
+            assertEquals(phoneClear, readNotice(cloud2, phone))
+            assertEquals(pcPending, readNotice(cloud2, pc))
+
+            signals.exchange(primary, false, secondary, mirrorEnabled = true)
+            val pcClear = assertNotNull(readNotice(cloud1, pc))
+            assertFalse(pcClear.pending)
+            assertEquals(pcPending.episodeId, pcClear.episodeId)
+            assertEquals(pcClear, readNotice(cloud2, pc))
+            assertEquals(phoneClear, readNotice(cloud2, phone))
+            before.forEach { (file, contents) -> assertEquals(contents, file.readText()) }
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mirrorRetriesAfterCloud2ReturnsAndRespectsAutomaticMirrorToggle() {
+        val temp = createTempDirectory("rider-mirror-reconnect-").toFile()
+        try {
+            val cloud1 = File(temp, "cloud1").apply { mkdirs() }
+            val cloud2 = File(temp, "cloud2")
+            val primary = File(cloud1, "backup.zip").apply { writeText("primary") }
+            val secondary = File(cloud2, "backup.zip")
+            val signals = DesktopPendingDeviceSignals(File(temp, "cache"), pc, "PC") { true }
+
+            signals.exchange(primary, true, secondary, mirrorEnabled = true)
+            val pending = assertNotNull(readNotice(cloud1, pc))
+            assertFalse(cloud2.exists())
+            cloud2.mkdirs()
+            signals.exchange(primary, true, secondary, mirrorEnabled = false)
+            assertNull(readNotice(cloud2, pc))
+            signals.exchange(primary, true, secondary, mirrorEnabled = true)
+            assertEquals(pending, readNotice(cloud2, pc))
+
+            // A clear still reaches Cloud 2 after mirroring was disabled temporarily.
+            signals.exchange(primary, false, secondary, mirrorEnabled = false)
+            val clear = assertNotNull(readNotice(cloud1, pc))
+            assertFalse(clear.pending)
+            assertEquals(pending, readNotice(cloud2, pc))
+            signals.exchange(primary, false, secondary, mirrorEnabled = true)
+            assertEquals(clear, readNotice(cloud2, pc))
+            assertFalse(secondary.exists(), "advisory mirroring must not create or upload the backup ZIP")
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mirrorCannotOverwriteANewerClearOrResurrectAnOldPendingEpisode() {
+        val temp = createTempDirectory("rider-stale-mirror-").toFile()
+        try {
+            val cloud1 = File(temp, "cloud1").apply { mkdirs() }
+            val cloud2 = File(temp, "cloud2").apply { mkdirs() }
+            val primary = File(cloud1, "backup.zip")
+            val secondary = File(cloud2, "backup.zip")
+            val signals = DesktopPendingDeviceSignals(File(temp, "cache"), pc, "PC") { true }
+            val pending = assertNotNull(PendingDeviceNotice.transition(null, phone, "Phone", "ANDROID", true, 10L))
+            val clear = assertNotNull(PendingDeviceNotice.transition(pending, phone, "Phone", "ANDROID", false, 20L))
+            val primaryNotice = File(cloud1, pending.fileName)
+            val secondaryNotice = File(cloud2, pending.fileName)
+            primaryNotice.writeText(pending.encode())
+            secondaryNotice.writeText(clear.encode())
+
+            // A different PC may already have mirrored the newer clear.
+            signals.exchange(primary, false, secondary, mirrorEnabled = true)
+            assertEquals(clear, readNotice(cloud2, phone))
+            primaryNotice.writeText(clear.encode())
+            assertTrue(signals.exchange(primary, false, secondary, mirrorEnabled = true).notices.isEmpty())
+
+            // Even if the primary provider presents old bytes again, the cached clear wins.
+            primaryNotice.writeText(pending.encode())
+            assertTrue(signals.exchange(primary, false, secondary, mirrorEnabled = true).notices.isEmpty())
+            assertEquals(clear, readNotice(cloud2, phone))
+
+            val newPending = assertNotNull(PendingDeviceNotice.transition(clear, phone, "Phone", "ANDROID", true, 30L))
+            primaryNotice.writeText(newPending.encode())
+            assertEquals(listOf(newPending), signals.exchange(primary, false, secondary, mirrorEnabled = true).newEpisodes)
+            assertEquals(newPending, readNotice(cloud2, phone))
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    private fun readNotice(root: File, id: String): PendingDeviceNotice? {
+        val file = File(root, "${PendingDeviceNotice.PREFIX}$id.json")
+        return if (!file.isFile) null else PendingDeviceNotice.decode(file.readText(), file.name)
+    }
+
+    @Test
     fun staleOrTemporarilyMissingSidecarsDoNotResurrectClearedEpisodes() {
         val pending = assertNotNull(PendingDeviceNotice.transition(null, phone, "Phone", "ANDROID", true, 10L))
         val clear = assertNotNull(PendingDeviceNotice.transition(pending, phone, "Phone", "ANDROID", false, 20L))
