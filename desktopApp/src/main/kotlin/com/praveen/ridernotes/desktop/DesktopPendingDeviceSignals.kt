@@ -6,9 +6,9 @@ import org.json.JSONArray
 import java.io.File
 
 /**
- * Per-device advisory sidecars in the linked primary folder, with optional one-way
- * mirroring to Cloud 2. This class never edits the backup, manifests, journal,
- * dirty flag, or conflict-resolution state.
+ * Each device advertises its own pending state to every linked cloud. Optional
+ * primary-to-secondary mirroring relays other devices' statuses independently.
+ * No backup, manifests, journal, dirty flag, or conflict-resolution state is edited.
  */
 internal class DesktopPendingDeviceSignals(
     private val cacheDirectory: File = File(System.getProperty("user.home"), "RiderNotesPC/pending-device-signals"),
@@ -21,8 +21,7 @@ internal class DesktopPendingDeviceSignals(
         val newEpisodes: List<PendingDeviceNotice>
     )
 
-    private var scope: String? = null
-    private var known: List<PendingDeviceNotice> = emptyList()
+    private val knownByFolder = mutableMapOf<String, List<PendingDeviceNotice>>()
 
     private fun cacheFile(folder: String): File =
         File(cacheDirectory, "${DeltaContentHash.sha256(folder)}.json")
@@ -34,7 +33,7 @@ internal class DesktopPendingDeviceSignals(
         (0 until array.length()).mapNotNull { PendingDeviceNotice.decode(array.getString(it)) }
     }.getOrDefault(emptyList())
 
-    private fun persist(folder: String) {
+    private fun persist(folder: String, known: List<PendingDeviceNotice>) {
         runCatching {
             val array = JSONArray()
             known.forEach { array.put(it.encode()) }
@@ -59,32 +58,36 @@ internal class DesktopPendingDeviceSignals(
         read(target) == notice
     }.getOrDefault(false)
 
-    /**
-     * Mirror the latest known Cloud 1 statuses, including clean tombstones.
-     * Cloud 2 is never a source of local dirty state or Cloud 1 revisions.
-     * Do not regress a newer Cloud 2 status if provider listings are delayed.
-     * Each poll retries missing or stale copies; a mirror failure is advisory only.
-     */
-    private fun mirrorNotices(primaryRoot: File, secondaryZip: File, notices: List<PendingDeviceNotice>) {
-        val secondaryRoot = secondaryZip.absoluteFile.parentFile ?: return
-        if (!secondaryRoot.isDirectory || secondaryRoot.canonicalFile == primaryRoot.canonicalFile) return
-        notices.forEach { notice ->
-            runCatching {
-                val target = File(secondaryRoot, notice.fileName)
-                // Never write through a link outside the configured cloud folder.
-                if (target.canonicalFile.parentFile != secondaryRoot.canonicalFile) return@runCatching
-                val existing = read(target)
-                if (existing == notice) return@runCatching
-                // An unreadable existing file could be a newer provider write in progress.
-                // Retry the next poll rather than replacing unknown bytes.
-                if (existing == null && target.exists()) return@runCatching
-                if (existing != null &&
-                    PendingDeviceNotice.mergeKnown(listOf(existing), listOf(notice)).single() != notice
-                ) return@runCatching
-                writeNotice(secondaryRoot, notice)
-            }
+    private fun folderKey(root: File): String = root.absoluteFile.normalize().path
+
+    private fun cached(root: File): List<PendingDeviceNotice> =
+        knownByFolder.getOrPut(folderKey(root)) { loadKnown(folderKey(root)) }
+
+    private fun remember(root: File, notices: List<PendingDeviceNotice>) {
+        val key = folderKey(root)
+        if (cached(root) != notices) {
+            knownByFolder[key] = notices
+            persist(key, notices)
         }
     }
+
+    private fun readFolder(root: File): List<PendingDeviceNotice> =
+        runCatching { root.listFiles()?.mapNotNull(::read) }.getOrNull().orEmpty()
+
+    /**
+     * A direct writer can repair its own unreadable marker; a relay must never
+     * replace unreadable foreign bytes or a newer status from the other cloud.
+     */
+    private fun publish(root: File, notice: PendingDeviceNotice, own: Boolean): Boolean = runCatching {
+        if (!root.isDirectory) return false
+        val target = File(root, notice.fileName)
+        if (target.canonicalFile.parentFile != root.canonicalFile) return false
+        val existing = read(target)
+        if (existing == notice) return true
+        if (!own && existing == null && target.exists()) return false
+        if (!PendingDeviceNotice.shouldWrite(existing, notice)) return false
+        writeNotice(root, notice)
+    }.getOrDefault(false)
 
     @Synchronized
     fun exchange(
@@ -93,44 +96,58 @@ internal class DesktopPendingDeviceSignals(
         secondaryZip: File? = null,
         mirrorEnabled: Boolean = false
     ): Observation {
-        val root = primaryZip.absoluteFile.parentFile
-            ?: return Observation(emptyList(), emptyList())
-        val folder = root.absoluteFile.normalize().path
-        if (scope != folder) {
-            scope = folder
-            known = loadKnown(folder)
+        val primary = primaryZip.absoluteFile.parentFile ?: return Observation(emptyList(), emptyList())
+        val secondary = secondaryZip?.absoluteFile?.parentFile?.takeUnless {
+            runCatching { it.canonicalFile == primary.canonicalFile }.getOrDefault(it == primary)
         }
-        val before = known
+        val roots = listOfNotNull(primary, secondary)
+        val before = roots.fold(emptyList<PendingDeviceNotice>()) { acc, root ->
+            PendingDeviceNotice.mergeKnown(acc, cached(root))
+        }
         val oldOthers = PendingDeviceNotice.pendingOthers(before, selfId)
-        val files = runCatching { root.listFiles() }.getOrNull()
-            ?: return Observation(oldOthers, emptyList())
-        val received = files.mapNotNull(::read)
-        known = PendingDeviceNotice.mergeKnown(known, received)
-        val previous = known.firstOrNull { it.deviceId == selfId }
-        // If the app has published the revision but the provider explicitly reports
-        // its manifest is still pending, leave the prior notice visible for now.
+        val observed = roots.associateWith { root ->
+            PendingDeviceNotice.mergeKnown(cached(root), readFolder(root))
+        }
+        val combined = observed.values.fold(emptyList<PendingDeviceNotice>()) { acc, notices ->
+            PendingDeviceNotice.mergeKnown(acc, notices)
+        }
+        val previous = combined.firstOrNull { it.deviceId == selfId }
+        // Keep pending while the authoritative primary revision is explicitly awaiting
+        // provider upload. An unavailable secondary never changes the primary dirty flag.
         val awaitingProvider = !localPending && previous?.pending == true &&
-            runCatching { providerInSync(File(root, SyncManifestCodec.SIBLING_FILE_NAME)) == false }
+            runCatching { providerInSync(File(primary, SyncManifestCodec.SIBLING_FILE_NAME)) == false }
                 .getOrDefault(false)
-        val desired = PendingDeviceNotice.transition(
-            previous, selfId, selfName, "WINDOWS_PC", localPending || awaitingProvider
+        val desired = PendingDeviceNotice.desiredOwnStatus(
+            combined, selfId, selfName, "WINDOWS_PC", localPending || awaitingProvider
         )
-        var ownStatusStaged = true
-        if (desired != null) {
-            known = PendingDeviceNotice.mergeKnown(known, listOf(desired))
-            val visible = received.firstOrNull { it.deviceId == selfId }
-            if (visible != desired) {
-                ownStatusStaged = writeNotice(root, desired)
+
+        // Stage the exact same own notice in both clouds, even if relay is disabled
+        // or one destination is unavailable. Cache desired state for later retries.
+        roots.forEach { root ->
+            var known = observed.getValue(root)
+            if (desired != null) {
+                known = PendingDeviceNotice.mergeKnown(known, listOf(desired))
+            }
+            remember(root, known)
+        }
+        if (desired != null) publish(primary, desired, own = true)
+
+        if (secondary != null) {
+            val targets = PendingDeviceNotice.secondaryTargets(
+                observed.getValue(primary), desired, mirrorEnabled, selfId
+            )
+            targets.forEach { notice ->
+                val own = notice.deviceId == selfId
+                if (publish(secondary, notice, own = own) && !own) {
+                    remember(secondary, PendingDeviceNotice.mergeKnown(cached(secondary), listOf(notice)))
+                }
             }
         }
-        if (known != before) persist(folder)
-        // Do not mirror our newly calculated status if we could not stage it in Cloud 1.
-        // Other devices' last known states remain available for independent mirror repair.
-        if (mirrorEnabled && secondaryZip != null) {
-            val mirrorable = known.filter { it.deviceId != selfId || ownStatusStaged }
-            runCatching { mirrorNotices(root, secondaryZip, mirrorable) }
-        }
-        val next = PendingDeviceNotice.pendingOthers(known, selfId)
+        val next = PendingDeviceNotice.pendingOthers(
+            roots.fold(emptyList<PendingDeviceNotice>()) { acc, root ->
+                PendingDeviceNotice.mergeKnown(acc, cached(root))
+            }, selfId
+        )
         return Observation(next, PendingDeviceNotice.newEpisodes(oldOthers, next))
     }
 }
