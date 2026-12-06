@@ -1,0 +1,37 @@
+name: Mobile UI and themes
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - milestone-17-mobile-ui-themes
+    paths:
+      - "app/**"
+      - "shared/**"
+      - "desktopApp/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - ".github/workflows/mobile-ui.yml"
+concurrency:
+  group: m17-mobile-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test-and-build-mobile:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.4.1"
+      - name: Run Android and desktop regression tests
+        run: gradle :app:testDebugUnitTest :desktopApp:test
+      - name: Build Android debug APK
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RiderNotes-Android-M17
+          path: app/build/outputs/apk/debug/app-debug.apk
