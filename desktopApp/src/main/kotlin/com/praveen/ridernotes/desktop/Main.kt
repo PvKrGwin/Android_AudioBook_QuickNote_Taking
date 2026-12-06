@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.appearance.ReadingTextScale
 import com.praveen.ridernotes.common.DeviceStorage
 import com.praveen.ridernotes.common.DeviceStorageAlerts
 import com.praveen.ridernotes.common.DeviceStorageDialog
@@ -1599,7 +1600,7 @@ private fun RiderNotesDesktopApp(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("Rider Notes", fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                    Text("Designed by Praveen Kumar V (praveengwin@gmail.com)",
+                    Text("Designed by Praveen Kumar V",
                         fontSize = 10.sp, lineHeight = 12.sp, color = MaterialTheme.colorScheme.onBackground)
                 }
                 PcAction("Themes", { showAppearance = true })
@@ -1964,19 +1965,21 @@ private fun RiderNotesDesktopApp(
                     onRequestedNoteShown = { requestedNoteId = null }
                 )
             } else if (selectedTab == 1) {
-                TopicsScreen(
-                    loaded, ::markChanged, audioPlayer, searchQuery,
-                    onSearchQueryChange = { searchQuery = it },
-                    onWarning = {
-                        status = it
-                        tray.notify("Rider Notes", it)
-                    },
-                    onGoToOriginalNote = { note ->
-                        searchQuery = ""
-                        requestedNoteId = note.id
-                        selectedTab = 0
-                    }
-                )
+                ReadingTextScale(readingPreferences.settings.topicsZoom.factor) {
+                    TopicsScreen(
+                        loaded, ::markChanged, audioPlayer, searchQuery,
+                        onSearchQueryChange = { searchQuery = it },
+                        onWarning = {
+                            status = it
+                            tray.notify("Rider Notes", it)
+                        },
+                        onGoToOriginalNote = { note ->
+                            searchQuery = ""
+                            requestedNoteId = note.id
+                            selectedTab = 0
+                        }
+                    )
+                }
             } else {
                 UserManualScreen()
             }
@@ -3180,13 +3183,13 @@ private fun TopicsScreen(
                                     onClick = { selectedGroupId = group.id },
                                     modifier = buttonModifier,
                                     contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
-                                ) { Text(label, fontSize = (12f * reading.topicsZoom.factor).sp) }
+                                ) { Text(label, fontSize = 12.sp) }
                             } else {
                                 OutlinedButton(
                                     onClick = { selectedGroupId = group.id },
                                     modifier = buttonModifier,
                                     contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
-                                ) { Text(label, fontSize = (12f * reading.topicsZoom.factor).sp) }
+                                ) { Text(label, fontSize = 12.sp) }
                             }
                             TextButton(
                                 onClick = { folderActionGroupId = group.id },
@@ -3220,7 +3223,7 @@ private fun TopicsScreen(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (searchMode) "Search results (${placements.size})" else selected?.name ?: "Select a topic",
-                    fontSize = (17f * reading.topicsZoom.factor).sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                     maxLines = 2, overflow = TextOverflow.Ellipsis
@@ -3591,7 +3594,6 @@ private fun TopicPointCard(
 ) {
     val reading = LocalPcReading.current.settings
     val mode = reading.topicsMode
-    val zoom = reading.topicsZoom.factor
     var showColorDialog by remember(placement.id) { mutableStateOf(false) }
     var showEditDialog by remember(placement.id) { mutableStateOf(false) }
     var editTitle by remember(placement.id, item.title) { mutableStateOf(item.title) }
@@ -3813,7 +3815,7 @@ private fun TopicPointCard(
                 Text(
                     "$serialNumber. ${item.title}",
                     fontWeight = FontWeight.Bold,
-                    fontSize = (if (mode == PcReadingMode.COMPACT) 14f * zoom else 16f * zoom).sp,
+                    fontSize = if (mode == PcReadingMode.COMPACT) 14.sp else 16.sp,
                     maxLines = if (expanded) Int.MAX_VALUE else 3,
                     overflow = TextOverflow.Ellipsis,
                     color = if (originalMissing) MaterialTheme.colorScheme.error
@@ -3836,7 +3838,7 @@ private fun TopicPointCard(
                 )
             }
             if (expanded) {
-                ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = (14f * zoom).sp)) {
+                ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp)) {
                 val pointBody = if (item.type == "TEXT") item.text else item.additionalNotes ?: item.text
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { copyText(item.title) }) { Text("Copy title") }
@@ -3954,7 +3956,7 @@ private fun TopicPointCard(
                 }
             } else {
                 if (mode != PcReadingMode.COMPACT) (item.additionalNotes ?: item.text)?.takeIf(String::isNotBlank)?.let {
-                    Text(it, fontSize = (14f * zoom).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(it, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (!originalMissing && item.type == "RECORDING") linkedNote?.takeUnless { it.textOnly }?.audioFile?.let {
                     DesktopMediaActions(snapshot, it, audioPlayer, compact = true)

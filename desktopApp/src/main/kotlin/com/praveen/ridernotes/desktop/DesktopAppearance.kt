@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,6 +24,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -276,12 +278,21 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
                         });Text(option.label)
                     }
                 }
-                Text("Text zoom",fontWeight=FontWeight.Bold)
+                Text(if (notes) "Notes text size" else "Topics text size", fontWeight = FontWeight.Bold)
                 PcZoom.entries.forEach { option ->
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        RadioButton(option==(if(notes)n.notesZoom else n.topicsZoom),onClick={
-                            prefs.update { if(notes)it.copy(notesZoom=option) else it.copy(topicsZoom=option) }
-                        });Text(option.label)
+                    val selected = option == (if (notes) n.notesZoom else n.topicsZoom)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().selectable(
+                            selected = selected, role = Role.RadioButton,
+                            onClick = {
+                                prefs.update { if (notes) it.copy(notesZoom = option) else it.copy(topicsZoom = option) }
+                            }
+                        ).heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        RadioButton(selected = selected, onClick = null)
+                        Text(option.label)
                     }
                 }
                 if(notes) {

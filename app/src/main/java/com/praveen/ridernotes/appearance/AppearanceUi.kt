@@ -109,13 +109,14 @@ fun ReadingAction(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     selected: Boolean = false,
-    description: String? = null
+    description: String? = null,
+    contentColor: Color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
 ) {
     TextButton(onClick = onClick, enabled = enabled,
         modifier = if (description == null) modifier else modifier.semantics { contentDescription = description },
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
         colors = ButtonDefaults.textButtonColors(
-            contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+            contentColor = contentColor,
             containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
         )) {
         Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -141,7 +142,7 @@ fun ReadingOptionsDialog(notes: Boolean, onDismiss: () -> Unit) {
                     }
                 }
                 HorizontalDivider()
-                Text("Text zoom", fontWeight = FontWeight.SemiBold)
+                Text(if (notes) "Notes text size" else "Topics text size", fontWeight = FontWeight.SemiBold)
                 ReadingZoom.entries.forEach { option ->
                     RadioChoice(option.label, option == zoom) {
                         controller.update { if (notes) it.copy(notesZoom = option) else it.copy(topicsZoom = option) }

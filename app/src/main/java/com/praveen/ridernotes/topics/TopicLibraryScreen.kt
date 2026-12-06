@@ -104,10 +104,9 @@ fun TopicLibraryScreen(
     val readingPreferences = LocalReadingPreferences.current
     val readingSettings = readingPreferences.settings
     val mode = readingSettings.topicsMode
-    val zoom = readingSettings.topicsZoom.factor
-    val folderFont = (if (mode == ReadingMode.COMPACT) 14f * zoom else 16f * zoom).sp
-    val itemFont = (14f * zoom).sp
-    val bodyFont = (14f * zoom).sp
+    val folderFont = if (mode == ReadingMode.COMPACT) 14.sp else 16.sp
+    val itemFont = 14.sp
+    val bodyFont = 14.sp
     var showTopicsDisplay by remember { mutableStateOf(false) }
     if (showTopicsDisplay) ReadingOptionsDialog(notes = false) { showTopicsDisplay = false }
     val mediaScope = rememberCoroutineScope()

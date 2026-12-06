@@ -43,6 +43,7 @@ import androidx.activity.compose.setContent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -96,6 +97,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -2275,7 +2277,7 @@ private fun DetectorScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Rider Notes", style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold)
-                    Text("Designed by Praveen Kumar V (praveengwin@gmail.com)",
+                    Text("Designed by Praveen Kumar V",
                         fontSize = 10.sp, lineHeight = 12.sp,
                         color = MaterialTheme.colorScheme.onBackground)
                 }
@@ -3066,22 +3068,27 @@ private fun DetectorScreen(
                         }
                     }
 
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .background(noteHeadingBackground).padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         Text(
                             if (selectedNotes.isNotEmpty()) "${selectedNotes.size} selected" else "${filteredNotes.size} notes",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
                             modifier = Modifier.weight(1f),
                             maxLines = 1
                         )
                         ReadingAction(if (showNoteSearch) "Hide search" else "Search", onClick = {
                             showNoteSearch = !showNoteSearch
                             if (!showNoteSearch) notesSearchQuery.value = ""
-                        })
-                        ReadingAction("View", onClick = { showNotesDisplay = true })
+                        }, contentColor = noteHeadingActionColor)
+                        ReadingAction("View", onClick = { showNotesDisplay = true }, contentColor = noteHeadingActionColor)
                         Box {
-                            ReadingAction("More ⋮", onClick = { showNotesMenu = true })
+                            ReadingAction("More ⋮", onClick = { showNotesMenu = true }, contentColor = noteHeadingActionColor)
                             DropdownMenu(expanded = showNotesMenu, onDismissRequest = { showNotesMenu = false }) {
                                 DropdownMenuItem(text = { Text("Refresh notes") }, onClick = {
                                     showNotesMenu = false; selectedNotePaths.value = emptySet(); onRefreshNotes()
@@ -3217,7 +3224,7 @@ private fun DetectorScreen(
                     }
                 }
 
-                3 -> {
+                3 -> ReadingTextScale(readingSettings.topicsZoom.factor) {
                     TopicLibraryScreen(
                         savedNotes = topicNotes.value,
                         onPlayRecording = onPlayNote,
@@ -3336,6 +3343,10 @@ private fun topicGroupPath(library: TopicLibrary, group: TopicGroup): String {
     return names.joinToString(" › ")
 }
 
+private val noteHeadingBackground = Color.Black.copy(alpha = .68f)
+private val noteTitleBackground = Color(0xFF203954).copy(alpha = .88f)
+private val noteHeadingActionColor = Color(0xFFC9E5FF)
+
 @Composable
 private fun NoteGroupHeader(
     label: String, expanded: Boolean, selected: Boolean, zoom: Float,
@@ -3343,17 +3354,21 @@ private fun NoteGroupHeader(
     onLink: (() -> Unit)? = null
 ) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(start = if (indent) 10.dp else 0.dp),
+    Row(Modifier.fillMaxWidth().padding(start = if (indent) 10.dp else 0.dp)
+        .clip(RoundedCornerShape(8.dp))
+        .background(if (indent) noteTitleBackground else noteHeadingBackground),
         verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = (if (expanded) "▾  " else "▸  ") + label,
             modifier = Modifier.weight(1f).clickable(onClick = onExpand).padding(vertical = 12.dp, horizontal = 5.dp),
-            color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.SemiBold,
+            color = if (!indent && expanded) noteHeadingActionColor else Color.White,
+            fontWeight = FontWeight.SemiBold,
             fontSize = (if (indent) 13f * zoom else 15f * zoom).sp,
             maxLines = 2, overflow = TextOverflow.Ellipsis
         )
         Box {
-            ReadingAction(if (selected) "✓ ⋮" else "⋮", onClick = { menu = true }, description = "Note group options")
+            ReadingAction(if (selected) "✓ ⋮" else "⋮", onClick = { menu = true },
+                description = "Note group options", contentColor = noteHeadingActionColor)
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text(if (selected) "Clear group selection" else "Select all in group") },
                     onClick = { menu = false; onSelect() })
