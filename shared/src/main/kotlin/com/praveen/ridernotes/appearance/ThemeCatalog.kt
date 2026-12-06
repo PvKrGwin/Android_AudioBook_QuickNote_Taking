@@ -18,7 +18,7 @@ data class ArtTheme(
 
 object ThemeCatalog {
     private const val MINIMAL = "Minimal"
-    private const val SPACE = "Space & sky"
+    internal const val SPACE = "Space & sky"
     private const val NOBEL = "Indian & Indian-origin Nobel scientists"
     private const val SCIENCE = "Indian science & mathematics"
     private const val WORLD = "Global science & mathematics"

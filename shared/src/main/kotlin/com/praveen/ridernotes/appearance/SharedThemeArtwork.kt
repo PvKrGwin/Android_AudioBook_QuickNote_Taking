@@ -10,8 +10,109 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import kotlin.math.*
 import kotlin.random.Random
+
+private fun starBrush(tint: Color): Brush = Brush.radialGradient(
+    0f to lerp(tint, Color.White, .96f), .16f to lerp(tint, Color.White, .84f),
+    .27f to lerp(tint, Color.White, .42f).copy(alpha = .85f), .40f to tint.copy(alpha = .43f),
+    .62f to tint.copy(alpha = .16f), .80f to tint.copy(alpha = .05f), 1f to tint.copy(alpha = 0f),
+    center = Offset.Zero, radius = 1f)
+
+private fun DrawScope.drawGlow(at: Offset, radius: Float, brush: Brush, intensity: Float) {
+    // Scaling a unit gradient lets a whole star field share two smooth radial shaders.
+    withTransform({
+        translate(at.x, at.y)
+        scale(radius, radius, pivot = Offset.Zero)
+    }) {
+        drawCircle(brush, 1f, Offset.Zero, alpha = intensity)
+    }
+}
+
+private fun DrawScope.drawRingedPlanet(center: Offset, r: Float, accent: Color, highlight: Color, base: Color) {
+    val rim = lerp(accent, Color.White, .73f)
+    val ringLight = lerp(highlight, Color.White, .47f)
+    val atmosphere = r * 1.27f
+    drawCircle(Brush.radialGradient(
+        .74f to accent.copy(alpha = .60f), .80f to accent.copy(alpha = .46f),
+        .89f to accent.copy(alpha = .16f), 1f to accent.copy(alpha = 0f),
+        center = center, radius = atmosphere), atmosphere, center)
+
+    fun rings(startAngle: Float) {
+        rotate(-24f, center) {
+            for (i in 0 until 8) {
+                val rx = r * (1.27f + i * .095f)
+                val ry = r * (.22f + i * .024f)
+                val top = center - Offset(rx, ry)
+                val bounds = Size(2f * rx, 2f * ry)
+                val light = if (i % 3 == 0) rim else ringLight
+                drawArc(light.copy(alpha = .18f), startAngle, 180f, false, top, bounds,
+                    style = Stroke(r * .041f))
+                drawArc(light.copy(alpha = .90f), startAngle, 180f, false, top, bounds,
+                    style = Stroke(max(.8f, r * (if (i % 3 == 0) .012f else .007f))))
+            }
+        }
+    }
+    rings(180f)
+    drawCircle(Brush.radialGradient(
+        0f to lerp(highlight, Color.White, .32f), .50f to accent, .82f to lerp(base, accent, .43f),
+        1f to base, center = center - Offset(r * .38f, r * .42f), radius = r * 1.64f), r, center)
+    drawCircle(accent.copy(alpha = .51f), r, center, style = Stroke(r * .030f))
+    drawCircle(rim, r, center, style = Stroke(max(.85f, r * .009f)))
+    rings(0f)
+
+    val moon = center - Offset(r * 1.35f, r * .94f)
+    val moonRadius = r * .15f
+    drawCircle(Brush.radialGradient(
+        0f to highlight, .57f to accent.copy(alpha = .55f), 1f to accent.copy(alpha = 0f),
+        center = moon, radius = moonRadius * 1.67f), moonRadius * 1.67f, moon)
+    drawCircle(Brush.radialGradient(listOf(highlight, accent, base),
+        center = moon - Offset(moonRadius * .35f, moonRadius * .39f), radius = moonRadius * 1.48f),
+        moonRadius, moon)
+    drawCircle(rim, moonRadius, moon, style = Stroke(max(.75f, moonRadius * .083f)))
+}
+
+private fun DrawScope.drawSolarCorona(center: Offset, r: Float) {
+    val gold = Color(0xFFFFCC20)
+    val lemon = Color(0xFFFFEC44)
+    val hot = Color(0xFFFFF7AE)
+    val outer = r * 1.78f
+    // A radial field sets the brightness at every azimuth. Fine streamers add texture to it.
+    drawCircle(Brush.radialGradient(
+        0f to hot, .56f to lemon, .63f to lemon.copy(alpha = .88f),
+        .72f to gold.copy(alpha = .58f), .85f to gold.copy(alpha = .24f),
+        1f to gold.copy(alpha = 0f), center = center, radius = outer), outer, center)
+    val filaments = Path()
+    fun polar(angle: Float, distance: Float) = center + Offset(cos(angle), sin(angle)) * distance
+    for (i in 0 until 96) {
+        val angle = 2f * PI.toFloat() * i / 96f
+        val reach = 1.42f + .09f * sin(11f * angle) + .055f * cos(19f * angle)
+        val bend = .022f * sin(7f * angle)
+        val start = polar(angle - .018f, r * .985f)
+        val middle = polar(angle + bend, r * 1.22f)
+        val tip = polar(angle + bend * 2f, r * reach)
+        val end = polar(angle + .018f, r * .985f)
+        filaments.moveTo(start.x, start.y)
+        filaments.quadraticBezierTo(middle.x, middle.y, tip.x, tip.y)
+        filaments.quadraticBezierTo(middle.x, middle.y, end.x, end.y)
+        filaments.close()
+    }
+    drawPath(filaments, Brush.radialGradient(
+        .54f to hot.copy(alpha = .82f), .70f to lemon.copy(alpha = .50f),
+        .91f to gold.copy(alpha = 0f), center = center, radius = outer))
+    drawCircle(Brush.radialGradient(
+        0f to hot, .50f to Color(0xFFFFE46A), .84f to gold, 1f to Color(0xFFFFA821),
+        center = center, radius = r), r, center)
+    val grains = Random(7907)
+    repeat(160) {
+        val p = polar(2f * PI.toFloat() * grains.nextFloat(), r * .97f * sqrt(grains.nextFloat()))
+        drawCircle(hot.copy(alpha = .13f + .14f * grains.nextFloat()),
+            r * (.005f + .010f * grains.nextFloat()), p)
+    }
+    drawCircle(lemon.copy(alpha = .70f), r, center, style = Stroke(r * .046f))
+    drawCircle(hot, r, center, style = Stroke(max(.9f, r * .014f)))
+}
 
 internal fun DrawScope.paintTheme(theme: ArtTheme) {
     val w = size.width
@@ -23,6 +124,9 @@ internal fun DrawScope.paintTheme(theme: ArtTheme) {
     val a = lerp(Color(theme.accent), Color.White, .12f)
     val b = lerp(Color(theme.highlight), Color.White, .10f)
     val base = Color(theme.base)
+    val spaceSky = theme.category == ThemeCatalog.SPACE
+    val accentStar by lazy(LazyThreadSafetyMode.NONE) { starBrush(a) }
+    val highlightStar by lazy(LazyThreadSafetyMode.NONE) { starBrush(b) }
     val rng = Random(theme.id.hashCode())
     fun pos(angle: Float, radius: Float, origin: Offset = center): Offset =
         origin + Offset(cos(angle) * radius, sin(angle) * radius)
@@ -111,60 +215,94 @@ internal fun DrawScope.paintTheme(theme: ArtTheme) {
         }
     }
 
-    drawRect(Brush.verticalGradient(listOf(base, a.copy(alpha = .65f), base, b.copy(alpha = .44f), base)))
-    halo(Offset(w * .82f, h * .23f), s * .92f, a)
-    halo(Offset(w * .15f, h * .82f), s * .76f, b)
-    // Fine-grained deterministic star and dust layers add definition without bitmap scaling.
-    for(i in 0 until 260) {
-        val pt=Offset(rng.nextFloat()*w,rng.nextFloat()*h)
-        val r=s*(.0007f+rng.nextFloat()*.0018f)
-        drawCircle(if(i%4==0)b.copy(alpha=.42f) else a.copy(alpha=.22f),r,pt)
-    }
-    for (i in 0 until 175) {
-        val point = Offset(rng.nextFloat() * w, rng.nextFloat() * h)
-        val r = (.0015f + rng.nextFloat() * .004f) * s
-        drawCircle((if (i % 7 == 0) b else a).copy(alpha = .2f + rng.nextFloat() * .7f), r, point)
-        if (i % 19 == 0) {
-            halo(point,r*7f,b)
-            line(point.x - r * 2.8f, point.y, point.x + r * 2.8f, point.y, b.copy(alpha = .8f), .0016f)
-            line(point.x, point.y - r * 2.8f, point.x, point.y + r * 2.8f, b.copy(alpha = .8f), .0016f)
-            drawCircle(Color.White.copy(alpha=.85f),r*.65f,point)
+    if (theme.motif != ArtMotif.INDIAN_ARCHITECTURE) {
+        if (spaceSky) {
+            // Keep the sky behind the stars dark enough to resolve their colored halos.
+            drawRect(Brush.verticalGradient(listOf(base, lerp(base, a, .16f), base, lerp(base, b, .12f), base)))
+        } else {
+            drawRect(Brush.verticalGradient(listOf(base, a.copy(alpha = .65f), base, b.copy(alpha = .44f), base)))
+            halo(Offset(w * .82f, h * .23f), s * .92f, a)
+            halo(Offset(w * .15f, h * .82f), s * .76f, b)
+        }
+        // Fine-grained deterministic star and dust layers add definition without bitmap scaling.
+        for(i in 0 until 260) {
+            val pt=Offset(rng.nextFloat()*w,rng.nextFloat()*h)
+            val r=s*(.0007f+rng.nextFloat()*.0018f)
+            val tint = if (i % 4 == 0) b else a
+            if (spaceSky) {
+                drawGlow(pt, r * 3.65f, if (i % 4 == 0) highlightStar else accentStar, .78f)
+            } else {
+                drawCircle(tint.copy(alpha = if (i % 4 == 0) .42f else .22f), r, pt)
+            }
+        }
+        for (i in 0 until 175) {
+            val point = Offset(rng.nextFloat() * w, rng.nextFloat() * h)
+            val r = (.0015f + rng.nextFloat() * .004f) * s
+            val tint = if (i % 7 == 0) b else a
+            val magnitude = rng.nextFloat()
+            if (spaceSky) {
+                drawGlow(point, r * 3.85f, if (i % 7 == 0) highlightStar else accentStar, .71f + .29f * magnitude)
+            } else {
+                drawCircle(tint.copy(alpha = .2f + magnitude * .7f), r, point)
+            }
+            if (i % 19 == 0) {
+                halo(point,r*7f,b)
+                line(point.x - r * 2.8f, point.y, point.x + r * 2.8f, point.y, b.copy(alpha = .8f), .0016f)
+                line(point.x, point.y - r * 2.8f, point.x, point.y + r * 2.8f, b.copy(alpha = .8f), .0016f)
+                drawCircle(Color.White.copy(alpha=.85f),r*.65f,point)
+            }
         }
     }
 
     when (theme.motif) {
         ArtMotif.NEBULA -> {
+            fun nebulaDust(tint: Color) = Brush.radialGradient(
+                0f to lerp(tint, Color.White, .18f), .26f to tint.copy(alpha = .78f),
+                .65f to tint.copy(alpha = .23f), 1f to tint.copy(alpha = 0f), center = Offset.Zero, radius = 1f)
+            val accentDust = if (spaceSky) nebulaDust(a) else null
+            val highlightDust = if (spaceSky) nebulaDust(b) else null
+            val armStars = mutableListOf<Offset>()
             for (i in 0..340) {
                 val angle = i * .12f
                 val radius = s * (.025f + i / 340f * .57f)
                 val p = center + Offset(cos(angle) * radius, sin(angle) * radius * .61f)
-                drawCircle((if (i % 3 == 0) b else a).copy(alpha = .18f + rng.nextFloat() * .5f),
-                    s * (.003f + rng.nextFloat() * .018f), p)
+                val opacity = .18f + rng.nextFloat() * .5f
+                val dustRadius = s * (.003f + rng.nextFloat() * .018f)
+                val dust = if (i % 3 == 0) highlightDust else accentDust
+                if (dust != null) {
+                    drawGlow(p, s * .020f + dustRadius * 1.9f + radius * .025f, dust, .35f + opacity * .65f)
+                    if (i % 7 == 0) armStars.add(p)
+                } else {
+                    drawCircle((if (i % 3 == 0) b else a).copy(alpha = opacity), dustRadius, p)
+                }
             }
             halo(center, s * .18f, b)
+            armStars.forEach { drawGlow(it, s * .016f, highlightStar, .98f) }
         }
         ArtMotif.STARS -> {
             val points = List(12) { Offset(w * (.1f + .8f * rng.nextFloat()), h * (.15f + .7f * rng.nextFloat())) }
-            points.zipWithNext().forEach { (p, q) -> drawLine(a.copy(alpha = .55f), p, q, s * .002f) }
-            points.forEach { halo(it, s * .045f, b); drawCircle(b, s * .009f, it) }
+            points.zipWithNext().forEach { (p, q) ->
+                drawLine(a.copy(alpha = .17f), p, q, s * .008f, StrokeCap.Round)
+                drawLine(lerp(a, Color.White, .35f).copy(alpha = .72f), p, q, max(.7f, s * .0023f))
+            }
+            points.forEach {
+                halo(it, s * .051f, b)
+                drawGlow(it, s * .033f, highlightStar, 1f)
+            }
         }
-        ArtMotif.PLANET, ArtMotif.SOLAR, ArtMotif.STAR_CORE -> {
+        ArtMotif.PLANET -> drawRingedPlanet(center, s * .255f, a, b, base)
+        ArtMotif.SOLAR -> drawSolarCorona(center, s * .25f)
+        ArtMotif.STAR_CORE -> {
             val r = s * .29f
             halo(center, r * 1.9f, b)
             drawCircle(Brush.radialGradient(listOf(b, a, base), center = center - Offset(r * .25f, r * .3f),
                 radius = r * 1.5f), r, center)
-            if (theme.motif == ArtMotif.PLANET) {
-                rotate(-24f, center) { for (i in 0..9) ellipse(center, r * (1.3f + i * .085f),
-                    r * (.22f + .025f * i), b.copy(alpha = .5f), .003f) }
-                drawCircle(a, r * .15f, center + Offset(-r * 1.35f, -r * .94f))
-            } else {
-                for (i in 0..95) {
-                    val angle = i * 2f * PI.toFloat() / 96f
-                    drawLine(b.copy(alpha = .38f), pos(angle, r), pos(angle + .045f, r * (1.16f + rng.nextFloat() * .65f)),
-                        s * .003f)
-                }
-                for (i in 1..5) ellipse(center, r * (.3f + i * .13f), r * (.3f + i * .13f), b.copy(alpha = .45f))
+            for (i in 0..95) {
+                val angle = i * 2f * PI.toFloat() / 96f
+                drawLine(b.copy(alpha = .38f), pos(angle, r), pos(angle + .045f, r * (1.16f + rng.nextFloat() * .65f)),
+                    s * .003f)
             }
+            for (i in 1..5) ellipse(center, r * (.3f + i * .13f), r * (.3f + i * .13f), b.copy(alpha = .45f))
         }
         ArtMotif.SKY -> {
             for (j in 0..4) {

@@ -9,19 +9,24 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import kotlin.math.*
 
 /** Architecture-inspired original illustration. Not an archaeological survey of a named temple. */
 internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
     val w = size.width
     val h = size.height
-    val s = min(w,h)
+    // Reserve vertical space for the finials and the lamps on the lowest steps, also on wide screens.
+    val s = min(w, h / 1.65f)
     if(s <= 0f) return
-    val origin = Offset(w*.5f,h*.52f)
+    val origin = Offset(w * .5f, (h - 1.65f * s) * .52f + .90f * s)
     val stone = lerp(Color(theme.accent),Color.White,.14f)
     val gold = lerp(Color(theme.highlight),Color(0xFFFFE6A7),.20f)
     val dark = Color(theme.base)
     val shade = Color(0xFF171D25)
+    val amber = Color(0xFFFFAA33)
+    val ember = Color(0xFFF16619)
+    val flameCore = Color(0xFFFFF8C6)
     fun p(x:Float,y:Float) = origin + Offset(x*s,y*s)
     fun path(block:Path.()->Unit) = Path().apply(block)
     fun Path.m(x:Float,y:Float) = moveTo(p(x,y).x,p(x,y).y)
@@ -29,34 +34,88 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
     fun Path.q(x:Float,y:Float, x2:Float,y2:Float) = quadraticBezierTo(p(x,y).x,p(x,y).y,p(x2,y2).x,p(x2,y2).y)
     fun Path.b(x1:Float,y1:Float,x2:Float,y2:Float,x3:Float,y3:Float) =
         cubicTo(p(x1,y1).x,p(x1,y1).y,p(x2,y2).x,p(x2,y2).y,p(x3,y3).x,p(x3,y3).y)
-    fun stroke(v:Float=.0025f)=Stroke(max(1f,s*v))
+    fun stroke(v:Float=.0025f)=Stroke(max(.4f,s*v))
     fun line(x:Float,y:Float,x2:Float,y2:Float,color:Color=gold,width:Float=.003f) =
         drawLine(color,p(x,y),p(x2,y2),s*width,StrokeCap.Round)
     fun shape(form:Path,fill:Color,edge:Color=gold.copy(alpha=.65f),width:Float=.003f) {
         val bounds=form.getBounds()
-        if(bounds.width>1f && bounds.height>1f && fill.alpha>.65f) {
-            drawPath(form,Brush.linearGradient(listOf(lerp(fill,stone,.27f),fill,lerp(fill,shade,.24f)),
+        if(bounds.width>2f && bounds.height>2f) {
+            drawPath(form,Brush.linearGradient(listOf(lerp(fill,stone,.22f),fill,lerp(fill,shade,.38f)),
                 start=bounds.topLeft,end=bounds.bottomRight))
         }else drawPath(form,fill)
-        drawPath(form,edge.copy(alpha=edge.alpha*.15f),style=stroke(width*3f))
-        drawPath(form,edge,style=stroke(width))
+        drawPath(form,shade.copy(alpha=.52f),style=stroke(width*2f))
+        drawPath(form,edge.copy(alpha=edge.alpha*.76f),style=stroke(width))
     }
     fun box(x:Float,y:Float,ww:Float,hh:Float,fill:Color,edge:Color=gold.copy(alpha=.55f)) {
         if(ww<=0f || hh<=0f) return
-        drawRect(fill,p(x,y),Size(ww*s,hh*s))
-        drawRect(edge,p(x,y),Size(ww*s,hh*s),style=stroke())
-        if(ww>.035f && hh>.015f) line(x+.002f,y+.003f,x+ww-.002f,y+.003f,
-            lerp(edge,Color.White,.20f).copy(alpha=.54f),.0014f)
+        val start = p(x,y)
+        val end = p(x+ww,y+hh)
+        drawRect(Brush.verticalGradient(
+            0f to lerp(fill,stone,.22f), .20f to fill,
+            1f to lerp(fill,shade,.53f), startY=start.y, endY=end.y
+        ),start,Size(ww*s,hh*s))
+        line(x, y+hh, x+ww, y+hh, shade.copy(alpha=.88f), .004f)
+        line(x, y, x+ww, y, lerp(stone,edge,.45f).copy(alpha=.70f), .002f)
+        // Staggered joints give broad wall courses and steps the thickness of cut stone.
+        if (ww > .42f && hh > .02f) {
+            val blocks = ceil(ww / .12f).toInt()
+            val stagger = if (round(y * 32).toInt() % 2 == 0) .32f else .74f
+            for (joint in 0 until blocks) {
+                val jx = x + (joint + stagger) * ww / blocks
+                line(jx,y+.002f,jx,y+hh-.002f,shade.copy(alpha=.46f),.0016f)
+            }
+        }
     }
     fun oval(x:Float,y:Float,rx:Float,ry:Float,fill:Color,edge:Color?=null) {
         if(rx<=0f||ry<=0f) return
         drawOval(fill,p(x-rx,y-ry),Size(2*rx*s,2*ry*s))
         if(edge!=null)drawOval(edge,p(x-rx,y-ry),Size(2*rx*s,2*ry*s),style=stroke())
     }
-    fun glow(x:Float,y:Float,r:Float,color:Color) {
-        drawCircle(Brush.radialGradient(0f to lerp(color,Color.White,.28f).copy(alpha=.86f),
-            .18f to color.copy(alpha=.67f),.51f to color.copy(alpha=.27f),1f to Color.Transparent,
-            center=p(x,y),radius=s*r),s*r,p(x,y))
+    fun deepam(x: Float, rimY: Float, bowlRadius: Float, flameHeight: Float, facing: Float) {
+        val r = bowlRadius
+        val wickX = x + facing * r * .34f
+        val tipX = wickX + facing * flameHeight * .10f
+        val tipY = rimY - flameHeight
+        val light = p(wickX, rimY - flameHeight * .42f)
+        val haloRadius = max(flameHeight * 2.15f, r * 3.3f) * s
+        drawCircle(Brush.radialGradient(
+            0f to flameCore.copy(alpha=.92f), .12f to amber.copy(alpha=.80f),
+            .39f to amber.copy(alpha=.39f), .70f to ember.copy(alpha=.16f),
+            1f to ember.copy(alpha=0f), center=light, radius=haloRadius
+        ), haloRadius, light)
+
+        val floor = p(x, rimY + r * .53f)
+        val poolRadius = r * 2.8f * s
+        scale(scaleX=1f, scaleY=.22f, pivot=floor) {
+            drawCircle(Brush.radialGradient(
+                0f to amber.copy(alpha=.64f), .35f to amber.copy(alpha=.32f),
+                1f to ember.copy(alpha=0f), center=floor, radius=poolRadius
+            ), poolRadius, floor)
+        }
+        oval(x,rimY+r*.49f,r*.66f,r*.13f,shade.copy(alpha=.72f))
+        val bowl = path {
+            m(x-r,rimY); q(x-r*.65f,rimY+r*.64f,x,rimY+r*.53f)
+            q(x+r*.66f,rimY+r*.51f,x+r,rimY); close()
+        }
+        drawPath(bowl,Brush.horizontalGradient(
+            listOf(Color(0xFF61371F),Color(0xFFC68039),Color(0xFF8F5329),Color(0xFF4B3025)),
+            p(x-r,rimY).x,p(x+r,rimY).x))
+        oval(x,rimY,r,r*.15f,Color(0xFF71461E))
+        val lip = path { m(x-r,rimY); q(x,rimY+r*.28f,x+r,rimY) }
+        drawPath(lip,Color(0xFFFFD282),style=stroke(r*.095f))
+        val flame = path {
+            m(wickX,rimY)
+            b(wickX-flameHeight*.33f,rimY-flameHeight*.17f,
+                wickX-flameHeight*.08f,rimY-flameHeight*.54f,tipX,tipY)
+            b(tipX-flameHeight*.04f,tipY+flameHeight*.34f,
+                wickX+flameHeight*.35f,rimY-flameHeight*.16f,wickX,rimY)
+            close()
+        }
+        drawPath(flame,Brush.verticalGradient(
+            0f to amber, .48f to Color(0xFFFFDB52), .80f to flameCore,
+            1f to amber, startY=p(tipX,tipY).y,endY=p(wickX,rimY).y))
+        oval(wickX,rimY-flameHeight*.21f,flameHeight*.075f,flameHeight*.19f,flameCore)
+        line(wickX,rimY,wickX-facing*r*.12f,rimY+r*.035f,Color(0xFF5F3520),r*.065f)
     }
     fun rosette(x:Float,y:Float,r:Float,detail:Int=8) {
         for(i in 0 until detail) {
@@ -88,7 +147,7 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
         val shaft=path { m(x-width*.38f,top+hh*.16f); q(x-width*.5f,top+hh*.48f,x-width*.34f,bottom-hh*.17f)
             l(x+width*.34f,bottom-hh*.17f);q(x+width*.5f,top+hh*.48f,x+width*.38f,top+hh*.16f);close() }
         drawPath(shaft,Brush.horizontalGradient(listOf(shade,stone.copy(alpha=.9f),dark),p(x-width*.5f,0f).x,p(x+width*.5f,0f).x))
-        drawPath(shaft,gold.copy(alpha=.6f),style=stroke())
+        drawPath(shaft,stone.copy(alpha=.64f),style=stroke())
         for(i in 1..5) line(x-width*.27f+i*width*.09f,top+hh*.19f,x-width*.27f+i*width*.09f,bottom-hh*.2f,gold.copy(alpha=.23f),.0018f)
         for(i in 0..3) {
             box(x-width*(.42f+i*.052f),bottom-hh*.17f+i*hh*.04f,width*(.84f+i*.104f),hh*.04f,stone.copy(alpha=.58f))
@@ -100,14 +159,9 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
             b(x-ww*.47f,top+hh*.18f,x-ww*.18f,top+hh*.09f,x,top)
             b(x+ww*.18f,top+hh*.09f,x+ww*.47f,top+hh*.18f,x+ww*.5f,top+hh*.4f)
             l(x+ww*.5f,top+hh);close() }
-        shape(arch,if(lit) dark.copy(alpha=.9f) else shade.copy(alpha=.85f),gold.copy(alpha=.83f),.0035f)
+        shape(arch,if(lit) lerp(dark,shade,.52f) else shade.copy(alpha=.85f),gold.copy(alpha=.83f),.0035f)
         if(lit) {
-            glow(x,top+hh*.67f,ww*.78f,gold)
-            val lamp=path { m(x-ww*.26f,top+hh*.79f); q(x,top+hh*.99f,x+ww*.26f,top+hh*.79f);close() }
-            shape(lamp,stone)
-            val flame=path { m(x,top+hh*.84f);b(x-ww*.15f,top+hh*.69f,x+ww*.03f,top+hh*.63f,x,top+hh*.5f)
-                b(x+ww*.18f,top+hh*.66f,x+ww*.15f,top+hh*.80f,x,top+hh*.84f);close() }
-            shape(flame,Color(0xFFFFCF78),Color(0xFFFFE9B1),.0015f)
+            deepam(x, top + hh * .80f, ww * .26f, hh * .30f, 1f)
         } else {
             oval(x,top+hh*.38f,ww*.15f,hh*.15f,stone.copy(alpha=.66f),gold.copy(alpha=.45f))
             val figure=path { m(x,top+hh*.5f); q(x-ww*.25f,top+hh*.65f,x-ww*.22f,top+hh*.86f)
@@ -117,17 +171,33 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
     }
 
     val corridor = theme.id in setOf("temple-mandapa","temple-lamps","temple-sanctum")
-    glow(0f,-.38f,.78f,gold)
-    glow(0f,.26f,.68f,stone)
+    val halfScene = w / (2f * s)
     if (corridor) {
         // Perspective corridor: converging floor/ceiling lines, receding stone pillars.
         val vanish= -.03f
+        drawRect(Brush.verticalGradient(listOf(shade,lerp(dark,stone,.16f),dark)))
+        // Continue the two masonry walls to the screen edges, behind the colonnade.
+        for (side in listOf(-1f,1f)) {
+            val edge = side * halfScene
+            val wall = path {
+                m(side*.06f,vanish-.09f); l(edge,vanish-halfScene*1.62f)
+                l(edge,vanish+halfScene*1.25f); l(side*.06f,vanish+.07f); close()
+            }
+            drawPath(wall,Brush.linearGradient(
+                listOf(shade,lerp(dark,stone,.20f),dark),
+                start=p(0f,vanish),end=p(edge,vanish)))
+            for (course in -5..4) {
+                val slope = course * .28f
+                line(side*.06f,vanish+slope*.06f,edge,vanish+slope*halfScene,
+                    shade.copy(alpha=.56f),.002f)
+            }
+        }
         val floor=path { m(-.7f,.73f);l(-.07f,vanish);l(.07f,vanish);l(.7f,.73f);close() }
         drawPath(floor,Brush.verticalGradient(listOf(dark,stone.copy(alpha=.5f),shade),p(0f,vanish).y,p(0f,.73f).y))
-        for(i in -7..7) line(i*.13f,.76f,i*.012f,vanish,gold.copy(alpha=.37f),.0025f)
+        for(i in -7..7) line(i*.13f,.76f,i*.012f,vanish,shade.copy(alpha=.62f),.0025f)
         for(i in 1..11) {
             val t=i/11f;val d=t*t
-            line(-.7f*d,vanish+.79f*d,.7f*d,vanish+.79f*d,gold.copy(alpha=.39f),.002f)
+            line(-.7f*d,vanish+.79f*d,.7f*d,vanish+.79f*d,stone.copy(alpha=.50f),.002f)
         }
         val ceiling=path { m(-.72f,-.94f);l(-.065f,-.14f);l(.065f,-.14f);l(.72f,-.94f);close() }
         drawPath(ceiling,Brush.verticalGradient(listOf(shade,stone.copy(alpha=.36f),dark),p(0f,-.94f).y,p(0f,-.14f).y))
@@ -140,7 +210,8 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
             val radius=sw*(.57f+.14f*i)
             val frame=path { m(-radius,.12f+i*.028f);l(-radius,-sh*.34f)
                 q(0f,-sh*(.85f+.14f*i),radius,-sh*.34f);l(radius,.12f+i*.028f) }
-            drawPath(frame,gold.copy(alpha=.64f),style=stroke(.007f))
+            drawPath(frame,shade.copy(alpha=.87f),style=stroke(.014f))
+            drawPath(frame,lerp(stone,gold,.40f).copy(alpha=.86f),style=stroke(.007f))
         }
         for(i in 0..3) box(-sw*(.62f+i*.12f),.14f+i*.024f,sw*(1.24f+i*.24f),.024f,stone.copy(alpha=.44f))
         for(i in 5 downTo 0) {
@@ -156,11 +227,7 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
             if(theme.id=="temple-lamps" || theme.id=="temple-sanctum") {
                 for(sign in listOf(-1f,1f)) {
                     val lx=sign*(x-width*1.1f); val ly=bottom-.06f
-                    glow(lx,ly-.035f,.09f+depth*.09f,gold)
-                    oval(lx,ly,width*.46f,width*.17f,stone,gold)
-                    val flame=path { m(lx,ly);q(lx-width*.30f,ly-width*.32f,lx,ly-width*.80f)
-                        q(lx+width*.30f,ly-width*.30f,lx,ly);close() }
-                    shape(flame,Color(0xFFFFCA75),Color(0xFFFFE5A4),.002f)
+                    deepam(lx, ly, width * .46f, width * .83f, -sign)
                 }
             }
         }
@@ -174,12 +241,38 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
         }
     } else {
         val bottom=.51f
-        // Layered platform and steps; broad landscape silhouette behind architecture.
+        drawRect(Brush.verticalGradient(0f to lerp(dark,shade,.66f),
+            .52f to lerp(dark,stone,.33f), .74f to lerp(dark,gold,.38f), 1f to dark))
+        val ridge = path {
+            m(-halfScene,.32f)
+            b(-halfScene*.65f,.09f,-halfScene*.50f,.33f,0f,.24f)
+            b(halfScene*.37f,.14f,halfScene*.62f,.30f,halfScene,.19f)
+            l(halfScene,.53f);l(-halfScene,.53f);close()
+        }
+        drawPath(ridge,lerp(dark,shade,.46f))
+        val groundY = p(0f,.40f).y
+        drawRect(Brush.verticalGradient(listOf(dark,lerp(dark,stone,.28f),shade),
+            startY=groundY,endY=h), Offset(0f,groundY),Size(w,h-groundY))
+        // Layered platform and steps in front of the distant ridge.
         for(i in 0..3) {
             val y=bottom+.035f*i
             box(-.40f-i*.027f,y,.80f+i*.054f,.038f,stone.copy(alpha=.48f-i*.05f))
         }
-        val baseY=.41f
+        // Continuous ashlar behind the carved facade and a raised plinth seated on the steps.
+        val wallHalf = when (theme.id) {
+            "temple-hoysala" -> .35f
+            "temple-nagara" -> .295f
+            else -> .32f
+        }
+        val masonry = lerp(dark,stone,.43f)
+        for (course in 0 until 6) {
+            box(-wallHalf,.014f+course*.062f,wallHalf*2,.063f,masonry)
+        }
+        box(-wallHalf-.012f,.015f,wallHalf*2+.024f,.034f,lerp(masonry,shade,.26f))
+        for (course in 0 until 3) {
+            val halfWidth = wallHalf + .018f + course * .011f
+            box(-halfWidth,.38f+course*.044f,halfWidth*2,.045f,masonry)
+        }
         if(theme.id=="temple-hoysala") {
             // Alternating projections represent the stellate plan and horizontally stacked friezes.
             val star=path {
@@ -205,6 +298,7 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
                     val y=-.006f-(i+1)*.067f*scale
                     val tier=path { m(tx-half,y+.063f*scale);l(tx-half*.76f,y)
                         l(tx+half*.76f,y);l(tx+half,y+.063f*scale);close() }
+                    box(tx-half*.82f,y+.060f*scale,half*1.64f,.011f*scale,masonry)
                     shape(tier,stone.copy(alpha=.55f),gold.copy(alpha=.8f))
                     for(j in -1..1) niche(tx+j*half*.52f,y+.014f*scale,half*.38f,.041f*scale)
                 }
@@ -245,6 +339,7 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
                 val y=.032f-(i+1)*.091f
                 val topHalf=half*.85f
                 val tier=path { m(-half,y+.081f);l(-topHalf,y);l(topHalf,y);l(half,y+.081f);close() }
+                box(-half*.86f,y+.078f,half*1.72f,.017f,masonry)
                 shape(tier,stone.copy(alpha=.45f+.16f*(i%2)),gold.copy(alpha=.85f),.003f)
                 line(-half,y+.081f,half,y+.081f,gold,.005f)
                 val count=max(3,13-i)
@@ -266,17 +361,13 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
                 oval(0f,topY-.145f,.025f,.033f,gold)
             }
         }
-        // Tiny decorative foreground lamps, never animated.
+        // Foreground lamps sit on the upper step and illuminate its front lip.
         for(sign in listOf(-1f,1f)) {
-            val lx=sign*.39f
-            glow(lx,.5f,.14f,gold)
-            oval(lx,.54f,.042f,.013f,stone,gold)
-            val flame=path { m(lx,.54f);q(lx-.02f,.51f,lx,.465f);q(lx+.025f,.51f,lx,.54f);close() }
-            shape(flame,Color(0xFFFFD18B),gold)
+            deepam(sign * .38f, .506f, .048f, .084f, -sign)
         }
     }
-    // Quiet architectural frame and ornamentation that extend into margins.
-    for(sign in listOf(-1f,1f)) {
+    // Small hanging ornaments belong to the interior ceiling.
+    if (corridor) for(sign in listOf(-1f,1f)) {
         val x=sign*.46f
         line(x,-.78f,x,-.58f,stone.copy(alpha=.54f),.0025f)
         rosette(x,-.56f,.025f,8)
