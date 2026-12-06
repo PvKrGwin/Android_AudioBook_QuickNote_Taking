@@ -281,6 +281,11 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                                         Text(source.kind, style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
+                                    if (theme.id == "bhaskara" || theme.id == "madhava") {
+                                        Text("Imagined scholar illustration · not a verified likeness",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                     if (theme.id == settings.themeId) Text("Selected", color = MaterialTheme.colorScheme.primary,
                                         style = MaterialTheme.typography.labelSmall)
                                 }
