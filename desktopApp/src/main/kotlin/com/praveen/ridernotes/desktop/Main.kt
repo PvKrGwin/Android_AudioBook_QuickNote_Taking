@@ -1818,7 +1818,7 @@ private fun RiderNotesDesktopApp(
                             Column {
                                 Text("Automatically mirror accepted Cloud 1 revisions to Cloud 2")
                                 Text(
-                                    "Also mirrors pending-device notices automatically. Turn off when mobile has direct Cloud 2 access.",
+                                    "Also relays other devices' notices. Your PC always broadcasts its own status to each linked cloud. Turn off relay when mobile has direct Cloud 2 access.",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
