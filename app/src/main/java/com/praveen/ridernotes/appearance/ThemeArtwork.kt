@@ -10,6 +10,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
@@ -64,6 +67,13 @@ object PersonalArtwork {
 @Composable
 fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier, revision: Long = 0L, preview: Boolean = false) {
     val context = LocalContext.current
+    val portrait = produceState<Bitmap?>(null, theme.id) {
+        value = PortraitCatalog.find(theme.id)?.let { source ->
+            withContext(Dispatchers.IO) {
+                runCatching { context.assets.open(source.asset).use { BitmapFactory.decodeStream(it) } }.getOrNull()
+            }
+        }
+    }.value
     val custom = produceState<Bitmap?>(null, theme.id, revision) {
         value = if (theme.motif == ArtMotif.CUSTOM) withContext(Dispatchers.IO) {
             runCatching { BitmapFactory.decodeFile(PersonalArtwork.file(context).absolutePath) }.getOrNull()
@@ -76,6 +86,17 @@ fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
                 Canvas(Modifier.fillMaxSize()) { paintTheme(theme) }
+                if (portrait != null) {
+                    // Feathered licensed image is part of the wallpaper, never part of content or a dialog.
+                    // Tesla's face goes in the upper-left; the existing tower remains lower-right.
+                    val isTesla = theme.id == "tesla"
+                    Image(portrait.asImageBitmap(), contentDescription = null,
+                        modifier = Modifier.align(if (isTesla) Alignment.TopStart else Alignment.TopCenter)
+                            .fillMaxWidth(if (isTesla) .59f else .88f)
+                            .fillMaxHeight(if (isTesla) .45f else .61f),
+                        contentScale = ContentScale.Fit,
+                        alpha = if (preview) 1f else .94f)
+                }
             }
             if (!preview) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = ThemeCatalog.scrimAlpha(strength))))
         }
@@ -562,6 +583,8 @@ private fun DrawScope.paintTheme(theme: ArtTheme) {
             }
             lotus(center + Offset(0f, s * .49f), s * .34f)
         }
+        ArtMotif.DEVOTIONAL_READING -> drawDivineReader(theme)
+        ArtMotif.INDIAN_ARCHITECTURE -> drawTempleArchitecture(theme)
         ArtMotif.CUSTOM -> { mandala(center, s * .38f, 12); lotus(center + Offset(0f, s * .48f), s * .28f) }
         ArtMotif.NONE -> Unit
     }
