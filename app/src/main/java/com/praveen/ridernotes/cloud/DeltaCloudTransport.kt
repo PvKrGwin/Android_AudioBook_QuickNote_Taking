@@ -13,6 +13,7 @@ import java.io.File
 import java.io.IOException
 import java.security.DigestOutputStream
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -28,6 +29,7 @@ internal class CloudRecordingUnavailable(val relativePath: String, message: Stri
 object DeltaCloudTransport {
     const val INDEX_FILE = "RiderNotes_Delta_Index.json"
     const val OBJECT_DIRECTORY = "RiderNotes_Delta_Objects"
+    internal const val REPAIR_REQUEST_FILE = "RiderNotes_Repair_Request.json"
     const val FULL_BACKUP_NAME = "RiderNotes_Full_Backup.zip"
 
     data class Stats(
@@ -212,7 +214,7 @@ object DeltaCloudTransport {
             applyTopicPayloads(tempRoot, entries.map(DeltaChangeJournal.Entry::revision))
             applyFileObjects(
                 context, root, tempRoot, entries.map(DeltaChangeJournal.Entry::revision),
-                keepEvictedMedia, downloadedRecordings
+                keepEvictedMedia, downloadedRecordings, revision?.revisionId
             )
             File(tempRoot, DeltaChangeJournal.FILE_NAME).writeText(
                 DeltaChangeJournal.encode(entries.map { it.copy(pendingUpload = false) })
@@ -272,7 +274,8 @@ object DeltaCloudTransport {
         extractedRoot: File,
         revisions: List<DeltaEntityRevision>,
         keepEvictedMedia: Boolean,
-        downloadedRecordings: Map<String, Uri>
+        downloadedRecordings: Map<String, Uri>,
+        cloudRevisionId: String?
     ) {
         val objects = cloudRoot.findFile(OBJECT_DIRECTORY)
         revisions.filter { it.relativePath != null }.forEach { revision ->
@@ -325,7 +328,11 @@ object DeltaCloudTransport {
                     // A stale document URI may lose permission; refresh the provider listing.
                 }
             }
-            if (!copied) throw unavailableFile(revision, selected != null)
+            if (!copied) {
+                val repairRequested = selected == null &&
+                    requestPcRepair(context, cloudRoot, cloudRevisionId, revision)
+                throw unavailableFile(revision, selected != null, repairRequested)
+            }
         }
     }
 
@@ -395,15 +402,49 @@ object DeltaCloudTransport {
         }.getOrNull() ?: folder.findFile(name)?.uri
     }
 
-    private fun unavailableFile(revision: DeltaEntityRevision, selected: Boolean): IOException {
+    /**
+     * A request does not accept a revision or upload phone data. It asks the PC to
+     * re-stage the exact immutable object named in the published index.
+     */
+    private fun requestPcRepair(
+        context: Context,
+        root: DocumentFile,
+        cloudRevisionId: String?,
+        revision: DeltaEntityRevision
+    ): Boolean {
+        val hash = revision.sha256?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: return false
+        val path = revision.relativePath ?: return false
+        if (cloudRevisionId.isNullOrBlank()) return false
+        val request = JSONObject()
+            .put("schemaVersion", 1)
+            .put("requestId", UUID.randomUUID().toString())
+            .put("revisionId", cloudRevisionId)
+            .put("relativePath", path)
+            .put("sha256", hash)
+        return runCatching {
+            writeText(context, root, REPAIR_REQUEST_FILE, request.toString())
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun unavailableFile(
+        revision: DeltaEntityRevision,
+        selected: Boolean,
+        repairRequested: Boolean
+    ): IOException {
         val path = requireNotNull(revision.relativePath)
         val name = path.substringAfterLast('/')
+        val recovery = if (repairRequested) {
+            "A repair request was written to the linked cloud folder. Keep the PC app open and retry after Drive syncs."
+        } else {
+            "If Drive is up to date, use Resend cloud file on the PC with this filename, then retry."
+        }
         return if (revision.kind == DeltaEntityKind.RECORDING_AUDIO) {
             val reason = if (selected) "The selected file could not be verified for $name."
             else "Android could not read $name from the linked cloud folder."
-            CloudRecordingUnavailable(path, "$reason You can select the original downloaded recording and retry.")
+            CloudRecordingUnavailable(path, "$reason $recovery You can also select the original downloaded recording and retry.")
         } else {
-            CloudRevisionNotReady("A cloud file could not be read or verified ($name). If Drive is up to date, use Resend cloud file on the PC with this filename, then retry.")
+            CloudRevisionNotReady("A cloud file could not be read or verified ($name). $recovery")
         }
     }
 
