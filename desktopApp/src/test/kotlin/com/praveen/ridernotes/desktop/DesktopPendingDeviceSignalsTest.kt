@@ -226,6 +226,35 @@ class DesktopPendingDeviceSignalsTest {
         }
     }
 
+    @Test
+    fun mirrorOnlyFailureAndRetiringSecondaryLinkDoNotMaskActivePrimary() {
+        val temp = createTempDirectory("rider-retired-link-").toFile()
+        try {
+            val cloud1 = File(temp, "cloud1").apply { mkdirs() }
+            val cloud2 = File(temp, "cloud2").apply { mkdirs() }
+            val primary = File(cloud1, "backup.zip").apply { writeText("primary") }
+            val secondary = File(cloud2, "backup.zip").apply { writeText("secondary") }
+            val signals = DesktopPendingDeviceSignals(File(temp, "cache"), pc, "PC") { true }
+            signals.exchange(primary, false, secondary, mirrorEnabled = false, localState = "MIRROR_PENDING")
+            val pending = assertNotNull(readNotice(cloud1, pc))
+            assertTrue(pending.pending)
+            assertEquals("MIRROR_PENDING", pending.state)
+            assertEquals(pending, readNotice(cloud2, pc))
+
+            signals.exchange(primary, true, localState = "PENDING")
+            val active = assertNotNull(readNotice(cloud1, pc))
+            val retired = assertNotNull(readNotice(cloud2, pc))
+            assertEquals("DETACHED", retired.state)
+            assertFalse(retired.pending)
+            assertTrue(active.pending)
+            assertEquals(listOf(active), PendingDeviceNotice.mergeDestinations(listOf(listOf(active), listOf(retired))))
+            assertEquals("primary", primary.readText())
+            assertEquals("secondary", secondary.readText())
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
     private fun readNotice(root: File, id: String): PendingDeviceNotice? {
         val file = File(root, "${PendingDeviceNotice.PREFIX}$id.json")
         return if (!file.isFile) null else PendingDeviceNotice.decode(file.readText(), file.name)
