@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -18,8 +19,9 @@ internal fun DrawScope.paintTheme(theme: ArtTheme) {
     val s = min(w, h)
     if (s <= 0f) return
     val center = Offset(w * .54f, h * .48f)
-    val a = Color(theme.accent)
-    val b = Color(theme.highlight)
+    // Brighter, saturated highlights are still under the independent protective scrim.
+    val a = lerp(Color(theme.accent), Color.White, .12f)
+    val b = lerp(Color(theme.highlight), Color.White, .10f)
     val base = Color(theme.base)
     val rng = Random(theme.id.hashCode())
     fun pos(angle: Float, radius: Float, origin: Offset = center): Offset =
@@ -28,8 +30,14 @@ internal fun DrawScope.paintTheme(theme: ArtTheme) {
     fun line(x1: Float, y1: Float, x2: Float, y2: Float, color: Color = a, width: Float = .003f) =
         drawLine(color, Offset(x1, y1), Offset(x2, y2), s * width, StrokeCap.Round)
     fun halo(origin: Offset, r: Float, color: Color) {
-        drawCircle(Brush.radialGradient(listOf(color.copy(alpha = .8f), color.copy(alpha = .2f),
-            Color.Transparent), center = origin, radius = r), r, origin)
+        drawCircle(Brush.radialGradient(
+            0f to color.copy(alpha = .86f),
+            .20f to color.copy(alpha = .52f),
+            .50f to color.copy(alpha = .19f),
+            .81f to color.copy(alpha = .055f),
+            1f to Color.Transparent, center = origin, radius = r), r, origin)
+        drawCircle(Brush.radialGradient(listOf(lerp(color,Color.White,.45f).copy(alpha=.36f), Color.Transparent),
+            center=origin,radius=r*.24f),r*.24f,origin)
     }
     fun ellipse(origin: Offset, rx: Float, ry: Float, color: Color, width: Float = .002f) =
         drawOval(color, Offset(origin.x - rx, origin.y - ry), Size(rx * 2, ry * 2), style = stroke(width))
@@ -41,6 +49,8 @@ internal fun DrawScope.paintTheme(theme: ArtTheme) {
                 origin.y + sin(f * cycles * 2f * PI.toFloat() + phase) * amplitude)
             if (i == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
         }
+        drawPath(path, color.copy(alpha=.13f), style = stroke(width*4.4f))
+        drawPath(path, color.copy(alpha=.36f), style = stroke(width*2.0f))
         drawPath(path, color, style = stroke(width))
     }
     fun petal(origin: Offset, radius: Float, angle: Float, color: Color) {
@@ -101,16 +111,24 @@ internal fun DrawScope.paintTheme(theme: ArtTheme) {
         }
     }
 
-    drawRect(Brush.verticalGradient(listOf(base, a.copy(alpha = .42f), base, b.copy(alpha = .26f), base)))
-    halo(Offset(w * .82f, h * .23f), s * .8f, a.copy(alpha = .55f))
-    halo(Offset(w * .15f, h * .82f), s * .62f, b.copy(alpha = .38f))
-    for (i in 0 until 150) {
+    drawRect(Brush.verticalGradient(listOf(base, a.copy(alpha = .65f), base, b.copy(alpha = .44f), base)))
+    halo(Offset(w * .82f, h * .23f), s * .92f, a)
+    halo(Offset(w * .15f, h * .82f), s * .76f, b)
+    // Fine-grained deterministic star and dust layers add definition without bitmap scaling.
+    for(i in 0 until 260) {
+        val pt=Offset(rng.nextFloat()*w,rng.nextFloat()*h)
+        val r=s*(.0007f+rng.nextFloat()*.0018f)
+        drawCircle(if(i%4==0)b.copy(alpha=.42f) else a.copy(alpha=.22f),r,pt)
+    }
+    for (i in 0 until 175) {
         val point = Offset(rng.nextFloat() * w, rng.nextFloat() * h)
         val r = (.0015f + rng.nextFloat() * .004f) * s
         drawCircle((if (i % 7 == 0) b else a).copy(alpha = .2f + rng.nextFloat() * .7f), r, point)
         if (i % 19 == 0) {
-            line(point.x - r * 2, point.y, point.x + r * 2, point.y, b.copy(alpha = .6f), .0015f)
-            line(point.x, point.y - r * 2, point.x, point.y + r * 2, b.copy(alpha = .6f), .0015f)
+            halo(point,r*7f,b)
+            line(point.x - r * 2.8f, point.y, point.x + r * 2.8f, point.y, b.copy(alpha = .8f), .0016f)
+            line(point.x, point.y - r * 2.8f, point.x, point.y + r * 2.8f, b.copy(alpha = .8f), .0016f)
+            drawCircle(Color.White.copy(alpha=.85f),r*.65f,point)
         }
     }
 
@@ -208,20 +226,22 @@ internal fun DrawScope.paintTheme(theme: ArtTheme) {
             if (theme.id == "tesla") {
                 // A stylized Wardenclyffe lattice tower with its cupola.
                 // Lightning is imaginative artwork, not a reconstruction of actual operation.
-                val x = w * .62f
-                val top = h * .37f
-                val bottom = h * .84f
+                // The tower has its own left-side space; the portrait is lower-right.
+                val x = w * .32f
+                val top = h * .34f
+                val bottom = h * .80f
                 val crown = Offset(x, top)
                 val narrow = s * .075f
                 val wide = s * .24f
                 val dome = s * .17f
-                val blue = Color(0xFF72C5FF)
-                val violet = Color(0xFFB79CFF)
-                val ice = Color(0xFFE0F3FF)
+                val blue = Color(0xFF69CFFF)
+                val violet = Color(0xFFCB9BFF)
+                val ice = Color(0xFFF2F8FF)
 
                 // A fixed seed and static paths: no flashing, motion, or distracting animation.
-                halo(crown, s * .65f, blue.copy(alpha = .8f))
-                halo(crown + Offset(-s * .12f, -s * .05f), s * .47f, violet.copy(alpha = .65f))
+                halo(crown, s * .74f, blue)
+                halo(crown + Offset(-s * .12f, -s * .05f), s * .58f, violet)
+                halo(crown, s * .20f, ice)
 
                 fun discharge(from: Offset, to: Offset, scale: Float, color: Color, branches: Boolean) {
                     val delta = to - from
@@ -240,9 +260,16 @@ internal fun DrawScope.paintTheme(theme: ArtTheme) {
                         moveTo(points.first().x, points.first().y)
                         points.drop(1).forEach { lineTo(it.x, it.y) }
                     }
-                    drawPath(p, color.copy(alpha = .13f), style = stroke(.040f * scale / .12f))
-                    drawPath(p, color.copy(alpha = .48f), style = stroke(.013f * scale / .12f))
-                    drawPath(p, ice.copy(alpha = .9f), style = stroke(.0038f * scale / .12f))
+                    drawPath(p, color.copy(alpha = .10f), style = stroke(.083f * scale / .12f))
+                    drawPath(p, color.copy(alpha = .20f), style = stroke(.043f * scale / .12f))
+                    drawPath(p, color.copy(alpha = .58f), style = stroke(.016f * scale / .12f))
+                    drawPath(p, ice, style = stroke(.0048f * scale / .12f))
+                    if(branches) {
+                        for(q in points.filterIndexed { index,_ -> index%5==0 }) {
+                            drawCircle(Brush.radialGradient(listOf(color.copy(alpha=.46f),Color.Transparent),
+                                center=q,radius=s*.06f),s*.06f,q)
+                        }
+                    }
                     if (branches) for (i in listOf(5, 10, 14)) {
                         val q = points[i]
                         val sign = if (rng.nextBoolean()) 1f else -1f
@@ -308,7 +335,13 @@ internal fun DrawScope.paintTheme(theme: ArtTheme) {
                     }
                     drawPath(rib, blue.copy(alpha = .74f), style = stroke(.003f))
                 }
-                ellipse(crown, dome, dome * .23f, ice.copy(alpha = .9f), .004f)
+                ellipse(crown, dome, dome * .23f, ice, .0055f)
+                ellipse(crown, dome*1.03f, dome * .27f, violet.copy(alpha=.62f), .009f)
+                for(i in 0..11) {
+                    val point=Offset(x + dome*(-.88f+1.76f*i/11f),top)
+                    drawCircle(Brush.radialGradient(listOf(ice.copy(alpha=.74f),Color.Transparent),
+                        center=point,radius=s*.045f),s*.045f,point)
+                }
                 for (i in 1..3) ellipse(Offset(x, top - i * dome * .18f),
                     dome * (1f - .17f * i), dome * .12f, blue.copy(alpha = .65f), .0025f)
 
