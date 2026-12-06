@@ -100,6 +100,27 @@ class IncomingCloudRevisionTest {
     }
 
     @Test
+    fun phoneReusesOnlyChecksumMatchingTextNoteMetadata() {
+        val text = """{"title":"Test note","typedNote":"No recording"}"""
+        val local = folder.newFile("local.json").apply { writeText(text) }
+        val target = folder.newFile("staged.json").apply { writeText("old checkpoint metadata") }
+        val revision = pcRecording.revision.copy(
+            entityId = "recording-metadata:RiderTextNote_1234",
+            kind = DeltaEntityKind.RECORDING_METADATA,
+            relativePath = "recordings/RiderTextNote_1234.json",
+            sizeBytes = local.length(),
+            sha256 = DeltaContentHash.sha256(local)
+        )
+
+        assertTrue(DeltaCloudTransport.restoreFileLocally(target, revision, local))
+        assertEquals(text, target.readText())
+        local.writeText(text.replace("Test note", "Edit note"))
+        assertEquals(revision.sizeBytes, local.length())
+        assertFalse(DeltaCloudTransport.restoreFileLocally(target, revision, local))
+        assertEquals(text, target.readText())
+    }
+
+    @Test
     fun malformedLegacyIndexDoesNotTurnIntoAnEmptyPreview() {
         assertThrows(CloudRevisionNotReady::class.java) {
             DeltaCloudTransport.parsePublishedIndex("""{"entries":[{}]}""", expectedHash = null)
