@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.cloud
 
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.CloudRepairRequest
 import com.praveen.ridernotes.common.isPcTextNoteMarker
 
 import android.content.Context
@@ -13,7 +14,6 @@ import java.io.File
 import java.io.IOException
 import java.security.DigestOutputStream
 import java.security.MessageDigest
-import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -278,6 +278,9 @@ object DeltaCloudTransport {
         cloudRevisionId: String?
     ) {
         val objects = cloudRoot.findFile(OBJECT_DIRECTORY)
+        val alternateRoots = CloudSyncManager.configuredDestinations(context).mapNotNull { (destination, _) ->
+            runCatching { CloudSyncManager.destinationDocument(context, destination) }.getOrNull()
+        }.filter { it.uri != cloudRoot.uri }.distinctBy { it.uri }
         revisions.filter { it.relativePath != null }.forEach { revision ->
             val path = revision.relativePath ?: return@forEach
             val target = File(extractedRoot, archivePath(path)).canonicalFile
@@ -326,6 +329,13 @@ object DeltaCloudTransport {
                     // A temporarily unreadable provider stream can be reopened on the next attempt.
                 } catch (_: SecurityException) {
                     // A stale document URI may lose permission; refresh the provider listing.
+                }
+            }
+            // Preserve the authoritative revision/index. Only immutable bytes with
+            // exactly its size and checksum may come from an alternate cloud.
+            if (!copied && selected == null) {
+                copied = alternateRoots.any { root ->
+                    copyVerifiedFromCloud(context, root, revision, target)
                 }
             }
             if (!copied) {
@@ -403,8 +413,49 @@ object DeltaCloudTransport {
     }
 
     /**
-     * A request does not accept a revision or upload phone data. It asks the PC to
-     * re-stage the exact immutable object named in the published index.
+     * Read a content-addressed object or a matching entry in a linked checkpoint.
+     * The caller selects the expected revision; no alternate manifest is accepted.
+     */
+    internal fun copyVerifiedFromCloud(
+        context: Context, root: DocumentFile, revision: DeltaEntityRevision, target: File
+    ): Boolean {
+        fun copyVerified(input: java.io.InputStream): Boolean = try {
+            DeviceStorage.writeAtomically(target, revision.sizeBytes) { output ->
+                if (!copyMatchingObject(input, output, revision)) throw LocalRecordingMismatch()
+            }
+            true
+        } catch (_: LocalRecordingMismatch) {
+            false
+        }
+        try {
+            val objectUri = findPublishedObject(context, root, root.findFile(OBJECT_DIRECTORY), objectName(revision), true)
+            if (objectUri != null) {
+                val copied = runCatching {
+                    context.contentResolver.openInputStream(objectUri)?.use(::copyVerified) == true
+                }.getOrElse { error ->
+                    if (DeviceStorage.isFull(error)) throw error
+                    false
+                }
+                if (copied) return true
+            }
+            val path = revision.relativePath ?: return false
+            val zip = root.findFile(FULL_BACKUP_NAME) ?: return false
+            val input = context.contentResolver.openInputStream(zip.uri) ?: return false
+            return ZipInputStream(input.buffered()).use { archive ->
+                val wanted = archivePath(path)
+                var entry = archive.nextEntry
+                while (entry != null && entry.name != wanted) entry = archive.nextEntry
+                entry != null && !entry.isDirectory && copyVerified(archive)
+            }
+        } catch (error: Exception) {
+            if (DeviceStorage.isFull(error)) throw error
+            return false
+        }
+    }
+
+    /**
+     * A request does not accept a revision or upload phone data. It asks any
+     * linked device to re-stage the exact immutable object in the published index.
      */
     private fun requestPcRepair(
         context: Context,
@@ -412,17 +463,17 @@ object DeltaCloudTransport {
         cloudRevisionId: String?,
         revision: DeltaEntityRevision
     ): Boolean {
-        val hash = revision.sha256?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: return false
+        val hash = revision.sha256 ?: return false
         val path = revision.relativePath ?: return false
+        val size = revision.sizeBytes ?: return false
         if (cloudRevisionId.isNullOrBlank()) return false
-        val request = JSONObject()
-            .put("schemaVersion", 1)
-            .put("requestId", UUID.randomUUID().toString())
-            .put("revisionId", cloudRevisionId)
-            .put("relativePath", path)
-            .put("sha256", hash)
         return runCatching {
-            writeText(context, root, REPAIR_REQUEST_FILE, request.toString())
+            val request = CloudRepairRequest.create(
+                SyncRevisionStore.deviceId(context), cloudRevisionId, path, hash, size
+            )
+            if (root.findFile(request.fileName) == null) {
+                writeText(context, root, request.fileName, request.encode())
+            }
             true
         }.getOrDefault(false)
     }
@@ -435,9 +486,9 @@ object DeltaCloudTransport {
         val path = requireNotNull(revision.relativePath)
         val name = path.substringAfterLast('/')
         val recovery = if (repairRequested) {
-            "A repair request was written to the linked cloud folder. Keep the PC app open and retry after Drive syncs."
+            "A repair request was written to the linked cloud folder. Keep a device with the original file online and retry after cloud sync."
         } else {
-            "If Drive is up to date, use Resend cloud file on the PC with this filename, then retry."
+            "If the cloud is up to date, use Resend cloud file on the PC with this filename, then retry."
         }
         return if (revision.kind == DeltaEntityKind.RECORDING_AUDIO) {
             val reason = if (selected) "The selected file could not be verified for $name."
@@ -459,7 +510,7 @@ object DeltaCloudTransport {
         return bytes == revision.sizeBytes && hash == revision.sha256
     }
 
-    private fun localFile(context: Context, revision: DeltaEntityRevision): File? {
+    internal fun localFile(context: Context, revision: DeltaEntityRevision): File? {
         val relative = revision.relativePath ?: return null
         val file = when {
             relative.startsWith("recordings/") ->
@@ -468,13 +519,15 @@ object DeltaCloudTransport {
                 File(context.filesDir, relative)
             else -> File(context.filesDir, relative)
         }
-        return file.takeIf(File::isFile)
+        return file.canonicalFile.takeIf {
+            it.path.startsWith(context.filesDir.canonicalPath + File.separator) && it.isFile
+        }
     }
 
     private fun archivePath(relativePath: String): String =
         relativePath.removePrefix("topic_library/")
 
-    private fun objectName(revision: DeltaEntityRevision): String {
+    internal fun objectName(revision: DeltaEntityRevision): String {
         val extension = revision.relativePath?.substringAfterLast('.', "")
             ?.takeIf(String::isNotBlank)
         return revision.sha256.orEmpty() + extension?.let { ".$it" }.orEmpty()
@@ -489,7 +542,7 @@ object DeltaCloudTransport {
     }
 
     // DocumentFile.createFile can discard the exception from the storage provider.
-    private fun createFile(context: Context, root: DocumentFile, mimeType: String, name: String): Uri =
+    internal fun createFile(context: Context, root: DocumentFile, mimeType: String, name: String): Uri =
         DocumentsContract.createDocument(context.contentResolver, root.uri, mimeType, name)
             ?: error("Could not create $name")
 }
