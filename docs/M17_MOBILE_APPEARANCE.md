@@ -15,7 +15,7 @@ Baseline: tested M16 commit `b704a26f4abdb60c66be9bd06ac3213d41670edb`. Desktop 
 
 ## Appearance
 
-- 46 entries: light, dark, AMOLED, frosted midnight; space/sky; Indian & Indian-origin Nobel scientists; Indian and global science/mathematics; divine/meditation; gurus; personal artwork.
+- 45 original entries (58 after the continuation): light, dark, AMOLED, frosted midnight; space/sky; Indian & Indian-origin Nobel scientists; Indian and global science/mathematics; divine/meditation; gurus; personal artwork.
 - Artwork is original procedural full-screen vector illustration (scientific phenomena and symbolic spiritual art, not photographic portraits).
 - Themes are selected from category previews. The artwork slider adjusts the protective dark scrim between 64% and 94%; reading cards retain protective surfaces. Rich text colors adapt only at display time; saved styles are unchanged.
 - Import the user's own image through Android's image document picker; bounded decoding (long edge at most 1800px), copied privately into the app's no-backup directory. No artwork or preference is published to clouds. Personal painting has not been supplied.
@@ -34,3 +34,15 @@ Baseline: tested M16 commit `b704a26f4abdb60c66be9bd06ac3213d41670edb`. Desktop 
 
 ## Build
 Use `milestone-17-mobile-ui-themes` and the Mobile UI and themes workflow. Existing M16 Windows app is compatible with the unchanged sync format.
+
+## M17 continuation: portrait, devotional and Indian architecture art
+
+- The catalog contains 58 selectable themes, with all original IDs unchanged.
+- 25 scientist, mathematician and philosopher themes have explicitly sourced archival photos, historic paintings or photographs of traditional sculptures. Bhaskara II and Madhava use clearly labelled imagined scholar illustrations because no reliable likeness was identified.
+- Nikola Tesla retains Wardenclyffe Tower, static branching lightning, wireless rings and AC traces; his Sarony photographic portrait occupies the upper-left.
+- Six additional original devotional artworks: Krishna reading, Saraswathi with veena and scripture, Ganapathi reading, serene Vishnu, radiant Vishwaroopa and Rama reading. Existing symbolic versions are kept.
+- Seven new Indian temple architecture themes: Hoysala, Dravidian, Tamil gopuram, Nagara, mandapa, lamp-lit corridor and sanctum dawn. These are original architecture-inspired artworks rather than photographs of named monuments.
+- Portraits are generated from curated source images (see PortraitCatalog.kt) with bounded resolution, feathered edges and a SHA-256 manifest. The same image file licenses apply to the adapted assets. Credits and rights links are available in Appearance > Artwork credits.
+- The mobile workflow imports missing images once, verifies the PNGs, commits the offline assets to M17 only via a normal fast-forward push, and verifies the resulting APK contains each expected image. Local Android builds and the installed app do not fetch portraits or need internet for themes.
+- Artwork remains strictly behind the interface and under the existing fixed-range contrast scrim. Modal surfaces remain opaque. No data, sync, recording, or desktop code is changed.
+- Validation: verify all 25 portrait assets in the built APK; manually review each theme on a phone at low/high artwork visibility, switch between portrait and non-portrait themes, and test modal foreground, notes, topics, recording and sync notices.
