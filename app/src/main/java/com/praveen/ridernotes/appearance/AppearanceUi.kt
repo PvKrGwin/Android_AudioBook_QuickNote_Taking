@@ -278,7 +278,9 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                                     Text(theme.name, fontWeight = FontWeight.SemiBold)
                                     if (theme.detail.isNotBlank()) Text(theme.detail, style = MaterialTheme.typography.bodySmall)
                                     PortraitCatalog.find(theme.id)?.let { source ->
-                                        Text(source.kind, style = MaterialTheme.typography.labelSmall,
+                                        val available = remember(theme.id) { runCatching { context.assets.open(source.asset).close() }.isSuccess }
+                                        Text(if (available) source.kind else "Portrait not bundled yet · symbolic background",
+                                            style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     if (theme.id == "bhaskara" || theme.id == "madhava") {
