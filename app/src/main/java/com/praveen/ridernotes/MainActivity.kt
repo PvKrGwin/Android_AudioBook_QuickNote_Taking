@@ -126,6 +126,7 @@ import com.praveen.ridernotes.recording.RiderRecordTileService
 import com.praveen.ridernotes.recording.PlaybackHighlightedTranscript
 import com.praveen.ridernotes.recording.VoiceRecordingService
 import com.praveen.ridernotes.transcription.ScribTranscriber
+import com.praveen.ridernotes.transcription.TranscriptionQueuePolicy
 import com.praveen.ridernotes.topics.TopicLibraryRepository
 import com.praveen.ridernotes.topics.TopicLibraryScreen
 import com.praveen.ridernotes.topics.TopicLibrary
@@ -158,6 +159,11 @@ class MainActivity : ComponentActivity() {
     private val settleCloudSyncCompletion = Runnable {
         CloudSyncManager.settleCompletedIfReady(this)
         cloudSyncStatus.value = CloudSyncManager.status(this)
+    }
+    private val scribStatusListener: () -> Unit = {
+        if (!isDestroyed && cloudResolutionProgress.value == null) {
+            refreshSavedNoteDisplay()
+        }
     }
     private val cloudStatusPreferenceListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -299,6 +305,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CloudSyncManager.registerStatusListener(this, cloudStatusPreferenceListener)
+        ScribTranscriber.registerStatusListener(scribStatusListener)
         runCatching {
             getSystemService(ConnectivityManager::class.java)
                 .registerDefaultNetworkCallback(cloudNetworkCallback)
@@ -509,9 +516,7 @@ class MainActivity : ComponentActivity() {
         refreshSharedLinkStatus()
         refreshGestureActions()
         refreshSavedNotes()
-        savedNotes.value
-            .filter { it.transcriptionStatus in setOf("PENDING", "QUEUED", "TRANSCRIBING") }
-            .forEach { ScribTranscriber.enqueue(this, it.audioFile) }
+        resumeTranscriptionQueue(savedNotes.value, pcOnly = false)
         diagnosticMediaSession.isActive = true
     }
 
@@ -649,6 +654,7 @@ class MainActivity : ComponentActivity() {
         diagnosticMediaSession.release()
         runCatching { unregisterReceiver(topicRecordingReceiver) }
         CloudSyncManager.unregisterStatusListener(this, cloudStatusPreferenceListener)
+        ScribTranscriber.unregisterStatusListener(scribStatusListener)
         runCatching {
             getSystemService(ConnectivityManager::class.java)
                 .unregisterNetworkCallback(cloudNetworkCallback)
@@ -791,14 +797,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun transcriptionResumeLocked(): Boolean =
+        cloudResolutionProgress.value != null || cloudConflict.value != null ||
+            SyncRevisionStore.pendingRemote(this) != null
+
+    private fun resumeTranscriptionQueue(notes: List<SavedVoiceNote>, pcOnly: Boolean) {
+        if (transcriptionResumeLocked()) return
+        notes.filter { note ->
+            TranscriptionQueuePolicy.canResume(
+                status = note.transcriptionStatus,
+                textOnly = note.textOnly,
+                localAudioBytes = if (note.audioFile.isFile) note.audioFile.length() else 0L,
+                originDeviceType = note.originDeviceType,
+                pcOnly = pcOnly,
+                cloudWriteLocked = false
+            )
+        }.forEach { note ->
+            if (!transcriptionResumeLocked()) ScribTranscriber.enqueue(this, note.audioFile)
+        }
+    }
+
     private fun refreshSavedNotes() {
         if (SyncRevisionStore.pendingRemote(this) == null) {
             SavedVoiceNoteRepository.synchronizeYouTubeLinks(this)
-            SavedVoiceNoteRepository.load(this)
-                .filter { it.originDeviceType == "WINDOWS_PC" && !it.textOnly &&
-                    it.audioFile.isFile && it.transcriptionStatus == "PENDING" }
-                .forEach { ScribTranscriber.enqueue(this, it.audioFile) }
+            resumeTranscriptionQueue(SavedVoiceNoteRepository.load(this), pcOnly = true)
         }
+        refreshSavedNoteDisplay()
+    }
+
+    /** Display transcription progress without rescanning or modifying the queue. */
+    private fun refreshSavedNoteDisplay() {
         savedNotes.value = SavedVoiceNoteRepository.load(this)
         topicNotes.value = SavedVoiceNoteRepository.load(this, includeTopicOnly = true)
         cloudSyncStatus.value = CloudSyncManager.status(this)
