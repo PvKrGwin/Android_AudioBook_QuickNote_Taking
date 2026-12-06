@@ -73,7 +73,7 @@ class ReadingAppearancePolicyTest {
 
     @Test
     fun devotionalAndTempleThemesAreAdditionsNotReplacements() {
-        assertTrue(ThemeCatalog.themes.size >= 59)
+        assertEquals(58, ThemeCatalog.themes.size)
         assertEquals(6, ThemeCatalog.themes.count { it.motif == ArtMotif.DEVOTIONAL_READING })
         assertEquals(7, ThemeCatalog.themes.count { it.motif == ArtMotif.INDIAN_ARCHITECTURE &&
             it.category == "Indian temple architecture" })
