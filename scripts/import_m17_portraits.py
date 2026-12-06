@@ -15,15 +15,16 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 
 from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
-CATALOG = ROOT / "app/src/main/java/com/praveen/ridernotes/appearance/PortraitCatalog.kt"
+CATALOG = ROOT / "shared/src/main/kotlin/com/praveen/ridernotes/appearance/PortraitCatalog.kt"
 OUT = ROOT / "app/src/main/assets/theme-portraits"
 MAX_BYTES = 48 * 1024 * 1024
 MAX_SIDE = 820
-UA = "RiderNotes/17.1 (curated offline educational wallpaper assets; GitHub Actions; Wikimedia Commons attribution)"
+UA = "RiderNotes/17.2 (https://github.com/PvKrGwin/Android_AudioBook_QuickNote_Taking; curated offline artwork)"
 Image.MAX_IMAGE_PIXELS = 65_000_000
 
 
@@ -37,7 +38,7 @@ def catalog():
 def direct_url(filename):
     canonical = filename.replace(" ", "_")
     digest = hashlib.md5(canonical.encode("utf-8")).hexdigest()
-    return f"https://upload.wikimedia.org/wikipedia/commons/{digest[0]}/{digest[:2]}/{quote(canonical)}"
+    return f"https://upload.wikimedia.org/wikipedia/commons/thumb/{digest[0]}/{digest[:2]}/{quote(canonical)}/500px-{quote(canonical)}"
 
 
 def fetch(filename):
@@ -56,10 +57,19 @@ def fetch(filename):
             if not blob or len(blob) > MAX_BYTES:
                 raise ValueError("Empty or oversized source image")
             return blob
+        except HTTPError as exc:
+            err = exc
+            # Respect server throttling. Stop the batch; do not retry immediately.
+            if exc.code in (429, 503):
+                raise
+            if 400 <= exc.code < 500:
+                break
+            if attempt < 2:
+                time.sleep(15 * (attempt + 1))
         except Exception as exc:
             err = exc
             if attempt < 2:
-                time.sleep(3 * (attempt + 1))
+                time.sleep(15 * (attempt + 1))
     raise RuntimeError(f"{filename}: {err}")
 
 
@@ -106,16 +116,18 @@ def verify_asset(path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--allow-partial", action="store_true", help="Retain verified images if a source is temporarily unavailable")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     records = []
     failed = []
+    throttled = False
     for key, filename in catalog():
         target = OUT / (key + ".png")
         try:
             if target.is_file():
                 verify_asset(target)
-            elif args.verify_only:
+            elif args.verify_only or throttled:
                 raise FileNotFoundError(target)
             else:
                 blob = fetch(filename)
@@ -127,16 +139,19 @@ def main():
                     temp.replace(target)
                 finally:
                     temp.unlink(missing_ok=True)
-                time.sleep(.65)
+                time.sleep(3)
             records.append({"id": key, "source": "https://commons.wikimedia.org/wiki/File:" + quote(filename.replace(" ", "_")),
                             "sha256": hashlib.sha256(target.read_bytes()).hexdigest()})
             print("Verified", key, target.stat().st_size, flush=True)
         except Exception as exc:
+            if isinstance(exc, HTTPError) and exc.code in (429, 503):
+                throttled = True
             failed.append(f"{key}: {exc}")
             print("FAILED", failed[-1], file=sys.stderr, flush=True)
     if failed:
         print("Missing or invalid portrait files:\n" + "\n".join(failed), file=sys.stderr)
-        return 1
+        if not args.allow_partial:
+            return 1
     manifest = OUT / "manifest.json"
     data = json.dumps(records, indent=2, ensure_ascii=False) + "\n"
     if args.verify_only:
@@ -144,7 +159,7 @@ def main():
             raise ValueError("Portrait manifest mismatch")
     else:
         manifest.write_text(data, encoding="utf-8")
-    print(f"Verified {len(records)} offline portrait assets.", flush=True)
+    print(f"Verified {len(records)} of {len(catalog())} offline portrait assets.", flush=True)
     return 0
 
 
