@@ -1994,13 +1994,23 @@ private fun NotesScreen(
     readOnly: Boolean,
     onRequestedNoteShown: () -> Unit
 ) {
+    val readingPreferences = LocalPcReading.current
+    val reading = readingPreferences.settings
+    var showDisplay by remember { mutableStateOf(false) }
+    if (showDisplay) PcReadingDialog(notes = true) { showDisplay = false }
     val notes = snapshot.notes.filterNot { it.topicOnly }
+    fun ordered(values: List<DesktopNote>): List<DesktopNote> = when (reading.noteOrder) {
+        PcNoteOrder.NEWEST -> values.sortedByDescending { it.recordedAtEpochMs }
+        PcNoteOrder.OLDEST -> values.sortedBy { it.recordedAtEpochMs }
+        PcNoteOrder.TITLE -> values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+    }
     val grouped = notes.groupBy { it.sourceApp }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
     val firstSource = grouped.keys.firstOrNull()
     val firstTitle = firstSource?.let { grouped[it].orEmpty().map(DesktopNote::title).sorted().firstOrNull() }
     var expandedSources by remember(snapshot.extractedRoot.absolutePath) {
-        mutableStateOf(firstSource?.let(::setOf).orEmpty())
+        mutableStateOf(readingPreferences.expansion("noteSources", firstSource?.let(::setOf).orEmpty()))
     }
+    LaunchedEffect(expandedSources) { readingPreferences.saveExpansion("noteSources", expandedSources) }
     var selectedSource by remember(snapshot.extractedRoot.absolutePath) { mutableStateOf(firstSource) }
     var selectedTitle by remember(snapshot.extractedRoot.absolutePath) { mutableStateOf(firstTitle) }
     var showNoteTools by remember { mutableStateOf(false) }
@@ -2009,13 +2019,14 @@ private fun NotesScreen(
     var transcriptEditNote by remember { mutableStateOf<DesktopNote?>(null) }
     var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDeleteLabel by remember { mutableStateOf("") }
-    var sidebarWidth by remember { mutableStateOf(300f) }
+    var sidebarWidth by remember { mutableStateOf(reading.notesSidebar) }
+    LaunchedEffect(sidebarWidth) { delay(300); readingPreferences.update { it.copy(notesSidebar = sidebarWidth) } }
     var highlightedNoteId by remember { mutableStateOf<String?>(null) }
     val notesListState = rememberLazyListState()
     val searching = searchQuery.isNotBlank()
     val searchMatches = if (searching) notes.filter { noteMatchesSearch(it, searchQuery) } else emptyList()
     val folderNotes = grouped[selectedSource].orEmpty().filter { it.title == selectedTitle }
-    val visibleNotes = (if (searching) searchMatches else folderNotes).sortedByDescending { it.recordedAtEpochMs }
+    val visibleNotes = ordered(if (searching) searchMatches else if (reading.grouped) folderNotes else notes)
 
     if (!readOnly) transcriptEditNote?.let { note ->
         val metadataFile = remember(note.id, snapshot.extractedRoot) {
@@ -2054,9 +2065,9 @@ private fun NotesScreen(
         selectedTitle = target.title
         expandedSources = expandedSources + target.sourceApp
         onSearchQueryChange("")
-        val targetList = notes
-            .filter { it.sourceApp == target.sourceApp && it.title == target.title }
-            .sortedByDescending { it.recordedAtEpochMs }
+        val targetList = ordered(if (reading.grouped) notes.filter {
+            it.sourceApp == target.sourceApp && it.title == target.title
+        } else notes)
         val index = targetList.indexOfFirst { it.id == target.id }
         if (index >= 0) {
             delay(80)
@@ -2114,7 +2125,9 @@ private fun NotesScreen(
     }
 
     Row(Modifier.fillMaxSize()) {
-        Card(Modifier.width(sidebarWidth.dp).fillMaxHeight()) {
+        if (reading.grouped) {
+        Card(Modifier.width(sidebarWidth.dp).fillMaxHeight(),
+            colors = CardDefaults.cardColors(containerColor = pcCardColor(), contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(Modifier.fillMaxSize().padding(7.dp)) {
                 Text("Media folders", fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
@@ -2131,27 +2144,27 @@ private fun NotesScreen(
                                     selectedSource = source
                                 },
                                 modifier = Modifier.weight(1f)
-                            ) { Text("${if (expanded) "▾" else "▸"} 📁 $source (${sourceNotes.size})", fontSize = 12.sp) }
+                            ) { Text("${if (expanded) "▾" else "▸"} 📁 $source (${sourceNotes.size})", fontSize = (12f * reading.notesZoom.factor).sp) }
                             TextButton(onClick = {
-                                requestDelete(sourceNotes.mapTo(mutableSetOf()) { it.id }, "all notes under $source")
+                                if (!readOnly) requestDelete(sourceNotes.mapTo(mutableSetOf()) { it.id }, "all notes under $source")
                             }) { Text("🗑", fontSize = 13.sp) }
                         }
                         if (expanded) {
                             sourceNotes.groupBy { it.title }.toSortedMap(String.CASE_INSENSITIVE_ORDER).forEach { (title, titleNotes) ->
                                 val active = selectedSource == source && selectedTitle == title
-                                val modifier = Modifier.fillMaxWidth().padding(start = 18.dp).heightIn(min = 30.dp)
+                                val modifier = Modifier.fillMaxWidth().padding(start = 10.dp).heightIn(min = 25.dp)
                                 if (active) {
                                     Button(
                                         onClick = { selectedSource = source; selectedTitle = title },
                                         modifier = modifier,
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                    ) { Text("📄 $title (${titleNotes.size})", fontSize = 11.sp) }
+                                    ) { Text("📄 $title (${titleNotes.size})", fontSize = (12f * reading.notesZoom.factor).sp) }
                                 } else {
                                     OutlinedButton(
                                         onClick = { selectedSource = source; selectedTitle = title },
                                         modifier = modifier,
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                    ) { Text("📄 $title (${titleNotes.size})", fontSize = 11.sp) }
+                                    ) { Text("📄 $title (${titleNotes.size})", fontSize = (12f * reading.notesZoom.factor).sp) }
                                 }
                             }
                         }
@@ -2169,17 +2182,20 @@ private fun NotesScreen(
                     }
                 }
         )
+        }
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (searching) "Search results (${visibleNotes.size})" else selectedTitle ?: "Select a media title",
+                    if (searching) "Search results (${visibleNotes.size})" else if (reading.grouped) selectedTitle ?: "Select a media title" else "${visibleNotes.size} notes",
                     fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
+                    fontSize = (16f * reading.notesZoom.factor).sp,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = { showNoteTools = !showNoteTools }) {
-                    Text(if (showNoteTools) "Hide selection tools ▴" else "Selection tools ▾")
-                }
+                PcAction(if (reading.grouped) "All notes" else "Folders", {
+                    readingPreferences.update { it.copy(grouped = !it.grouped) }
+                })
+                PcAction("View", { showDisplay = true })
+                PcAction(if (showNoteTools) "Selection ▴" else "Selection ▾", { showNoteTools = !showNoteTools })
             }
             if (showNoteTools) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2190,7 +2206,7 @@ private fun NotesScreen(
                     ) { Text("Select visible") }
                     OutlinedButton(enabled = selectedNoteIds.isNotEmpty(), onClick = { selectedNoteIds = emptySet() }) { Text("Clear") }
                     Button(
-                        enabled = selectedNoteIds.isNotEmpty(),
+                        enabled = !readOnly && selectedNoteIds.isNotEmpty(),
                         onClick = { requestDelete(selectedNoteIds, "selected notes") },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828))
                     ) { Text("🗑 Delete") }
@@ -2200,10 +2216,11 @@ private fun NotesScreen(
                 label = "Notes scrollbar",
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 state = notesListState,
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                verticalArrangement = Arrangement.spacedBy(reading.notesMode.gap.dp)
             ) {
                 items(visibleNotes, key = { it.id }) { note ->
                     val goToSource = {
+                                readingPreferences.update { it.copy(grouped = true) }
                                 selectedSource = note.sourceApp
                                 selectedTitle = note.title
                                 expandedSources = expandedSources + note.sourceApp
@@ -2230,8 +2247,8 @@ private fun NotesScreen(
                         onSelectedChange = { selected ->
                             selectedNoteIds = if (selected) selectedNoteIds + note.id else selectedNoteIds - note.id
                         },
-                        onDelete = { requestDelete(setOf(note.id), note.title) },
-                        onAddToTopics = { topicPickerNote = note },
+                        onDelete = if (readOnly) null else ({ requestDelete(setOf(note.id), note.title) }),
+                        onAddToTopics = if (readOnly) null else ({ topicPickerNote = note }),
                         onEditTranscript = if (!readOnly && !note.textOnly) ({
                             transcriptEditNote = note
                         }) else null
@@ -2261,7 +2278,8 @@ private fun DesktopMediaActions(
     snapshot: BackupSnapshot,
     file: File,
     audioPlayer: DesktopAudioPlayer? = null,
-    allowExport: Boolean = false
+    allowExport: Boolean = false,
+    compact: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     var status by remember(file) { mutableStateOf<String?>(null) }
@@ -2317,7 +2335,7 @@ private fun DesktopMediaActions(
             }) {
                 Text("Download recording")
             }
-            TextButton(enabled = !busy, onClick = {
+            if (!compact) TextButton(enabled = !busy, onClick = {
                 busy = true
                 if (cloudOnly) status = "Downloading for offline use…"
                 scope.launch {
@@ -2349,17 +2367,23 @@ private fun NoteCard(
     onAddToTopics: (() -> Unit)? = null,
     onEditTranscript: (() -> Unit)? = null
 ) {
-    var expanded by remember(note.id) { mutableStateOf(false) }
+    val reading = LocalPcReading.current.settings
+    val mode = reading.notesMode
+    val zoom = reading.notesZoom.factor
+    var detailExpanded by remember(note.id, mode) { mutableStateOf(mode == PcReadingMode.DETAILED) }
     val playback = audioPlayer.state
     val isCurrent = playback.file != null && playback.file?.name == note.audioFile?.name
+    val expanded = detailExpanded || isCurrent || highlighted
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth().clickable { detailExpanded = !detailExpanded },
         colors = CardDefaults.cardColors(
-            containerColor = if (highlighted) Color(0xFFFFF176)
-            else MaterialTheme.colorScheme.surfaceVariant
-        )
+            containerColor = if (highlighted) MaterialTheme.colorScheme.primaryContainer else pcCardColor(),
+            contentColor = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+        ),
+        border = pcReadingBorder(mode)
     ) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = mode.padding.dp, vertical = (mode.padding / 2).dp),
+            verticalArrangement = Arrangement.spacedBy(mode.gap.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 onSelectedChange?.let { change ->
                     Checkbox(checked = selected, onCheckedChange = change)
@@ -2368,6 +2392,9 @@ private fun NoteCard(
                 Text(
                     note.title,
                     fontWeight = FontWeight.Bold,
+                    fontSize = (if (mode == PcReadingMode.COMPACT) 14f * zoom else 16f * zoom).sp,
+                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
                     color = if (browseUrl != null) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f).then(
@@ -2375,6 +2402,7 @@ private fun NoteCard(
                         else Modifier
                     )
                 )
+                PcAction(if (expanded) "▴" else "▾", { detailExpanded = !detailExpanded })
                 onAddToTopics?.let {
                     TextButton(onClick = it) {
                         Text("⋮", fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -2384,13 +2412,16 @@ private fun NoteCard(
                     TextButton(onClick = it) { Text("🗑", fontSize = 18.sp) }
                 }
             }
-            Text("${note.sourceApp} · ${formatTime(note.recordedAtEpochMs)}")
-            Text(
-                "Origin: ${note.originDeviceName ?: "Legacy / unknown device"}",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            val metadata = listOfNotNull(
+                note.sourceApp.takeIf { expanded || reading.source },
+                formatTime(note.recordedAtEpochMs).takeIf { expanded || reading.timestamp },
+                if (note.textOnly) "Text" else "Audio"
+            ).joinToString(" · ")
+            Text(metadata, fontSize = (12f * zoom).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (expanded) {
+                Text("Origin: ${note.originDeviceName ?: "Legacy / unknown device"}",
+                    fontSize = (11f * zoom).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = (14f * zoom).sp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { copyText(note.title) }) { Text("Copy title") }
                     note.typedNote?.takeIf(String::isNotBlank)?.let { typed ->
@@ -2460,8 +2491,15 @@ private fun NoteCard(
                 if (isCurrent) playback.error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
+                }
             } else {
-                Text("Click to expand", fontSize = 12.sp)
+                if (reading.preview) (note.typedNote ?: note.transcript)?.takeIf(String::isNotBlank)?.let {
+                    Text(it, fontSize = (14f * zoom).sp, maxLines = if (mode == PcReadingMode.COMPACT) 1 else 3,
+                        overflow = TextOverflow.Ellipsis)
+                }
+                note.audioFile?.takeUnless { note.textOnly }?.let { audio ->
+                    DesktopMediaActions(snapshot, audio, audioPlayer, compact = true)
+                }
             }
         }
     }
