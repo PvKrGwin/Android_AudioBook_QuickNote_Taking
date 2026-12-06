@@ -10,6 +10,7 @@ on:
       - "desktopApp/**"
       - "gradle/**"
       - "scripts/import_m17_portraits.py"
+      - "scripts/build_m17_story_illustrations.py"
       - "build.gradle.kts"
       - "settings.gradle.kts"
       - ".github/workflows/mobile-ui.yml"
@@ -47,16 +48,20 @@ jobs:
               if n != 25:
                   print("Some portraits could not be fetched; both apps use the existing symbolic artwork for missing images.", file=out)
           PY
+      - name: Generate and verify non-photorealistic story illustrations
+        run: |
+          python scripts/build_m17_story_illustrations.py
+          python scripts/build_m17_story_illustrations.py --verify-only
       - name: Commit offline assets to M17 only
         id: bundle
         shell: bash
         run: |
           set -euo pipefail
-          git add app/src/main/assets/theme-portraits
+          git add app/src/main/assets/theme-portraits app/src/main/assets/theme-illustrations
           if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Preserve verified licensed M17 portrait artwork for offline use"
+            git commit -m "Bundle verified M17 story illustration assets for offline use"
             git push origin HEAD:refs/heads/milestone-17-mobile-ui-themes
           fi
           echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -82,24 +87,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Verify the APK includes all portrait assets
+      - name: Verify the APK includes the illustrated portrait collection
         shell: bash
         run: |
           python - <<'PY'
           from pathlib import Path
           import json, zipfile, hashlib
-          root = Path("app/src/main/assets/theme-portraits")
-          expected = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-          assert len(expected) <= 25, "Unexpected artwork manifest"
+          root = Path("app/src/main/assets/theme-illustrations")
+          manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+          expected = manifest["assets"]
+          assert 25 <= len(expected) <= 31, "Incomplete story art manifest"
           assert len({row["id"] for row in expected}) == len(expected), "Duplicate portrait ID"
           apk = Path("app/build/outputs/apk/debug/app-debug.apk")
           with zipfile.ZipFile(apk) as z:
               for row in expected:
-                  data = z.read("assets/theme-portraits/" + row["id"] + ".png")
+                  data = z.read("assets/theme-illustrations/" + row["id"] + ".png")
                   assert hashlib.sha256(data).hexdigest() == row["sha256"], row["id"]
-          print("Verified", len(expected), "of 25 portrait images bundled in Android APK")
-          if len(expected) != 25:
-              print("::warning::Portrait collection is partial; unavailable portraits use symbolic backgrounds.")
+          print("Verified", len(expected), manifest["kind"], "images bundled in Android APK")
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -123,19 +127,19 @@ jobs:
             throw "Windows startup smoke test failed: $($process.ExitCode)"
           }
           Stop-Process -Id $process.Id -Force
-      - name: Verify Windows resources match Android portraits
+      - name: Verify Windows illustrations match Android assets
         shell: bash
         run: |
           python - <<'PY'
           import hashlib, json
           from pathlib import Path
-          root = Path("app/src/main/assets/theme-portraits")
-          desktop = Path("desktopApp/build/resources/main/theme-portraits")
-          entries = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+          root = Path("app/src/main/assets/theme-illustrations")
+          desktop = Path("desktopApp/build/resources/main/theme-illustrations")
+          entries = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["assets"]
           for entry in entries:
               path = desktop / (entry["id"] + ".png")
               assert hashlib.sha256(path.read_bytes()).hexdigest() == entry["sha256"], path
-          print("Verified matching Windows portrait resources:", len(entries))
+          print("Verified matching Windows illustration resources:", len(entries))
           PY
       - name: Create portable Windows ZIP
         shell: pwsh
