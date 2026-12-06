@@ -60,9 +60,9 @@ def painterly(key, source):
     # Smooth photographic texture, simplify tonal regions and add illustration linework.
     rgb = rgb.filter(ImageFilter.MedianFilter(5)).filter(ImageFilter.SMOOTH_MORE)
     gray = ImageOps.autocontrast(ImageOps.grayscale(rgb), cutoff=1)
-    palette = ImageOps.colorize(gray, "#1c203c", "#ffe4be", mid="#986e63", midtone=132)
+    palette = ImageOps.colorize(gray, "#1c203c", "#ffe4be", mid="#986e63", midpoint=132)
     if key in ANCIENT:
-        palette = ImageOps.colorize(gray, "#252039", "#ffe1aa", mid="#ad805c", midtone=133)
+        palette = ImageOps.colorize(gray, "#252039", "#ffe1aa", mid="#ad805c", midpoint=133)
     # Flat colour regions with soft contours produce a painterly study, not a raw photo.
     poster = ImageOps.posterize(ImageEnhance.Color(rgb).enhance(1.24), 4)
     toned = Image.blend(poster, palette, .48)
