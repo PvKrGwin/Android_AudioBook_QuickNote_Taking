@@ -1,0 +1,251 @@
+package com.praveen.ridernotes.appearance
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val LocalArtworkRevision = compositionLocalOf { mutableLongStateOf(0L) }
+private val LocalThemeArtworkActive = staticCompositionLocalOf { false }
+
+@Composable
+fun MobileAppearance(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val preferences = remember(context.applicationContext) { ReadingPreferences(context) }
+    val settings = preferences.settings
+    val theme = ThemeCatalog.find(settings.themeId)
+    val revision = remember { mutableLongStateOf(0L) }
+    val darkBackground = if (theme.id == "amoled") Color.Black else Color(0xFF0D1522)
+    val colors = if (theme.light) lightColorScheme(
+        primary = Color(0xFF28536B), onPrimary = Color.White,
+        secondary = Color(0xFF486979), background = Color(theme.base),
+        onBackground = Color(0xFF182A36), surface = Color.White,
+        onSurface = Color(0xFF182A36), surfaceVariant = Color(0xFFEAF0F3),
+        onSurfaceVariant = Color(0xFF334F5F), outline = Color(0xFF647F90)
+    ) else darkColorScheme(
+        primary = Color(0xFFB8DBFF), onPrimary = Color(0xFF112B45),
+        primaryContainer = Color(0xFF243E58), onPrimaryContainer = Color(0xFFE8F4FF),
+        secondary = Color(0xFFB0E4D9), onSecondary = Color(0xFF103A34),
+        background = darkBackground, onBackground = Color(0xFFF2F6FC),
+        surface = if (theme.id == "amoled") Color(0xFF101010) else Color(0xFF192435),
+        onSurface = Color(0xFFF2F6FC), surfaceVariant = Color(0xFF27354A),
+        onSurfaceVariant = Color(0xFFDAE4F0), outline = Color(0xFF91A9C0),
+        outlineVariant = Color(0xFF667C92), error = Color(0xFFFFB4AB),
+        errorContainer = Color(0xFF5C2227), onErrorContainer = Color(0xFFFFDAD6)
+    )
+    CompositionLocalProvider(
+        LocalReadingPreferences provides preferences,
+        LocalArtworkRevision provides revision,
+        LocalThemeArtworkActive provides theme.hasArtwork
+    ) {
+        MaterialTheme(colorScheme = colors) {
+            Box(Modifier.fillMaxSize().background(colors.background)) {
+                if (theme.hasArtwork) ThemeArtwork(theme, settings.artworkStrength,
+                    Modifier.fillMaxSize(), revision.longValue)
+                CompositionLocalProvider(LocalContentColor provides colors.onBackground) {
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun readingCardColor(): Color =
+    MaterialTheme.colorScheme.surface.copy(alpha = if (LocalThemeArtworkActive.current) .84f else 1f)
+
+@Composable
+fun readingBorder(): BorderStroke =
+    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .8f))
+
+@Composable
+fun adaptiveStatusColor(light: Color, dark: Color): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() < .4f) dark else light
+
+/** Compact visual padding, but Material buttons retain their accessible touch target. */
+@Composable
+fun ReadingAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    selected: Boolean = false
+) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        colors = ButtonDefaults.textButtonColors(
+            contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+        )) {
+        Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun ReadingOptionsDialog(notes: Boolean, onDismiss: () -> Unit) {
+    val controller = LocalReadingPreferences.current
+    val prefs = controller.settings
+    val mode = if (notes) prefs.notesMode else prefs.topicsMode
+    val zoom = if (notes) prefs.notesZoom else prefs.topicsZoom
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (notes) "Notes display" else "Topics display") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("View mode", fontWeight = FontWeight.SemiBold)
+                ReadingMode.entries.forEach { option ->
+                    RadioChoice(option.label, option == mode) {
+                        controller.update { if (notes) it.copy(notesMode = option) else it.copy(topicsMode = option) }
+                    }
+                }
+                HorizontalDivider()
+                Text("Text zoom", fontWeight = FontWeight.SemiBold)
+                ReadingZoom.entries.forEach { option ->
+                    RadioChoice(option.label, option == zoom) {
+                        controller.update { if (notes) it.copy(notesZoom = option) else it.copy(topicsZoom = option) }
+                    }
+                }
+                if (notes) {
+                    HorizontalDivider()
+                    ToggleChoice("Group by media source and title", prefs.notesGrouped) { value ->
+                        controller.update { it.copy(notesGrouped = value) }
+                    }
+                    Text("Sort order", fontWeight = FontWeight.SemiBold)
+                    NoteOrder.entries.forEach { option ->
+                        RadioChoice(option.label, option == prefs.noteOrder) { controller.update { it.copy(noteOrder = option) } }
+                    }
+                    HorizontalDivider()
+                    Text("List previews (full details are always available)", fontWeight = FontWeight.SemiBold)
+                    ToggleChoice("Note / transcript preview", prefs.showPreview) { value -> controller.update { it.copy(showPreview = value) } }
+                    ToggleChoice("Source label", prefs.showSource) { value -> controller.update { it.copy(showSource = value) } }
+                    ToggleChoice("Recorded date", prefs.showTimestamp) { value -> controller.update { it.copy(showTimestamp = value) } }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
+}
+
+@Composable
+private fun RadioChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = onClick)
+        TextButton(onClick = onClick, modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)) {
+            Text(label, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+@Composable
+private fun ToggleChoice(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, onCheckedChange = onChange)
+        Text(label, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+fun AppearanceDialog(onDismiss: () -> Unit) {
+    val controller = LocalReadingPreferences.current
+    val settings = controller.settings
+    val selectedTheme = ThemeCatalog.find(settings.themeId)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val revision = LocalArtworkRevision.current
+    var category by remember { mutableStateOf(selectedTheme.category) }
+    var chooseCategory by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !importing) scope.launch {
+            importing = true
+            message = null
+            val result = withContext(Dispatchers.IO) {
+                runCatching { PersonalArtwork.import(context.applicationContext, uri) }
+            }
+            importing = false
+            result.onSuccess {
+                revision.longValue++
+                controller.update { it.copy(themeId = "custom") }
+                category = ThemeCatalog.find("custom").category
+                message = "Artwork saved privately on this device."
+            }.onFailure { message = it.message ?: "Artwork could not be opened." }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!importing) onDismiss() },
+        title = { Text("Appearance") },
+        text = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box {
+                    OutlinedButton(onClick = { chooseCategory = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(category + " ▾")
+                    }
+                    DropdownMenu(expanded = chooseCategory, onDismissRequest = { chooseCategory = false }) {
+                        ThemeCatalog.categories.forEach { name ->
+                            DropdownMenuItem(text = { Text(name) }, onClick = { category = name; chooseCategory = false })
+                        }
+                    }
+                }
+                Text("Selected: ${selectedTheme.name}", style = MaterialTheme.typography.bodySmall)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(ThemeCatalog.themes.filter { it.category == category }, key = { it.id }) { theme ->
+                        Card(onClick = {
+                            if (theme.motif == ArtMotif.CUSTOM && !PersonalArtwork.file(context).isFile) {
+                                picker.launch(arrayOf("image/*"))
+                            } else controller.update { it.copy(themeId = theme.id) }
+                        }, border = BorderStroke(
+                            if (theme.id == settings.themeId) 2.dp else 1.dp,
+                            if (theme.id == settings.themeId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ), modifier = Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ThemeArtwork(theme, 1f, Modifier.size(width = 72.dp, height = 88.dp), revision.longValue)
+                                Column(Modifier.weight(1f)) {
+                                    Text(theme.name, fontWeight = FontWeight.SemiBold)
+                                    if (theme.detail.isNotBlank()) Text(theme.detail, style = MaterialTheme.typography.bodySmall)
+                                    if (theme.id == settings.themeId) Text("Selected", color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+                Text("Artwork visibility", fontWeight = FontWeight.SemiBold)
+                Slider(value = settings.artworkStrength, enabled = selectedTheme.hasArtwork,
+                    onValueChange = { value -> controller.update { it.copy(artworkStrength = value) } })
+                Text("Background is always dimmed for contrast. Notes and controls use protective surfaces.",
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(enabled = !importing, onClick = { picker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (importing) "Importing…" else "Use my painting / image")
+                }
+                message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = { TextButton(enabled = !importing, onClick = onDismiss) { Text("Done") } }
+    )
+}
