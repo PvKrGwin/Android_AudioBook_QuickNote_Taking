@@ -9,6 +9,8 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 /** Delta overlay stored beside the portable recovery ZIP in the Drive-synchronized folder. */
@@ -30,7 +32,8 @@ object DesktopDeltaCloudTransport {
         entries: List<DesktopDeltaJournal.Entry>,
         manifest: SyncManifest,
         secondaryZip: File?,
-        primaryAlreadyCurrent: Boolean = false
+        primaryAlreadyCurrent: Boolean = false,
+        providerInSync: (File) -> Boolean? = { WindowsCloudFiles.placeholder(it)?.inSync }
     ): Result {
         val canonical = entries.map { it.copy(pendingUpload = false) }
         val primaryRoot = snapshot.sourceZip.absoluteFile.parentFile
@@ -42,7 +45,8 @@ object DesktopDeltaCloudTransport {
                 primaryRoot,
                 snapshot,
                 entries,
-                manifest
+                manifest,
+                providerInSync
             )
         }
         var secondaryRepaired = false
@@ -74,7 +78,8 @@ object DesktopDeltaCloudTransport {
                     secondaryRoot = secondaryRoot,
                     secondaryZip = targetZip,
                     entries = canonical,
-                    manifest = manifest
+                    manifest = manifest,
+                    providerInSync = providerInSync
                 )
                 secondaryRepaired = secondaryRepaired || repairedObjects
             }
@@ -96,28 +101,42 @@ object DesktopDeltaCloudTransport {
         secondaryZip: File?,
         fileName: String,
         localRoots: Sequence<File>
+    ): String = resendPublishedObject(primaryZip, secondaryZip, fileName, localRoots)
+
+    /** Repair any published file object using an exact matching local copy. No new revision is made. */
+    fun resendPublishedObject(
+        primaryZip: File,
+        secondaryZip: File?,
+        fileName: String,
+        localRoots: Sequence<File>
     ): String {
         val primaryRoot = requireNotNull(primaryZip.absoluteFile.parentFile)
         val primaryManifest = requireNotNull(BackupPublisher.remoteManifestFor(primaryZip)) {
             "Cloud 1 has no published revision. Sync the PC copy first."
         }
         val revisions = publishedEntries(primaryRoot, primaryManifest)
-        val entry = revisions.singleOrNull { (revision) ->
-            revision.kind == DeltaEntityKind.RECORDING_AUDIO &&
-                revision.operation == DeltaOperation.UPSERT &&
-                revision.relativePath == "recordings/$fileName"
-        } ?: error("That recording is not in the published Cloud 1 index. Check the filename shown on Android.")
-        val revision = entry.revision
+        val requested = fileName.trim()
+        val matches = revisions.filter { (revision) ->
+            revision.operation == DeltaOperation.UPSERT &&
+                revision.sha256 != null &&
+                revision.relativePath?.let { it == requested || it.substringAfterLast('/') == requested } == true
+        }
+        check(matches.size == 1) {
+            if (matches.isEmpty()) "That file is not in the published Cloud 1 index. Check the filename shown on Android."
+            else "Several files have that name. Enter the full relative path from the published index."
+        }
+        val revision = matches.single().revision
+        val relativePath = requireNotNull(revision.relativePath)
         val source = localRoots.mapNotNull { root ->
-            val recording = File(root, "recordings/$fileName").canonicalFile
-            recording.takeIf { it.toPath().startsWith(root.canonicalFile.toPath()) && objectMatches(it, revision) }
-        }.firstOrNull() ?: error("No matching PC copy of $fileName was found. Keep the existing copies and check the recording on the PC.")
+            val file = File(root, archivePath(relativePath)).canonicalFile
+            file.takeIf { it.toPath().startsWith(root.canonicalFile.toPath()) && objectMatches(it, revision) }
+        }.firstOrNull() ?: error("No matching PC copy of $fileName was found. Keep the existing copies and check the file on the PC.")
 
         check(BackupPublisher.remoteManifestFor(primaryZip) == primaryManifest) {
             "Cloud 1 changed during the check. Wait for Drive to finish, then retry."
         }
         writeCloudObject(source, File(primaryRoot, OBJECT_DIRECTORY), revision)
-        val primaryMessage = "Recording resent to the Cloud 1 folder."
+        val primaryMessage = "File resent to the Cloud 1 folder."
         if (secondaryZip == null) return "$primaryMessage Wait for Google Drive to show Up to date, then retry on Android."
         val secondaryResult = runCatching {
             val secondaryRoot = requireNotNull(secondaryZip.absoluteFile.parentFile)
@@ -125,7 +144,7 @@ object DesktopDeltaCloudTransport {
                 "Cloud 2 has no published revision. Run normal PC sync to update it."
             }
             check(publishedEntries(secondaryRoot, secondaryManifest).any { it.revision == revision }) {
-                "Cloud 2 has a different recording revision. Run normal PC sync to update it."
+                "Cloud 2 has a different file revision. Run normal PC sync to update it."
             }
             if (secondaryRoot.canonicalFile != primaryRoot.canonicalFile) {
                 val current = BackupPublisher.remoteManifestFor(secondaryZip)
@@ -134,7 +153,7 @@ object DesktopDeltaCloudTransport {
             }
         }
         return secondaryResult.fold(
-            onSuccess = { "Recording resent to both cloud folders. Wait for Google Drive and OneDrive to show Up to date, then retry on Android." },
+            onSuccess = { "File resent to both cloud folders. Wait for Google Drive and OneDrive to show Up to date, then retry on Android." },
             onFailure = { "$primaryMessage Cloud 2: ${CloudStorageFailure.message(it)}" }
         )
     }
@@ -172,7 +191,8 @@ object DesktopDeltaCloudTransport {
         cloudRoot: File,
         snapshot: BackupSnapshot,
         entries: List<DesktopDeltaJournal.Entry>,
-        manifest: SyncManifest
+        manifest: SyncManifest,
+        providerInSync: (File) -> Boolean?
     ): Pair<Int, Int> {
         cloudRoot.mkdirs()
         val objects = File(cloudRoot, OBJECT_DIRECTORY).apply { mkdirs() }
@@ -198,6 +218,7 @@ object DesktopDeltaCloudTransport {
             it.pendingUpload && it.revision.operation == DeltaOperation.UPSERT &&
                 it.revision.sha256 != null && it.revision.relativePath != null
         } - uploadedPending
+        verifyProviderReady(objects, entries, providerInSync)
         DesktopDeltaJournal.write(
             File(cloudRoot, INDEX_FILE),
             entries.map { it.copy(pendingUpload = false) }
@@ -211,7 +232,8 @@ object DesktopDeltaCloudTransport {
         secondaryRoot: File,
         secondaryZip: File,
         entries: List<DesktopDeltaJournal.Entry>,
-        manifest: SyncManifest
+        manifest: SyncManifest,
+        providerInSync: (File) -> Boolean?
     ): Boolean {
         val primaryObjects = File(primaryRoot, OBJECT_DIRECTORY)
         val secondaryObjects = File(secondaryRoot, OBJECT_DIRECTORY).apply { mkdirs() }
@@ -239,6 +261,7 @@ object DesktopDeltaCloudTransport {
         check(unavailable == null) {
             "Cloud 2 cannot mirror ${unavailable?.relativePath} until matching file bytes are available."
         }
+        verifyProviderReady(secondaryObjects, entries, providerInSync)
         DesktopDeltaJournal.write(File(secondaryRoot, INDEX_FILE), entries)
         writeRemoteState(secondaryRoot, manifest, entries)
         return repairedObjects
@@ -357,16 +380,46 @@ object DesktopDeltaCloudTransport {
     private fun DeltaEntityRevision.isTextNoteMarker(): Boolean =
         kind == DeltaEntityKind.RECORDING_AUDIO && isPcTextNoteMarker(relativePath, sizeBytes, sha256)
 
+    /**
+     * A local checksum is not proof of a remote upload. When a provider exposes an explicit
+     * pending status, keep the old index/state and let the next sync retry. Some Drive mounts
+     * do not expose Cloud Files status; null means unknown, not verified.
+     */
+    private fun verifyProviderReady(
+        objects: File,
+        entries: List<DesktopDeltaJournal.Entry>,
+        providerInSync: (File) -> Boolean?
+    ) {
+        entries.asSequence().map(DesktopDeltaJournal.Entry::revision)
+            .filter { it.operation == DeltaOperation.UPSERT && it.sha256 != null && it.relativePath != null }
+            .distinctBy(::objectName)
+            .forEach { revision ->
+                val file = File(objects, objectName(revision))
+                if (file.isFile) {
+                    check(providerInSync(file) != false) {
+                        "Cloud provider is still uploading ${revision.relativePath}. Retry when the provider is up to date; the new revision has not been published to this folder."
+                    }
+                }
+            }
+    }
+
     private fun writeCloudObject(source: File, objects: File, revision: DeltaEntityRevision) {
         require(revision.sha256?.matches(Regex("[0-9a-f]{64}")) == true) { "Invalid cloud object checksum." }
         val target = File(objects, objectName(revision))
         require(target.canonicalFile.parentFile == objects.canonicalFile)
         require(target.canonicalFile != source.canonicalFile)
         objects.mkdirs()
-        // Create or modify the final name so the sync client observes the content write.
-        // Readers validate the checksum and can retry if they see a partially written object.
-        source.inputStream().buffered().use { input ->
-            target.outputStream().buffered().use { output -> input.copyTo(output) }
+        // Stage and verify the exact bytes before replacing the content-addressed object.
+        // A failed copy must never expose an incomplete file under the published hash.
+        DeviceStorage.writeAtomically(target, revision.sizeBytes) { output ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val count = source.inputStream().buffered().use { input ->
+                input.copyTo(DigestOutputStream(output, digest))
+            }
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            check(count == revision.sizeBytes && hash == revision.sha256) {
+                "Source changed while staging ${revision.relativePath}."
+            }
         }
         check(objectMatches(target, revision)) { "Cloud folder write could not be verified for ${revision.relativePath}." }
     }
