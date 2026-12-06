@@ -9,6 +9,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -65,47 +67,63 @@ object PersonalArtwork {
     }
 }
 
+internal fun storyArtRoot(context: Context): File = File(context.noBackupFilesDir,"story-art")
+
 @Composable
 fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier, revision: Long = 0L, preview: Boolean = false) {
     val context = LocalContext.current
-    val portrait = key(theme.id) {
-        produceState<Bitmap?>(null, theme.id) {
-            value = PortraitCatalog.find(theme.id)?.let { source ->
-                withContext(Dispatchers.IO) {
-                    runCatching { context.assets.open(source.asset).use { BitmapFactory.decodeStream(it) } }.getOrNull()
-                }
+    val measurer = rememberTextMeasurer()
+    val bitmap = key(theme.id, revision) {
+        produceState<Bitmap?>(null, theme.id, revision) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (theme.motif == ArtMotif.CUSTOM) {
+                        BitmapFactory.decodeFile(PersonalArtwork.file(context).absolutePath)
+                    } else {
+                        val imported = StoryArtPack.asset(storyArtRoot(context),theme.id)
+                        if (imported != null) BitmapFactory.decodeFile(imported.absolutePath)
+                        else StoryArtPack.bundledAsset(theme.id)?.let { path ->
+                            context.assets.open(path).use { BitmapFactory.decodeStream(it) }
+                        }
+                    }
+                }.getOrNull()
             }
         }.value
     }
-    val custom = produceState<Bitmap?>(null, theme.id, revision) {
-        value = if (theme.motif == ArtMotif.CUSTOM) withContext(Dispatchers.IO) {
-            runCatching { BitmapFactory.decodeFile(PersonalArtwork.file(context).absolutePath) }.getOrNull()
-        } else null
-    }.value
-    Box(modifier.background(Color(theme.base))) {
+    BoxWithConstraints(modifier.background(Color(theme.base))) {
         if (theme.hasArtwork) {
-            if (custom != null) {
-                Image(custom.asImageBitmap(), contentDescription = null,
+            val wide = maxWidth.value > maxHeight.value * 1.12f
+            val scene = theme.id in StoryArtPack.divineIds && bitmap != null
+            if (theme.motif == ArtMotif.CUSTOM && bitmap != null) {
+                Image(bitmap.asImageBitmap(), contentDescription = null,
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
                 Canvas(Modifier.fillMaxSize()) {
-                    paintTheme(theme)
+                    // A scene has its own figure, so draw only the symbolic halo underneath it.
+                    paintTheme(if(scene) theme.copy(motif=ArtMotif.MANDALA) else theme)
+                    drawStoryChapter(theme,measurer)
                     if (theme.id == "bhaskara" || theme.id == "madhava") drawAncientScholar(theme)
                 }
-                if (portrait != null) {
-                    // Feathered licensed image is part of the wallpaper, never part of content or a dialog.
-                    // Tesla's face goes in the upper-left; the existing tower remains lower-right.
-                    val isTesla = theme.id == "tesla"
-                    Image(portrait.asImageBitmap(), contentDescription = null,
-                        modifier = Modifier.align(if (isTesla) Alignment.TopStart else Alignment.TopCenter)
-                            .fillMaxWidth(if (isTesla) .59f else .88f)
-                            .fillMaxHeight(if (isTesla) .45f else .61f),
-                        contentScale = ContentScale.Fit,
-                        alpha = if (preview) 1f else .94f)
+                if (bitmap != null) {
+                    if(scene) {
+                        Image(bitmap.asImageBitmap(),contentDescription=null,
+                            modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth(.98f)
+                                .fillMaxHeight(if(wide).79f else .70f),
+                            contentScale=ContentScale.Fit,alignment=Alignment.BottomCenter,
+                            alpha=if(preview)1f else ThemeStories.DIVINE_OPACITY)
+                    } else {
+                        val tesla=theme.id=="tesla"
+                        Image(bitmap.asImageBitmap(), contentDescription = null,
+                            modifier=Modifier.align(Alignment.BottomEnd)
+                                .fillMaxWidth(if(tesla && !wide).64f else ThemeStories.portraitWidth(wide))
+                                .fillMaxHeight(if(tesla && !wide).49f else ThemeStories.portraitHeight(wide)),
+                            contentScale=ContentScale.Fit,alignment=Alignment.BottomEnd,
+                            alpha=if(preview).94f else ThemeStories.PORTRAIT_OPACITY)
+                    }
                 }
             }
+            // Applied only to wallpaper; foreground popups and controls remain fully opaque.
             if (!preview) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = ThemeCatalog.scrimAlpha(strength))))
         }
     }
 }
-
