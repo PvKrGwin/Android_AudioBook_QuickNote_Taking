@@ -1,0 +1,127 @@
+[
+  {
+    "id": "tesla",
+    "source": "https://commons.wikimedia.org/wiki/File:Tesla_Sarony.jpg",
+    "sha256": "5969989f7a465aba5a492b518153a582966bb6d2ed12fdf140fed63ec4b03259"
+  },
+  {
+    "id": "einstein",
+    "source": "https://commons.wikimedia.org/wiki/File:Albert_Einstein_1921.jpg",
+    "sha256": "6186d2628f9ebadd3b56413cf6135fe9befbb5db13a76d69623899f61a7dc897"
+  },
+  {
+    "id": "raman",
+    "source": "https://commons.wikimedia.org/wiki/File:C_V_Raman.jpg",
+    "sha256": "0afda56a66ccfee39600df3c0838baec9c33dd2c6470f73602032cd4969a3c61"
+  },
+  {
+    "id": "chandrasekhar",
+    "source": "https://commons.wikimedia.org/wiki/File:Subrahmanyan_Chandrasekhar.jpg",
+    "sha256": "eca65574c3137bbb825839ce113f21d16d62842a3fea3029a61a45c736bc1009"
+  },
+  {
+    "id": "khorana",
+    "source": "https://commons.wikimedia.org/wiki/File:Har_Gobind_Khorana.jpg",
+    "sha256": "898303c0c7c27acebf2b4b3d421be4a05ce9a46df77e18d45676d6f7b6dd4a3d"
+  },
+  {
+    "id": "ramakrishnan",
+    "source": "https://commons.wikimedia.org/wiki/File:Venki_Ramakrishnan.jpg",
+    "sha256": "65682c8a08c397e1ab98a1f0d9b6a1dc749d4b0821197fb9d56697a9d7cc175e"
+  },
+  {
+    "id": "jc-bose",
+    "source": "https://commons.wikimedia.org/wiki/File:J._C._Bose_%281907%29.jpg",
+    "sha256": "330775c4a492dd5b3ecb24481d72edcdc308131b35581e07377b9b1b318dd886"
+  },
+  {
+    "id": "sn-bose",
+    "source": "https://commons.wikimedia.org/wiki/File:Satyendra-nath-bose.jpg",
+    "sha256": "1586fa84334fc26ec6091c4aaec5985d99ccb940a81a81ee6509c828dd15d681"
+  },
+  {
+    "id": "bhabha",
+    "source": "https://commons.wikimedia.org/wiki/File:Homi_Jehangir_Bhabha.jpg",
+    "sha256": "e6b20f0e35ed0d2de32c01010b67315f391c8452ac26f97fe667ddb1148c892d"
+  },
+  {
+    "id": "sarabhai",
+    "source": "https://commons.wikimedia.org/wiki/File:Vikram_Sarabhai.jpg",
+    "sha256": "37ab45c4f435ad3040e085a89517c2638ee36086c7faaa89379b3562b87e8c1a"
+  },
+  {
+    "id": "kalam",
+    "source": "https://commons.wikimedia.org/wiki/File:A.P.J_Abdul_Kalam.jpg",
+    "sha256": "480ccbbc51524ad403d6a0a9e603994a7c8ec6b7d7106a14a1d4d6587cb87c79"
+  },
+  {
+    "id": "ramanujan",
+    "source": "https://commons.wikimedia.org/wiki/File:Srinivasa_Ramanujan-_Add._MS_a947.jpg",
+    "sha256": "3609cb749bc44374701336dcf564f0773fc5ccb68e0ae768fc942da6f61b5300"
+  },
+  {
+    "id": "aryabhata",
+    "source": "https://commons.wikimedia.org/wiki/File:Aryabhatta_of_Bihar.jpg",
+    "sha256": "6a850dc9b2dc91b9af9b6c6b43477484f383d0c24390ed897c2c5a187f1cf5eb"
+  },
+  {
+    "id": "brahmagupta",
+    "source": "https://commons.wikimedia.org/wiki/File:Bas-relief_of_Brahmagupta.jpg",
+    "sha256": "e86a2eb3b3dee6bd7fb962831a2a240edbc59dfbda1839740cda5bf2cc61c090"
+  },
+  {
+    "id": "da-vinci",
+    "source": "https://commons.wikimedia.org/wiki/File:Francesco_Melzi_-_Portrait_of_LeonardoFXD2.jpg",
+    "sha256": "9286dc9ed521ed4ad2630210b2b8d71be400cd810fd2a6a379bb0c4ef6c66c89"
+  },
+  {
+    "id": "newton",
+    "source": "https://commons.wikimedia.org/wiki/File:GodfreyKneller-IsaacNewton-1689.jpg",
+    "sha256": "c8aa7dff92953c0119eafada0fc8f787b4a1ae7ca5ce2736a551b44ddb6eafb0"
+  },
+  {
+    "id": "schrodinger",
+    "source": "https://commons.wikimedia.org/wiki/File:Erwin_Schr%C3%B6dinger_profile.jpg",
+    "sha256": "a8a1e84e7a13c891713d5302c4487b9bae3fc5b952386c08e57e3def62dcfd53"
+  },
+  {
+    "id": "bohr",
+    "source": "https://commons.wikimedia.org/wiki/File:Niels_Bohr.jpg",
+    "sha256": "5e8638b4c14b7e1b53dfadffc803e4b245289ff8248ee39a79e40606acc513c7"
+  },
+  {
+    "id": "noether",
+    "source": "https://commons.wikimedia.org/wiki/File:Noether.jpg",
+    "sha256": "e412ea9e07b6c8e95e99ddc50fda9f6c3c5f3caba622ba21401fdff4ca964dcb"
+  },
+  {
+    "id": "euler",
+    "source": "https://commons.wikimedia.org/wiki/File:Leonhard_Euler.jpg",
+    "sha256": "7f93f86a133209fab3e24a52049f97fb3b3e9dee3a5b1b4654e059c74fd36cc9"
+  },
+  {
+    "id": "gauss",
+    "source": "https://commons.wikimedia.org/wiki/File:Carl_Friedrich_Gauss.jpg",
+    "sha256": "e8ebaaf3117d6c3d2f221bfd8f2f842d8fba5d08491f3124c7ba92ab8e6a0c39"
+  },
+  {
+    "id": "shankara",
+    "source": "https://commons.wikimedia.org/wiki/File:Raja_Ravi_Varma_-_Sankaracharya.jpg",
+    "sha256": "5d12fefa3bced395a0e92a5b6d663e5ecd7e2bc4b51fa0d151fd3ff42703b021"
+  },
+  {
+    "id": "ramanuja",
+    "source": "https://commons.wikimedia.org/wiki/File:Ramanuja.jpg",
+    "sha256": "97d2cf930da0b954bc709d9c5ae5ea370fe6705c62215c7ce14394a3e7d3fb8c"
+  },
+  {
+    "id": "madhva",
+    "source": "https://commons.wikimedia.org/wiki/File:Shri_Madhvacharya_Vigraha%2C_Pajaka%2C_Udupi.jpg",
+    "sha256": "ab2582422555538e2c431450183bb6d60ed02f8ac6699b71655f8d71143b2803"
+  },
+  {
+    "id": "vyasa",
+    "source": "https://commons.wikimedia.org/wiki/File:The_sage_Vyasa_and_the_king_Janamejaya..jpg",
+    "sha256": "3bf9771306f7c75b8b37aa8e57af5fa399995e605c5ea0ac99289a0a297ed099"
+  }
+]
