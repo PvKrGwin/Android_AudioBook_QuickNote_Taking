@@ -275,6 +275,139 @@ private fun DrawScope.paintTheme(theme: ArtTheme) {
             wave(center + Offset(0f, s * .36f), s * .05f, 5f, 0f, b, .008f)
         }
         ArtMotif.RADIO, ArtMotif.COIL -> {
+            if (theme.id == "tesla") {
+                // A stylized Wardenclyffe lattice tower with its cupola.
+                // Lightning is imaginative artwork, not a reconstruction of actual operation.
+                val x = w * .62f
+                val top = h * .37f
+                val bottom = h * .84f
+                val crown = Offset(x, top)
+                val narrow = s * .075f
+                val wide = s * .24f
+                val dome = s * .17f
+                val blue = Color(0xFF72C5FF)
+                val violet = Color(0xFFB79CFF)
+                val ice = Color(0xFFE0F3FF)
+
+                // A fixed seed and static paths: no flashing, motion, or distracting animation.
+                halo(crown, s * .65f, blue.copy(alpha = .8f))
+                halo(crown + Offset(-s * .12f, -s * .05f), s * .47f, violet.copy(alpha = .65f))
+
+                fun discharge(from: Offset, to: Offset, scale: Float, color: Color, branches: Boolean) {
+                    val delta = to - from
+                    val length = delta.getDistance().coerceAtLeast(1f)
+                    val perpendicular = Offset(-delta.y / length, delta.x / length)
+                    val points = ArrayList<Offset>()
+                    points.add(from)
+                    val steps = 18
+                    for (i in 1 until steps) {
+                        val t = i.toFloat() / steps
+                        val jagged = (rng.nextFloat() - .5f) * s * scale * sin(t * PI.toFloat())
+                        points.add(from + delta * t + perpendicular * jagged)
+                    }
+                    points.add(to)
+                    val p = Path().apply {
+                        moveTo(points.first().x, points.first().y)
+                        points.drop(1).forEach { lineTo(it.x, it.y) }
+                    }
+                    drawPath(p, color.copy(alpha = .13f), style = stroke(.040f * scale / .12f))
+                    drawPath(p, color.copy(alpha = .48f), style = stroke(.013f * scale / .12f))
+                    drawPath(p, ice.copy(alpha = .9f), style = stroke(.0038f * scale / .12f))
+                    if (branches) for (i in listOf(5, 10, 14)) {
+                        val q = points[i]
+                        val sign = if (rng.nextBoolean()) 1f else -1f
+                        val end = q + delta * (.12f + rng.nextFloat() * .12f) +
+                            perpendicular * (sign * s * (.10f + rng.nextFloat() * .16f))
+                        discharge(q, end, scale * .55f, color, false)
+                    }
+                }
+                listOf(
+                    Offset(w * -.12f, h * .09f),
+                    Offset(w * .25f, h * .02f),
+                    Offset(w * .98f, h * .06f),
+                    Offset(w * 1.12f, h * .29f),
+                    Offset(w * .02f, h * .53f),
+                    Offset(w * .95f, h * .55f)
+                ).forEachIndexed { index, end ->
+                    discharge(crown, end, .12f, if (index % 2 == 0) blue else violet, true)
+                }
+                // Wireless signal rings and alternating-current traces.
+                for (i in 1..5) ellipse(crown, s * (.20f + i * .12f), s * (.05f + i * .027f),
+                    blue.copy(alpha = .28f), .0025f)
+                for (i in 0..3) wave(Offset(w * .5f, h * (.89f + .024f * i)),
+                    s * .025f, 4f, i * .65f, violet.copy(alpha = .48f), .0025f)
+
+                // Cross-braced tapered tower shaft and the narrow central stair.
+                val shaft = Path().apply {
+                    moveTo(x - narrow, top); lineTo(x + narrow, top)
+                    lineTo(x + wide, bottom); lineTo(x - wide, bottom); close()
+                }
+                drawPath(shaft, base.copy(alpha = .78f))
+                drawPath(shaft, blue.copy(alpha = .92f), style = stroke(.006f))
+                val levels = 9
+                for (i in 0 until levels) {
+                    val t0 = i / levels.toFloat()
+                    val t1 = (i + 1) / levels.toFloat()
+                    val y0 = top + (bottom - top) * t0
+                    val y1 = top + (bottom - top) * t1
+                    val r0 = narrow + (wide - narrow) * t0
+                    val r1 = narrow + (wide - narrow) * t1
+                    line(x - r0, y0, x + r0, y0, a.copy(alpha = .88f), .0045f)
+                    line(x - r0, y0, x + r1, y1, b.copy(alpha = .78f), .0038f)
+                    line(x + r0, y0, x - r1, y1, a.copy(alpha = .80f), .0038f)
+                    for (sign in listOf(-1f, 1f)) {
+                        line(x + sign * r0 * .47f, y0, x + sign * r1 * .47f, y1,
+                            blue.copy(alpha = .56f), .0032f)
+                    }
+                }
+
+                // Open lattice cupola: characteristic rounded top, ring and curved ribs.
+                val cap = Path().apply {
+                    moveTo(x - dome, top)
+                    cubicTo(x - dome, top - dome * 1.05f, x + dome, top - dome * 1.05f, x + dome, top)
+                    quadraticBezierTo(x, top + dome * .34f, x - dome, top); close()
+                }
+                drawPath(cap, Brush.verticalGradient(listOf(blue.copy(alpha = .7f),
+                    base.copy(alpha = .9f), violet.copy(alpha = .52f)), top - dome, top + dome * .35f))
+                drawPath(cap, ice.copy(alpha = .86f), style = stroke(.0055f))
+                for (i in -4..4) {
+                    val offset = dome * i / 4f
+                    val rib = Path().apply {
+                        moveTo(x + offset, top)
+                        quadraticBezierTo(x + offset * .9f, top - dome * .66f, x, top - dome * .79f)
+                    }
+                    drawPath(rib, blue.copy(alpha = .74f), style = stroke(.003f))
+                }
+                ellipse(crown, dome, dome * .23f, ice.copy(alpha = .9f), .004f)
+                for (i in 1..3) ellipse(Offset(x, top - i * dome * .18f),
+                    dome * (1f - .17f * i), dome * .12f, blue.copy(alpha = .65f), .0025f)
+
+                // Low laboratory silhouette at the foot of the tower.
+                val roofY = bottom - s * .095f
+                val lab = Path().apply {
+                    moveTo(x - s * .34f, bottom)
+                    lineTo(x - s * .34f, roofY)
+                    lineTo(x - s * .24f, roofY - s * .056f)
+                    lineTo(x + s * .24f, roofY - s * .056f)
+                    lineTo(x + s * .34f, roofY)
+                    lineTo(x + s * .34f, bottom); close()
+                }
+                drawPath(lab, base.copy(alpha = .98f))
+                drawPath(lab, a.copy(alpha = .70f), style = stroke(.004f))
+                for (i in -4..4) {
+                    val windowX = x + s * .069f * i
+                    val ww = s * .029f
+                    val window = Path().apply {
+                        moveTo(windowX - ww / 2f, bottom - s * .022f)
+                        lineTo(windowX - ww / 2f, bottom - s * .066f)
+                        quadraticBezierTo(windowX, bottom - s * .086f, windowX + ww / 2f, bottom - s * .066f)
+                        lineTo(windowX + ww / 2f, bottom - s * .022f); close()
+                    }
+                    drawPath(window, blue.copy(alpha = .38f))
+                    drawPath(window, violet.copy(alpha = .8f), style = stroke(.002f))
+                }
+                line(0f, bottom, w, bottom, blue.copy(alpha = .55f), .004f)
+            } else {
             for (i in 0..9) {
                 val r = s * (.05f + i * .055f)
                 ellipse(center, r, r * .75f, a.copy(alpha = .75f - i * .045f), .004f)
@@ -282,6 +415,7 @@ private fun DrawScope.paintTheme(theme: ArtTheme) {
             for (i in 0..4) wave(center + Offset(0f, s * (.35f + .04f * i)), s * .045f, 4f, i * .5f, b, .004f)
             line(center.x, center.y - s * .26f, center.x, center.y + s * .28f, b, .009f)
             halo(center, s * .12f, b)
+            }
         }
         ArtMotif.ATOM, ArtMotif.ORBIT, ArtMotif.GRAVITY -> {
             if (theme.motif == ArtMotif.GRAVITY) contourGrid(center)
