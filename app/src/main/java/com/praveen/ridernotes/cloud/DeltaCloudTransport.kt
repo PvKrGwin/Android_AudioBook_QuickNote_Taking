@@ -290,33 +290,57 @@ object DeltaCloudTransport {
             if (objectMatches(target, revision)) {
                 return@forEach
             }
-            if (revision.kind == DeltaEntityKind.RECORDING_AUDIO &&
-                restoreRecordingLocally(target, revision, localFile(context, revision))
-            ) return@forEach
+            // Metadata and transcripts may already exist on the phone as well as recordings.
+            // Reuse only the exact published bytes, never an unverified local edit.
+            if (restoreFileLocally(target, revision, localFile(context, revision))) return@forEach
             val selected = downloadedRecordings[path].takeIf {
                 revision.kind == DeltaEntityKind.RECORDING_AUDIO
             }
-            val source = selected ?: findPublishedObject(context, cloudRoot, objects, objectName(revision))
-            val input = source?.let {
-                runCatching { context.contentResolver.openInputStream(it) }.getOrNull()
-            } ?: throw unavailableFile(revision, selected != null)
-            input.use {
-                DeviceStorage.writeAtomically(target, revision.sizeBytes) { output ->
-                    if (!copyMatchingObject(it, output, revision)) {
-                        throw unavailableFile(revision, selected != null)
+            val name = objectName(revision)
+            var copied = false
+            // Retry provider lookup and reopen the stream: a cached URI can resolve to stale
+            // bytes or a file that has not finished arriving. Do not retry a user-picked file.
+            for (attempt in 0 until if (selected == null) 3 else 1) {
+                if (attempt > 0) Thread.sleep(if (attempt == 1) 250L else 750L)
+                val source = selected ?: findPublishedObject(
+                    context, cloudRoot, objects, name, refresh = attempt > 0
+                )
+                val input = source?.let {
+                    runCatching { context.contentResolver.openInputStream(it) }.getOrNull()
+                } ?: continue
+                try {
+                    input.use {
+                        DeviceStorage.writeAtomically(target, revision.sizeBytes) { output ->
+                            if (!copyMatchingObject(it, output, revision)) throw LocalRecordingMismatch()
+                        }
                     }
+                    copied = true
+                    break
+                } catch (_: LocalRecordingMismatch) {
+                    // The staged write is discarded; retry the provider, not the live library.
+                } catch (error: IOException) {
+                    if (DeviceStorage.isFull(error)) throw error
+                    // A temporarily unreadable provider stream can be reopened on the next attempt.
+                } catch (_: SecurityException) {
+                    // A stale document URI may lose permission; refresh the provider listing.
                 }
             }
+            if (!copied) throw unavailableFile(revision, selected != null)
         }
     }
 
-    internal fun restoreRecordingLocally(target: File, revision: DeltaEntityRevision, local: File?): Boolean {
-        if (isPcTextNoteMarker(revision.relativePath, revision.sizeBytes, revision.sha256)) {
+    internal fun restoreRecordingLocally(target: File, revision: DeltaEntityRevision, local: File?): Boolean =
+        restoreFileLocally(target, revision, local)
+
+    internal fun restoreFileLocally(target: File, revision: DeltaEntityRevision, local: File?): Boolean {
+        if (revision.kind == DeltaEntityKind.RECORDING_AUDIO &&
+            isPcTextNoteMarker(revision.relativePath, revision.sizeBytes, revision.sha256)
+        ) {
             DeviceStorage.writeAtomically(target, 0L) {}
             return true
         }
         if (local == null || !local.isFile || local.length() != revision.sizeBytes) return false
-        // Verify the exact bytes staged for restore in case the local recording changes during this copy.
+        // Verify the exact bytes staged for restore in case a local file changes during this copy.
         return try {
             DeviceStorage.writeAtomically(target, revision.sizeBytes) { output ->
                 local.inputStream().use { input ->
@@ -339,12 +363,14 @@ object DeltaCloudTransport {
         context: Context,
         root: DocumentFile,
         objects: DocumentFile?,
-        name: String
+        name: String,
+        refresh: Boolean = false
     ): Uri? {
-        objects?.findFile(name)?.let { return it.uri }
+        if (!refresh) objects?.findFile(name)?.let { return it.uri }
         val resolver = context.contentResolver
-        runCatching { resolver.refresh(objects?.uri ?: root.uri, null, null) }
-        val folder = objects ?: root.findFile(OBJECT_DIRECTORY) ?: return null
+        runCatching { resolver.refresh(root.uri, null, null) }
+        val folder = root.findFile(OBJECT_DIRECTORY) ?: objects ?: return null
+        runCatching { resolver.refresh(folder.uri, null, null) }
         return runCatching {
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(
                 folder.uri, DocumentsContract.getDocumentId(folder.uri)
@@ -372,7 +398,7 @@ object DeltaCloudTransport {
             else "Android could not read $name from the linked cloud folder."
             CloudRecordingUnavailable(path, "$reason You can select the original downloaded recording and retry.")
         } else {
-            CloudRevisionNotReady("A cloud file could not be read or verified ($name). Wait for Drive to finish, then retry.")
+            CloudRevisionNotReady("A cloud file could not be read or verified ($name). If Drive is up to date, use Resend cloud file on the PC with this filename, then retry.")
         }
     }
 
