@@ -197,6 +197,7 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
     val revision = LocalArtworkRevision.current
     var category by remember { mutableStateOf(selectedTheme.category) }
     var chooseCategory by remember { mutableStateOf(false) }
+    var showArtworkCredits by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -215,7 +216,35 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
             }.onFailure { message = it.message ?: "Artwork could not be opened." }
         }
     }
-    AlertDialog(
+    if (showArtworkCredits) {
+        val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+        AlertDialog(
+            onDismissRequest = { showArtworkCredits = false },
+            title = { Text("Artwork and portrait credits") },
+            text = {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 430.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item {
+                        Text("Historical photographs and artistic depictions are blended into original RiderNotes wallpaper illustrations. Imported files are resized with feathered edges; Creative Commons licenses apply to the adapted portrait assets. The other divine and temple themes are original stylized artwork.")
+                    }
+                    items(PortraitCatalog.sources, key = { it.themeId }) { credit ->
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(ThemeCatalog.find(credit.themeId).name, fontWeight = FontWeight.Bold)
+                            Text(credit.kind, style = MaterialTheme.typography.labelSmall)
+                            Text(credit.creator, style = MaterialTheme.typography.bodySmall)
+                            Text(credit.license, style = MaterialTheme.typography.bodySmall)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                ReadingAction("Original source", onClick = { runCatching { uriHandler.openUri(credit.sourceUrl) } })
+                                ReadingAction("License / rights", onClick = { runCatching { uriHandler.openUri(credit.licenseUrl) } })
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showArtworkCredits = false }) { Text("Close") } }
+        )
+    } else AlertDialog(
         onDismissRequest = { if (!importing) onDismiss() },
         title = { Text("Appearance") },
         text = {
@@ -248,6 +277,10 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                                 Column(Modifier.weight(1f)) {
                                     Text(theme.name, fontWeight = FontWeight.SemiBold)
                                     if (theme.detail.isNotBlank()) Text(theme.detail, style = MaterialTheme.typography.bodySmall)
+                                    PortraitCatalog.find(theme.id)?.let { source ->
+                                        Text(source.kind, style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                     if (theme.id == settings.themeId) Text("Selected", color = MaterialTheme.colorScheme.primary,
                                         style = MaterialTheme.typography.labelSmall)
                                 }
@@ -263,6 +296,7 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                 OutlinedButton(enabled = !importing, onClick = { picker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (importing) "Importing…" else "Use my painting / image")
                 }
+                ReadingAction("Artwork credits", onClick = { showArtworkCredits = true }, enabled = !importing)
                 message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
         },
