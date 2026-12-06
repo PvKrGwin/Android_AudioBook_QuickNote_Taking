@@ -2593,9 +2593,20 @@ private fun TopicsScreen(
     onWarning: (String) -> Unit,
     onGoToOriginalNote: (DesktopNote) -> Unit
 ) {
+    val readingPreferences = LocalPcReading.current
+    val reading = readingPreferences.settings
+    var showDisplay by remember { mutableStateOf(false) }
+    if (showDisplay) PcReadingDialog(notes = false) { showDisplay = false }
     val orderedGroups = remember(snapshot) { flattenGroups(snapshot.groups) }
     var expandedGroupIds by remember(snapshot.extractedRoot.absolutePath) {
-        mutableStateOf(snapshot.groups.filter { it.parentId == null }.map { it.id }.toSet())
+        mutableStateOf(readingPreferences.expansion("topicGroups", snapshot.groups.filter { it.parentId == null }.map { it.id }.toSet()))
+    }
+    LaunchedEffect(expandedGroupIds) { readingPreferences.saveExpansion("topicGroups", expandedGroupIds) }
+    var expandedPointIds by remember { mutableStateOf(readingPreferences.expansion("topicPoints")) }
+    var collapsedDetailedPointIds by remember { mutableStateOf(readingPreferences.expansion("collapsedTopicPoints")) }
+    LaunchedEffect(expandedPointIds, collapsedDetailedPointIds) {
+        readingPreferences.saveExpansion("topicPoints", expandedPointIds)
+        readingPreferences.saveExpansion("collapsedTopicPoints", collapsedDetailedPointIds)
     }
     var selectedGroupId by remember(snapshot.extractedRoot.absolutePath) {
         mutableStateOf(orderedGroups.firstOrNull()?.first?.id)
@@ -2628,7 +2639,8 @@ private fun TopicsScreen(
     var filterStarred by remember { mutableStateOf(false) }
     var showFilterColorDialog by remember { mutableStateOf(false) }
     var showTopicTools by remember { mutableStateOf(false) }
-    var sidebarWidth by remember { mutableStateOf(250f) }
+    var sidebarWidth by remember { mutableStateOf(reading.topicsSidebar) }
+    LaunchedEffect(sidebarWidth) { delay(300); readingPreferences.update { it.copy(topicsSidebar = sidebarWidth) } }
     val recorder = remember { DesktopAudioRecorder() }
     DisposableEffect(recorder) { onDispose { recorder.stop() } }
     var recording by remember { mutableStateOf(false) }
@@ -3119,7 +3131,9 @@ private fun TopicsScreen(
     }
 
     Row(Modifier.fillMaxSize()) {
-        Card(Modifier.width(sidebarWidth.dp).fillMaxHeight()) {
+        if (reading.topicsFolders) {
+        Card(Modifier.width(sidebarWidth.dp).fillMaxHeight(),
+            colors = CardDefaults.cardColors(containerColor = pcCardColor(), contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(Modifier.fillMaxSize().padding(7.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Topic folders", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -3137,7 +3151,7 @@ private fun TopicsScreen(
                         val hasChildren = filteredGroups.any { it.parentId == group.id }
                         Row(
                             Modifier.fillMaxWidth()
-                                .padding(start = (depth * 12).dp, top = 1.dp, bottom = 1.dp),
+                                .padding(start = (depth * 9).dp, top = 1.dp, bottom = 1.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (hasChildren) {
@@ -3164,13 +3178,13 @@ private fun TopicsScreen(
                                     onClick = { selectedGroupId = group.id },
                                     modifier = buttonModifier,
                                     contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
-                                ) { Text(label, fontSize = 12.sp) }
+                                ) { Text(label, fontSize = (12f * reading.topicsZoom.factor).sp) }
                             } else {
                                 OutlinedButton(
                                     onClick = { selectedGroupId = group.id },
                                     modifier = buttonModifier,
                                     contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
-                                ) { Text(label, fontSize = 12.sp) }
+                                ) { Text(label, fontSize = (12f * reading.topicsZoom.factor).sp) }
                             }
                             TextButton(
                                 onClick = { folderActionGroupId = group.id },
@@ -3194,6 +3208,7 @@ private fun TopicsScreen(
                 }
         )
 
+        }
         val selected = snapshot.groups.firstOrNull { it.id == selectedGroupId }
         val itemById = snapshot.items.associateBy { it.id }
         val placements = (if (searchMode) searchedPlacements else snapshot.placements.filter { it.groupId == selectedGroupId })
@@ -3203,13 +3218,16 @@ private fun TopicsScreen(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (searchMode) "Search results (${placements.size})" else selected?.name ?: "Select a topic",
-                    fontSize = 22.sp,
+                    fontSize = (17f * reading.topicsZoom.factor).sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
-                TextButton(onClick = { showTopicTools = !showTopicTools }) {
-                    Text(if (showTopicTools) "Hide tools ▴" else "Topic tools ▾")
-                }
+                PcAction(if (reading.topicsFolders) "Hide folders" else "Folders", {
+                    readingPreferences.update { it.copy(topicsFolders = !it.topicsFolders) }
+                })
+                PcAction("View", { showDisplay = true })
+                PcAction(if (showTopicTools) "Tools ▴" else "Tools ▾", { showTopicTools = !showTopicTools })
                 selected?.let { group ->
                     if (recording) {
                         Button(onClick = { finishTopicRecording() }) { Text("■ Stop recording") }
@@ -3264,6 +3282,20 @@ private fun TopicsScreen(
                 }
             }
             if (showTopicTools) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                PcAction("Expand points", {
+                    val ids = placements.map { it.id }.toSet()
+                    expandedPointIds = expandedPointIds + ids
+                    collapsedDetailedPointIds = collapsedDetailedPointIds - ids
+                })
+                PcAction("Collapse points", {
+                    val ids = placements.map { it.id }.toSet()
+                    expandedPointIds = expandedPointIds - ids
+                    collapsedDetailedPointIds = collapsedDetailedPointIds + ids
+                })
+                PcAction("Expand folders", { expandedGroupIds = snapshot.groups.map { it.id }.toSet() })
+                PcAction("Collapse folders", { expandedGroupIds = emptySet() })
+            }
             Card(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
@@ -3352,7 +3384,7 @@ private fun TopicsScreen(
             DesktopLazyColumn(
                 label = "Topic points scrollbar",
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                verticalArrangement = Arrangement.spacedBy(reading.topicsMode.gap.dp)
             ) {
                 itemsIndexed(placements, key = { _, placement -> placement.id }) { index, placement ->
                     itemById[placement.itemId]?.let { item ->
@@ -3390,6 +3422,12 @@ private fun TopicsScreen(
                                     placement = placement,
                                     serialNumber = index + 1,
                                     selected = placement.id in selectedPlacementIds,
+                                    detailExpanded = if (reading.topicsMode == PcReadingMode.DETAILED)
+                                        placement.id !in collapsedDetailedPointIds else placement.id in expandedPointIds,
+                                    onExpandedChange = { expanded ->
+                                        expandedPointIds = if (expanded) expandedPointIds + placement.id else expandedPointIds - placement.id
+                                        collapsedDetailedPointIds = if (expanded) collapsedDetailedPointIds - placement.id else collapsedDetailedPointIds + placement.id
+                                    },
                                     onSelectedChange = { selected ->
                                         selectedPlacementIds = if (selected) selectedPlacementIds + placement.id
                                         else selectedPlacementIds - placement.id
@@ -3534,6 +3572,8 @@ private fun TopicPointCard(
     placement: DesktopTopicPlacement,
     serialNumber: Int,
     selected: Boolean,
+    detailExpanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     onSelectedChange: (Boolean) -> Unit,
     linkedNote: DesktopNote?,
     audioPlayer: DesktopAudioPlayer,
@@ -3542,7 +3582,9 @@ private fun TopicPointCard(
     onGoToOriginalNote: (() -> Unit)?,
     onRequestDelete: () -> Unit
 ) {
-    var expanded by remember(placement.id) { mutableStateOf(false) }
+    val reading = LocalPcReading.current.settings
+    val mode = reading.topicsMode
+    val zoom = reading.topicsZoom.factor
     var showColorDialog by remember(placement.id) { mutableStateOf(false) }
     var showEditDialog by remember(placement.id) { mutableStateOf(false) }
     var editTitle by remember(placement.id, item.title) { mutableStateOf(item.title) }
@@ -3570,6 +3612,7 @@ private fun TopicPointCard(
 
     val playback = audioPlayer.state
     val isCurrent = playback.file != null && playback.file?.name == linkedNote?.audioFile?.name
+    val expanded = detailExpanded || isCurrent
     val linkedBrowseUrl = linkedNote?.let(::noteBrowseUrl)
     val originalMissing = item.type == "RECORDING" &&
         (linkedNote == null || linkedNote.audioFile?.let {
@@ -3748,16 +3791,21 @@ private fun TopicPointCard(
         )
     }
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-        colors = CardDefaults.cardColors(containerColor = topicColor(placement.color))
+        modifier = Modifier.fillMaxWidth().clickable { onExpandedChange(!detailExpanded) },
+        colors = CardDefaults.cardColors(containerColor = topicColor(placement.color), contentColor = MaterialTheme.colorScheme.onSurface),
+        border = pcReadingBorder(mode)
     ) {
-        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = mode.padding.dp, vertical = (mode.padding / 2).dp),
+            verticalArrangement = Arrangement.spacedBy(mode.gap.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = selected, onCheckedChange = onSelectedChange)
                 Text(
                     "$serialNumber. ${item.title}",
                     fontWeight = FontWeight.Bold,
-                    color = if (originalMissing) Color(0xFFC62828)
+                    fontSize = (if (mode == PcReadingMode.COMPACT) 14f * zoom else 16f * zoom).sp,
+                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (originalMissing) MaterialTheme.colorScheme.error
                     else if (linkedBrowseUrl != null) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurface,
                     textDecoration = if (originalMissing) TextDecoration.LineThrough else TextDecoration.None,
@@ -3766,7 +3814,8 @@ private fun TopicPointCard(
                         else Modifier
                     )
                 )
-                if (placement.important) Text("★", color = Color(0xFFFFA000), fontSize = 20.sp)
+                if (placement.important) Text("★", color = pcStatusColor(Color(0xFF8A6100), Color(0xFFFFD466)), fontSize = 18.sp)
+                PcAction(if (expanded) "▴" else "▾", { onExpandedChange(!detailExpanded) })
             }
             if (originalMissing) {
                 Text(
@@ -3776,6 +3825,7 @@ private fun TopicPointCard(
                 )
             }
             if (expanded) {
+                ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = (14f * zoom).sp)) {
                 val pointBody = if (item.type == "TEXT") item.text else item.additionalNotes ?: item.text
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { copyText(item.title) }) { Text("Copy title") }
@@ -3799,7 +3849,8 @@ private fun TopicPointCard(
                         Text("Type: ${item.type}", fontSize = 12.sp)
                         pointBody?.takeIf(String::isNotBlank)?.let { body ->
                             if (item.type != "TEXT") Text("Additional notes", fontWeight = FontWeight.SemiBold)
-                            Text(TopicRichText.decode(body, item.richText).annotatedString)
+                            Text(pcReadableRichText(TopicRichText.decode(body, item.richText).annotatedString,
+                                topicColor(placement.color), MaterialTheme.colorScheme.onSurface))
                         }
                     }
                 }
@@ -3889,8 +3940,14 @@ private fun TopicPointCard(
                     ) { Text("Go to original note") }
                     TextButton(onClick = onRequestDelete) { Text("Remove") }
                 }
+                }
             } else {
-                Text("Click to expand", fontSize = 12.sp)
+                if (mode != PcReadingMode.COMPACT) (item.additionalNotes ?: item.text)?.takeIf(String::isNotBlank)?.let {
+                    Text(it, fontSize = (14f * zoom).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (!originalMissing && item.type == "RECORDING") linkedNote?.takeUnless { it.textOnly }?.audioFile?.let {
+                    DesktopMediaActions(snapshot, it, audioPlayer, compact = true)
+                }
             }
         }
     }
@@ -4019,7 +4076,7 @@ private fun PlaybackTranscript(
                     append(segment.text)
                 },
                 modifier = Modifier.fillMaxWidth()
-                    .background(if (active) Color(0xFFFFF3C4) else Color.Transparent)
+                    .background(if (active) pcStatusColor(Color(0xFFFFF3C4), Color(0xFF493A1D)) else Color.Transparent)
                     .padding(4.dp)
             )
         }
@@ -4295,13 +4352,14 @@ private val topicColors = listOf("WHITE", "RED", "YELLOW", "GREEN", "BLUE", "PUR
 private fun desktopUploadFailureState(storageFull: Boolean) =
     if (storageFull) DesktopDestinationSyncState.STORAGE_FULL else DesktopDestinationSyncState.FAILED
 
+@Composable
 private fun topicColor(name: String): Color = when (name.uppercase(Locale.ROOT)) {
-    "RED" -> Color(0xFFFFE5E5)
-    "YELLOW" -> Color(0xFFFFF6CC)
-    "GREEN" -> Color(0xFFE5F6E5)
-    "BLUE" -> Color(0xFFE4F0FF)
-    "PURPLE" -> Color(0xFFF1E7FF)
-    else -> Color(0xFFF5F5F5)
+    "RED" -> pcStatusColor(Color(0xFFFFE5E5), Color(0xFF542C32))
+    "YELLOW" -> pcStatusColor(Color(0xFFFFF6CC), Color(0xFF4A3F22))
+    "GREEN" -> pcStatusColor(Color(0xFFE5F6E5), Color(0xFF244637))
+    "BLUE" -> pcStatusColor(Color(0xFFE4F0FF), Color(0xFF273D5E))
+    "PURPLE" -> pcStatusColor(Color(0xFFF1E7FF), Color(0xFF47355D))
+    else -> pcCardColor()
 }
 
 @Composable
@@ -4310,11 +4368,11 @@ private fun DesktopCloudStatusCard(
     status: DesktopDestinationStatus
 ) {
     val (icon, color) = when (status.state) {
-        DesktopDestinationSyncState.COMPLETED -> "✓" to Color(0xFF2E7D32)
+        DesktopDestinationSyncState.COMPLETED -> "✓" to pcStatusColor(Color(0xFF2E7D32), Color(0xFF9EE3A9))
         DesktopDestinationSyncState.FAILED,
-        DesktopDestinationSyncState.STORAGE_FULL -> "✕" to Color(0xFFC62828)
-        DesktopDestinationSyncState.SYNCING -> "↥" to Color(0xFFD81B60)
-        DesktopDestinationSyncState.PENDING -> "!" to Color(0xFF8A6D00)
+        DesktopDestinationSyncState.STORAGE_FULL -> "✕" to pcStatusColor(Color(0xFFC62828), Color(0xFFFFB4AB))
+        DesktopDestinationSyncState.SYNCING -> "↥" to pcStatusColor(Color(0xFFD81B60), Color(0xFFFFB1D0))
+        DesktopDestinationSyncState.PENDING -> "!" to pcStatusColor(Color(0xFF8A6D00), Color(0xFFFFD466))
         DesktopDestinationSyncState.NOT_CONFIGURED -> "○" to
             MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -4328,7 +4386,7 @@ private fun DesktopCloudStatusCard(
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.08f))
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
             Text(
