@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.appearance.NoteGrouping
 import com.praveen.ridernotes.appearance.ReadingTextScale
 import com.praveen.ridernotes.common.DeviceStorage
 import com.praveen.ridernotes.common.DeviceStorageAlerts
@@ -2008,9 +2009,14 @@ private fun NotesScreen(
         PcNoteOrder.OLDEST -> values.sortedBy { it.recordedAtEpochMs }
         PcNoteOrder.TITLE -> values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
     }
-    val grouped = notes.groupBy { it.sourceApp }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
+    val grouped = remember(notes) { NoteGrouping.byLabel(notes) { NoteGrouping.sourceLabel(it.sourceApp) } }
+    val titlesBySource = remember(grouped) {
+        grouped.mapValuesTo(sortedMapOf(String.CASE_INSENSITIVE_ORDER)) { (_, sourceNotes) ->
+            NoteGrouping.byLabel(sourceNotes, DesktopNote::title)
+        }
+    }
     val firstSource = grouped.keys.firstOrNull()
-    val firstTitle = firstSource?.let { grouped[it].orEmpty().map(DesktopNote::title).sorted().firstOrNull() }
+    val firstTitle = firstSource?.let { titlesBySource.getValue(it).keys.firstOrNull() }
     var expandedSources by remember(snapshot.extractedRoot.absolutePath) {
         mutableStateOf(readingPreferences.expansion("noteSources", firstSource?.let(::setOf).orEmpty()))
     }
@@ -2029,7 +2035,17 @@ private fun NotesScreen(
     val notesListState = rememberLazyListState()
     val searching = searchQuery.isNotBlank()
     val searchMatches = if (searching) notes.filter { noteMatchesSearch(it, searchQuery) } else emptyList()
-    val folderNotes = grouped[selectedSource].orEmpty().filter { it.title == selectedTitle }
+    fun selectNoteFolder(note: DesktopNote) {
+        val source = NoteGrouping.sourceLabel(note.sourceApp)
+        selectedSource = source
+        selectedTitle = note.title.trim()
+        expandedSources = NoteGrouping.setExpanded(expandedSources, source, true)
+    }
+    fun notesInFolder(source: String?, title: String?): List<DesktopNote> =
+        if (source == null || title == null) emptyList() else titlesBySource[source]?.get(title).orEmpty()
+
+    val folderNotes = notesInFolder(selectedSource, selectedTitle)
+    val folderTitle = folderNotes.firstOrNull()?.title?.trim()
     val visibleNotes = ordered(if (searching) searchMatches else if (reading.grouped) folderNotes else notes)
 
     if (!readOnly) transcriptEditNote?.let { note ->
@@ -2065,13 +2081,9 @@ private fun NotesScreen(
 
     LaunchedEffect(requestedNoteId, notes) {
         val target = notes.firstOrNull { it.id == requestedNoteId } ?: return@LaunchedEffect
-        selectedSource = target.sourceApp
-        selectedTitle = target.title
-        expandedSources = expandedSources + target.sourceApp
+        selectNoteFolder(target)
         onSearchQueryChange("")
-        val targetList = ordered(if (reading.grouped) notes.filter {
-            it.sourceApp == target.sourceApp && it.title == target.title
-        } else notes)
+        val targetList = ordered(if (reading.grouped) notesInFolder(selectedSource, selectedTitle) else notes)
         val index = targetList.indexOfFirst { it.id == target.id }
         if (index >= 0) {
             delay(80)
@@ -2140,12 +2152,13 @@ private fun NotesScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 ) {
                     grouped.forEach { (source, sourceNotes) ->
-                        val expanded = source in expandedSources
+                        val expanded = NoteGrouping.isExpanded(expandedSources, source)
+                        val titleFolders = titlesBySource.getValue(source)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(
                                 onClick = {
-                                    expandedSources = if (expanded) expandedSources - source else expandedSources + source
-                                    if (selectedSource != source) selectedTitle = sourceNotes.map { it.title }.sorted().firstOrNull()
+                                    expandedSources = NoteGrouping.setExpanded(expandedSources, source, !expanded)
+                                    if (!NoteGrouping.sameLabel(selectedSource, source)) selectedTitle = titleFolders.keys.firstOrNull()
                                     selectedSource = source
                                 },
                                 modifier = Modifier.weight(1f)
@@ -2155,8 +2168,8 @@ private fun NotesScreen(
                             }) { Text("🗑", fontSize = 13.sp) }
                         }
                         if (expanded) {
-                            sourceNotes.groupBy { it.title }.toSortedMap(String.CASE_INSENSITIVE_ORDER).forEach { (title, titleNotes) ->
-                                val active = selectedSource == source && selectedTitle == title
+                            titleFolders.forEach { (title, titleNotes) ->
+                                val active = NoteGrouping.sameLabel(selectedSource, source) && NoteGrouping.sameLabel(selectedTitle, title)
                                 val modifier = Modifier.fillMaxWidth().padding(start = 10.dp).heightIn(min = 25.dp)
                                 if (active) {
                                     Button(
@@ -2191,7 +2204,7 @@ private fun NotesScreen(
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (searching) "Search results (${visibleNotes.size})" else if (reading.grouped) selectedTitle ?: "Select a media title" else "${visibleNotes.size} notes",
+                    if (searching) "Search results (${visibleNotes.size})" else if (reading.grouped) folderTitle ?: "Select a media title" else "${visibleNotes.size} notes",
                     fontWeight = FontWeight.Bold,
                     fontSize = (16f * reading.notesZoom.factor).sp,
                     modifier = Modifier.weight(1f)
@@ -2226,9 +2239,7 @@ private fun NotesScreen(
                 items(visibleNotes, key = { it.id }) { note ->
                     val goToSource = {
                                 readingPreferences.update { it.copy(grouped = true) }
-                                selectedSource = note.sourceApp
-                                selectedTitle = note.title
-                                expandedSources = expandedSources + note.sourceApp
+                                selectNoteFolder(note)
                                 onSearchQueryChange("")
                             }
                     ContextMenuArea(

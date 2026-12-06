@@ -27,19 +27,8 @@ object MediaControlGateway {
     private val lastKnownPlayingAt = ConcurrentHashMap<String, Long>()
     private val observedPlayingPackages = ConcurrentHashMap.newKeySet<String>()
 
-    private val supportedAppNames = mapOf(
-        "com.audible.application" to "Audible",
-        "com.google.android.youtube" to "YouTube",
-        "com.google.android.apps.youtube.music" to "YouTube Music",
-        "com.google.android.apps.books" to "Google Play Books",
-        "com.netflix.mediaclient" to "Netflix",
-        "org.coursera.android" to "Coursera",
-        "com.udemy.android" to "Udemy",
-        "com.udemy.android.ufb" to "Udemy Business"
-    )
-
     fun isSupportedPackage(packageName: String?): Boolean =
-        packageName != null && supportedAppNames.containsKey(packageName)
+        packageName != null && androidMediaSourceNames.containsKey(packageName)
 
     private fun isMediaApp(context: Context, pkg: String): Boolean =
         pkg != context.packageName && pkg != "com.android.systemui"
@@ -961,7 +950,7 @@ object MediaControlGateway {
     }
 
     private fun appLabel(context: Context, packageName: String): String =
-        supportedAppNames[packageName] ?: try {
+        androidMediaSourceNames[packageName] ?: try {
             val application = context.packageManager.getApplicationInfo(packageName, 0)
             context.packageManager.getApplicationLabel(application).toString()
         } catch (_: Exception) {

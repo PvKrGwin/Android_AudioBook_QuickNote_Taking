@@ -3002,8 +3002,16 @@ private fun DetectorScreen(
                         NoteOrder.OLDEST -> filteredNotes.sortedBy { it.recordedAtEpochMs }
                         NoteOrder.TITLE -> filteredNotes.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
                     }
-                    val notesBySource = sortedNotes.groupBy { it.sourceApp }
-                        .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+                    val notesBySource = remember(sortedNotes, readingSettings.notesGrouped) {
+                        if (readingSettings.notesGrouped) {
+                            NoteGrouping.byLabel(sortedNotes) { NoteGrouping.sourceLabel(it.sourceApp) }
+                        } else emptyMap()
+                    }
+                    val titlesBySource = remember(notesBySource) {
+                        notesBySource.filterKeys(NoteGrouping::hasTitleGroups).mapValues { (source, notes) ->
+                            NoteGrouping.byLabel(notes) { NoteGrouping.titleKey(source, it.title, it.author) }
+                        }
+                    }
 
                     LaunchedEffect(
                         requestedOriginalNotePath.value,
@@ -3024,15 +3032,13 @@ private fun DetectorScreen(
                         var index = 0
                         if (readingSettings.notesGrouped) notesBySource.forEach { (source, sourceNotes) ->
                             index += 1 // source heading
-                            if (source in expandedSources.value || notesSearchActive) {
-                                if (supportsTitleGrouping(source)) {
-                                    val notesByTitle = sourceNotes
-                                        .groupBy { titleGroupKey(source, it) }
-                                        .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+                            if (notesSearchActive || NoteGrouping.isExpanded(expandedSources.value, source)) {
+                                val notesByTitle = titlesBySource[source]
+                                if (notesByTitle != null) {
                                     notesByTitle.forEach { (groupKey, titleNotes) ->
                                         index += 1 // title heading
                                         val titleKey = "$source::$groupKey"
-                                        if (titleKey in expandedTitles.value || notesSearchActive) {
+                                        if (notesSearchActive || NoteGrouping.isExpanded(expandedTitles.value, titleKey)) {
                                             titleNotes.forEach { note ->
                                                 if (note.audioFile.absolutePath == requestedPath) {
                                                     targetIndex = index
@@ -3155,16 +3161,17 @@ private fun DetectorScreen(
                             if (!readingSettings.notesGrouped) {
                                 items(sortedNotes, key = { it.audioFile.absolutePath }) { note -> noteCard(note) }
                             } else notesBySource.forEach { (source, sourceNotes) ->
+                                val sourceExpanded = notesSearchActive || NoteGrouping.isExpanded(expandedSources.value, source)
                                 item(key = "heading-$source") {
-                                    val expanded = source in expandedSources.value || notesSearchActive
                                     val paths = sourceNotes.mapTo(mutableSetOf()) { it.audioFile.absolutePath }
                                     val allSelected = paths.all { it in selectedNotePaths.value }
                                     NoteGroupHeader(
-                                        label = "$source (${sourceNotes.size})", expanded = expanded,
+                                        label = "$source (${sourceNotes.size})", expanded = sourceExpanded,
                                         selected = allSelected, zoom = readingSettings.notesZoom.factor,
                                         onExpand = {
-                                            expandedSources.value = if (expanded) expandedSources.value - source
-                                            else expandedSources.value + source
+                                            expandedSources.value = NoteGrouping.setExpanded(
+                                                expandedSources.value, source, !sourceExpanded
+                                            )
                                         },
                                         onSelect = {
                                             selectedNotePaths.value = if (allSelected) selectedNotePaths.value - paths
@@ -3173,31 +3180,30 @@ private fun DetectorScreen(
                                     )
                                 }
 
-                                if (source in expandedSources.value || notesSearchActive) {
-                                    if (supportsTitleGrouping(source)) {
-                                        val notesByTitle = sourceNotes
-                                            .groupBy { titleGroupKey(source, it) }
-                                            .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+                                if (sourceExpanded) {
+                                    val notesByTitle = titlesBySource[source]
+                                    if (notesByTitle != null) {
                                         notesByTitle.forEach { (groupKey, titleNotes) ->
-                                            val title = titleGroupLabel(source, groupKey)
+                                            val title = NoteGrouping.titleLabel(source, groupKey)
                                             val titleKey = "$source::$groupKey"
+                                            val titleExpanded = notesSearchActive || NoteGrouping.isExpanded(expandedTitles.value, titleKey)
                                             item(key = "title-$titleKey") {
-                                                val expanded = titleKey in expandedTitles.value || notesSearchActive
                                                 val paths = titleNotes.mapTo(mutableSetOf()) { it.audioFile.absolutePath }
                                                 val allSelected = paths.all { it in selectedNotePaths.value }
                                                 val linkAction: (() -> Unit)? = if (!cloudWriteLocked &&
-                                                    YouTubeSourceLink.isSupportedSourceApp(source)) ({
+                                                    NoteGrouping.isYouTube(source)) ({
                                                     manualLinkTarget.value = titleNotes.first()
                                                     manualLinkText.value = titleNotes.asSequence().mapNotNull { it.sourceUrl }.firstOrNull().orEmpty()
                                                 }) else null
                                                 NoteGroupHeader(
                                                     label = "$title (${titleNotes.size})",
-                                                    expanded = expanded, selected = allSelected,
+                                                    expanded = titleExpanded, selected = allSelected,
                                                     zoom = readingSettings.notesZoom.factor,
                                                     indent = true, onLink = linkAction,
                                                     onExpand = {
-                                                        expandedTitles.value = if (expanded) expandedTitles.value - titleKey
-                                                        else expandedTitles.value + titleKey
+                                                        expandedTitles.value = NoteGrouping.setExpanded(
+                                                            expandedTitles.value, titleKey, !titleExpanded
+                                                        )
                                                     },
                                                     onSelect = {
                                                         selectedNotePaths.value = if (allSelected) selectedNotePaths.value - paths
@@ -3205,7 +3211,7 @@ private fun DetectorScreen(
                                                     }
                                                 )
                                             }
-                                            if (titleKey in expandedTitles.value || notesSearchActive) {
+                                            if (titleExpanded) {
                                                 items(
                                                     items = titleNotes,
                                                     key = { it.audioFile.absolutePath }
@@ -3241,10 +3247,11 @@ private fun DetectorScreen(
                         onRefreshNotes = onRefreshNotes,
                         onGoToOriginalNote = { note ->
                             notesSearchQuery.value = ""
-                            expandedSources.value = expandedSources.value + note.sourceApp
-                            if (supportsTitleGrouping(note.sourceApp)) {
-                                val groupKey = titleGroupKey(note.sourceApp, note)
-                                expandedTitles.value = expandedTitles.value + "${note.sourceApp}::$groupKey"
+                            val source = NoteGrouping.sourceLabel(note.sourceApp)
+                            expandedSources.value = NoteGrouping.setExpanded(expandedSources.value, source, true)
+                            if (NoteGrouping.hasTitleGroups(source)) {
+                                val groupKey = NoteGrouping.titleKey(source, note.title, note.author)
+                                expandedTitles.value = NoteGrouping.setExpanded(expandedTitles.value, "$source::$groupKey", true)
                             }
                             requestedOriginalNotePath.value = note.audioFile.absolutePath
                             selectedTab.value = 1
@@ -3292,34 +3299,11 @@ private fun DetectorScreen(
     }
 }
 
-private fun supportsTitleGrouping(source: String): Boolean =
-    source.equals("Audible", ignoreCase = true) ||
-        source.equals("YouTube", ignoreCase = true) ||
-        source.equals("YouTube Music", ignoreCase = true) ||
-        source.equals("Google Play Books", ignoreCase = true) ||
-        source.equals("Coursera", ignoreCase = true) ||
-        source.equals("Netflix", ignoreCase = true)
-
 private fun creatorLabel(source: String): String = when {
-    YouTubeSourceLink.isSupportedSourceApp(source) -> "Channel"
-    source.equals("Coursera", ignoreCase = true) -> "University"
+    NoteGrouping.isYouTube(source) -> "Channel"
+    NoteGrouping.sameLabel(source, "Coursera") -> "University"
+    NoteGrouping.sameLabel(source, "Udemy") || NoteGrouping.sameLabel(source, "Udemy Business") -> "Instructor"
     else -> "Author"
-}
-
-private fun titleGroupKey(source: String, note: SavedVoiceNote): String {
-    val title = note.title.trim().ifBlank { "Untitled" }
-    return if (YouTubeSourceLink.isSupportedSourceApp(source)) {
-        "$title\u001F${note.author?.trim().orEmpty()}"
-    } else {
-        title
-    }
-}
-
-private fun titleGroupLabel(source: String, key: String): String {
-    if (!YouTubeSourceLink.isSupportedSourceApp(source)) return key
-    val title = key.substringBefore('\u001F')
-    val channel = key.substringAfter('\u001F', "")
-    return if (channel.isBlank()) title else "$title · $channel"
 }
 
 private fun compactSharedLinkStatus(status: String): String =

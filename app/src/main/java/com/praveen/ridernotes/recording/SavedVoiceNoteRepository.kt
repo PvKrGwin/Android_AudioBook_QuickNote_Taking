@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.recording
 
 import android.content.Context
+import com.praveen.ridernotes.appearance.NoteGrouping
 import com.praveen.ridernotes.media.YouTubeSourceLink
 import com.praveen.ridernotes.cloud.DeltaChangeJournal
 import com.praveen.ridernotes.cloud.DeltaEntityKind
@@ -242,7 +243,7 @@ object SavedVoiceNoteRepository {
         return try {
             val json = JSONObject(metadataFile.readText())
             val metadataVersion = json.optInt("metadataVersion", 1)
-            val sourceApp = json.optNullableString("sourceApp") ?: "Standalone"
+            val sourceApp = NoteGrouping.sourceLabel(json.optNullableString("sourceApp").orEmpty())
             var title = json.optNullableString("title") ?: audioFile.nameWithoutExtension
             var chapter = json.optNullableString("subtitleOrChapter")
 
