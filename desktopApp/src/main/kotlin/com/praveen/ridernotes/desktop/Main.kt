@@ -265,6 +265,11 @@ private fun RiderNotesDesktopApp(
     var otherDeviceNotices by remember(snapshot?.sourceZip?.absolutePath) {
         mutableStateOf(emptyList<PendingDeviceNotice>())
     }
+    var otherDeviceStatuses by remember(snapshot?.sourceZip?.absolutePath) {
+        mutableStateOf(emptyList<PendingDeviceNotice>())
+    }
+    var showDeviceStatuses by remember { mutableStateOf(false) }
+    var deviceStatusClock by remember { mutableStateOf(System.currentTimeMillis()) }
     var pendingCloudZip by remember {
         mutableStateOf<Pair<DesktopCloudDestination, File>?>(null)
     }
@@ -1154,18 +1159,30 @@ private fun RiderNotesDesktopApp(
             val pendingLocal = (dirty && !secondaryRetryOnly) || pendingOfflineSnapshot != null
             val mirrorEnabled = automaticCloud2MirrorEnabled
             val secondary = secondaryZipPath?.let(::File)
+            val localState = PendingDeviceNotice.statusFor(
+                localPending = pendingLocal,
+                uploading = primaryUploadStatus.state == DesktopDestinationSyncState.SYNCING ||
+                    secondaryUploadStatus.state == DesktopDestinationSyncState.SYNCING,
+                storageFull = primaryUploadStatus.state == DesktopDestinationSyncState.STORAGE_FULL ||
+                    (secondary != null && secondaryRetryOnly &&
+                        secondaryUploadStatus.state == DesktopDestinationSyncState.STORAGE_FULL),
+                mirrorPending = secondary != null && secondaryRetryOnly,
+                uploadFailed = pendingLocal && primaryUploadStatus.state == DesktopDestinationSyncState.FAILED
+            )
             val report = withContext(Dispatchers.IO) {
                 runCatching {
-                    pendingDeviceSignals.exchange(current.sourceZip, pendingLocal, secondary, mirrorEnabled)
+                    pendingDeviceSignals.exchange(current.sourceZip, pendingLocal, secondary, mirrorEnabled, localState)
                 }.getOrNull()
             }
             if (report != null) {
                 otherDeviceNotices = report.notices
+                otherDeviceStatuses = report.devices
+                deviceStatusClock = System.currentTimeMillis()
                 report.newEpisodes.forEach { notice ->
                     runCatching {
                         tray.notify(
                             "Rider Notes — changes on another device",
-                            "${notice.displayName} has local changes waiting for sync. You can continue editing."
+                            "${notice.displayName}: ${notice.statusLabel()}. You can continue editing."
                         )
                     }
                 }
@@ -1664,7 +1681,8 @@ private fun RiderNotesDesktopApp(
                     )
                 }
             }
-            if (otherDeviceNotices.isNotEmpty()) {
+            val freshPendingDevices = otherDeviceNotices.filterNot { it.isStale(deviceStatusClock) }
+            if (freshPendingDevices.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D0))
@@ -1676,11 +1694,26 @@ private fun RiderNotesDesktopApp(
                             color = Color(0xFF795300)
                         )
                         Text(
-                            otherDeviceNotices.joinToString(", ", limit = 3, truncated = "and others") { it.displayName } +
-                                " · waiting for sync. You can continue editing.",
+                            freshPendingDevices.joinToString("\n", limit = 3, truncated = "and others") {
+                                "${it.displayName}: ${it.statusLabel(deviceStatusClock)}"
+                            } + "\nYou can continue editing.",
                             fontSize = 12.sp,
                             color = Color(0xFF795300)
                         )
+                    }
+                }
+            }
+            if (otherDeviceStatuses.isNotEmpty()) {
+                TextButton(onClick = { showDeviceStatuses = !showDeviceStatuses }) {
+                    Text("Other devices (${otherDeviceStatuses.size}) " + if (showDeviceStatuses) "▴" else "▾")
+                }
+                if (showDeviceStatuses) {
+                    Card(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                            otherDeviceStatuses.forEach { notice ->
+                                Text("${notice.displayName}: ${notice.statusLabel(deviceStatusClock)}", fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }
