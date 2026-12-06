@@ -9,6 +9,7 @@ on:
       - milestone-13-delta-sync-foundation
       - milestone-14-conflict-readonly-change-preview
       - milestone-15-cloud-media
+      - milestone-16-transcription-reliability
     paths:
       - "app/**"
       - "desktopApp/**"
@@ -36,7 +37,7 @@ jobs:
         run: gradle :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.ref_name == 'milestone-15-cloud-media' && 'RiderNotes-Android-M15' || 'RiderNotes-Android-M14' }}
+          name: ${{ github.ref_name == 'milestone-16-transcription-reliability' && 'RiderNotes-Android-M16' || github.ref_name == 'milestone-15-cloud-media' && 'RiderNotes-Android-M15' || 'RiderNotes-Android-M14' }}
           path: app/build/outputs/apk/debug/app-debug.apk
       - name: Build and verify bundled Windows runtime
         shell: pwsh
