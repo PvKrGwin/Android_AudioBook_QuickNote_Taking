@@ -1126,18 +1126,17 @@ private fun RiderNotesDesktopApp(
                 showCloudChangeDialog = true
                 tray.notify("New Rider Notes backup", observation.message)
             }
-            if (observation.health == DesktopSyncHealth.CURRENT && !storageBusy) {
+            if (observation.health != DesktopSyncHealth.OFFLINE_UNVERIFIED && !storageBusy) {
                 val secondary = secondaryZipPath?.let(::File)
                 val repaired = withContext(Dispatchers.IO) {
                     runCatching {
-                        DesktopDeltaCloudTransport.processRepairRequest(
-                            current.sourceZip,
-                            secondary,
-                            sequence {
-                                yield(current.extractedRoot)
-                                yieldAll(BackupImporter.importsDirectory().listFiles().orEmpty().filter(File::isDirectory))
-                            }
-                        )
+                        val roots = sequence {
+                            yield(current.extractedRoot)
+                            yieldAll(BackupImporter.importsDirectory().listFiles().orEmpty().filter(File::isDirectory))
+                        }
+                        val modern = DesktopDeltaCloudTransport.processRepairRequests(current.sourceZip, secondary, roots)
+                        val legacy = DesktopDeltaCloudTransport.processRepairRequest(current.sourceZip, secondary, roots)
+                        (modern + listOfNotNull(legacy)).joinToString("\n").takeIf { it.isNotBlank() }
                     }.getOrNull()
                 }
                 if (repaired != null) {
