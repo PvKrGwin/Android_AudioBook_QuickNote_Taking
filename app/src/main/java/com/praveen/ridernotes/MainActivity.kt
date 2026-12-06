@@ -96,6 +96,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.praveen.ridernotes.input.BleButtonAccessibilityService
 import com.praveen.ridernotes.cloud.CloudSyncManager
+import com.praveen.ridernotes.cloud.PendingDeviceSignals
 import com.praveen.ridernotes.cloud.CloudRevision
 import com.praveen.ridernotes.cloud.PendingChangeSummaryBuilder
 import com.praveen.ridernotes.cloud.CloudRevisionNotReady
@@ -156,6 +157,12 @@ class MainActivity : ComponentActivity() {
     private val cloudConflict = mutableStateOf<CloudRevision?>(null)
     private var pendingTopicRecordingRequest: Pair<String, Int?>? = null
     private val cloudSyncCompletionHandler = Handler(Looper.getMainLooper())
+    private val pendingDevicePoll = object : Runnable {
+        override fun run() {
+            PendingDeviceSignals.requestExchange(this@MainActivity)
+            cloudSyncCompletionHandler.postDelayed(this, 15_000L)
+        }
+    }
     private val settleCloudSyncCompletion = Runnable {
         CloudSyncManager.settleCompletedIfReady(this)
         cloudSyncStatus.value = CloudSyncManager.status(this)
@@ -498,6 +505,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        PendingDeviceSignals.configure(this)
+        cloudSyncCompletionHandler.removeCallbacks(pendingDevicePoll)
+        cloudSyncCompletionHandler.postDelayed(pendingDevicePoll, 15_000L)
         val completionRemaining = CloudSyncManager.settleCompletedIfReady(this)
         cloudSyncCompletionHandler.removeCallbacks(settleCloudSyncCompletion)
         if (completionRemaining > 0L) {
@@ -642,6 +652,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        cloudSyncCompletionHandler.removeCallbacks(pendingDevicePoll)
         diagnosticMediaSession.isActive = false
         super.onPause()
     }
@@ -650,6 +661,7 @@ class MainActivity : ComponentActivity() {
         stopNotePlayback()
         remoteSetupHandler.removeCallbacks(remoteTrainingTimeout)
         cloudSyncCompletionHandler.removeCallbacks(settleCloudSyncCompletion)
+        cloudSyncCompletionHandler.removeCallbacks(pendingDevicePoll)
         if (remoteTraining) RemoteButtonConfig.setTraining(this, false)
         diagnosticMediaSession.release()
         runCatching { unregisterReceiver(topicRecordingReceiver) }
@@ -1724,6 +1736,7 @@ private fun DetectorScreen(
     val showTopChanges = remember { mutableStateOf(false) }
     val notesSearchQuery = remember { mutableStateOf("") }
     val context = LocalContext.current
+    val otherDeviceNotices by PendingDeviceSignals.notices.collectAsState()
     var lowBattery by remember(context) { mutableStateOf(PhoneBattery.lowPercent(context)) }
     fun storageIsLow() = DeviceStorage.almostFull(context.filesDir) || DeviceStorage.almostFull(context.cacheDir)
     var lowDeviceStorage by remember(context) { mutableStateOf(storageIsLow()) }
@@ -2261,6 +2274,27 @@ private fun DetectorScreen(
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedButton(onClick = onChooseCloudFolder) { Text("Add") }
+                    }
+                }
+            }
+
+            if (otherDeviceNotices.isNotEmpty()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D0))
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                        Text(
+                            "Other devices: local changes reported",
+                            color = Color(0xFF795300),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            otherDeviceNotices.joinToString(", ", limit = 3, truncated = "and others") { it.displayName } +
+                                " · waiting for sync. You can continue editing.",
+                            color = Color(0xFF795300),
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             }
