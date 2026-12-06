@@ -40,6 +40,7 @@ object PortraitCatalog {
         PortraitSource("kalam", "A.P.J Abdul Kalam.jpg", "Pushkarv", "CC BY 3.0", "https://creativecommons.org/licenses/by/3.0/", PHOTO),
         PortraitSource("ramanujan", "Srinivasa Ramanujan- Add. MS a947.jpg", "Unknown photographer; Trinity College Cambridge, Add. MS a.94.7", PD, PD_URL, PHOTO),
         PortraitSource("aryabhata", "Aryabhatta of Bihar.jpg", "Cpjha13", "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/", SCULPTURE),
+        PortraitSource("brahmagupta", "Bas-relief of Brahmagupta.jpg", "Pur 0 0; Shaheedi Park relief, Delhi", CC0, CC0_URL, SCULPTURE),
         PortraitSource("da-vinci", "Francesco Melzi - Portrait of LeonardoFXD2.jpg", "Francesco Melzi; digital preparation Pixel8tor", PD, PD_URL, PAINTING),
         PortraitSource("newton", "GodfreyKneller-IsaacNewton-1689.jpg", "Godfrey Kneller", PD, PD_URL, PAINTING),
         PortraitSource("schrodinger", "Erwin Schrödinger profile.jpg", "Robertson / Smithsonian Institution Libraries, SIL14-S002-11", "No known copyright restrictions", "https://www.flickr.com/commons/usage/", PHOTO),
