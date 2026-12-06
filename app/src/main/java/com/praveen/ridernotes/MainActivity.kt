@@ -2278,6 +2278,7 @@ private fun DetectorScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
+                if (otherDeviceStatuses.isNotEmpty()) ReadingAction("Devices", onClick = { showDeviceStatuses = true })
                 ReadingAction("Themes", onClick = { showAppearance = true })
                 if (selectedTab.value == 0) ReadingAction("Demo", onClick = {
                     setupGuideIsDemo.value = true
@@ -2302,73 +2303,66 @@ private fun DetectorScreen(
             if (lowDeviceStorage) DeviceStorageWarning(Modifier.padding(top = 8.dp))
 
             if (cloudSyncStatus.value.destinationName == null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE0E0))
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            "⚠ Cloud 1 is not configured on this device yet",
-                            color = Color(0xFFC62828),
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedButton(onClick = onChooseCloudFolder) { Text("Add") }
-                    }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Cloud 1 not linked · local mode",
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ReadingAction("Add cloud", onClick = onChooseCloudFolder)
                 }
             }
 
             val freshPendingDevices = otherDeviceNotices.filterNot { it.isStale(deviceStatusClock) }
             if (freshPendingDevices.isNotEmpty()) {
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D0))
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = adaptiveStatusColor(Color(0xFFFFF3D0), Color(0xFF493A1D)),
+                        contentColor = adaptiveStatusColor(Color(0xFF795300), Color(0xFFFFE3A2))
+                    ),
+                    onClick = { showDeviceStatuses = true }
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(10.dp)) {
-                        Text(
-                            "Other devices: local changes reported",
-                            color = Color(0xFF795300),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            freshPendingDevices.joinToString("\n", limit = 3, truncated = "and others") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Other devices: local changes reported", fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelMedium)
+                            Text(freshPendingDevices.joinToString(" · ", limit = 2, truncated = "and others") {
                                 "${it.displayName}: ${it.statusLabel(deviceStatusClock)}"
-                            } + "\nYou can continue editing.",
-                            color = Color(0xFF795300),
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                            }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text("›", fontSize = 20.sp)
                     }
                 }
             }
 
-            if (otherDeviceStatuses.isNotEmpty()) {
-                TextButton(onClick = { showDeviceStatuses = !showDeviceStatuses }) {
-                    Text("Other devices (${otherDeviceStatuses.size}) " + if (showDeviceStatuses) "▴" else "▾")
-                }
-                if (showDeviceStatuses) {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+            if (showDeviceStatuses) {
+                AlertDialog(
+                    onDismissRequest = { showDeviceStatuses = false },
+                    title = { Text("Other devices") },
+                    text = {
+                        Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (otherDeviceStatuses.isEmpty()) Text("No other devices reported yet.")
                             otherDeviceStatuses.forEach { notice ->
                                 Text("${notice.displayName}: ${notice.statusLabel(deviceStatusClock)}",
-                                    style = MaterialTheme.typography.bodySmall)
+                                    style = MaterialTheme.typography.bodyMedium)
                             }
+                            Text("These notices are informational. You can continue editing here.",
+                                style = MaterialTheme.typography.bodySmall)
                         }
-                    }
-                }
+                    },
+                    confirmButton = { TextButton(onClick = { showDeviceStatuses = false }) { Text("Close") } }
+                )
             }
 
             if (cloudWriteLocked) {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE5E5))
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
                 ) {
                     Text(
                         "Read-only until the newer Cloud 1 revision is resolved. Reading, navigation and playback remain available.",
-                        color = Color(0xFFC62828),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.fillMaxWidth().padding(10.dp)
                     )
@@ -2456,7 +2450,8 @@ private fun DetectorScreen(
                     }
                     Card(
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1F3))
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer)
                     ) {
                         Column(
                             Modifier.fillMaxWidth().padding(10.dp),
@@ -2770,7 +2765,7 @@ private fun DetectorScreen(
                                                 "OneDrive. Direct phone-to-OneDrive sync requires Microsoft " +
                                                 "account/API integration.",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFF8A6D00)
+                                            color = adaptiveStatusColor(Color(0xFF8A6D00), Color(0xFFFFD466))
                                         )
                                     }
                                     Text(
@@ -2961,7 +2956,7 @@ private fun DetectorScreen(
                                         val statusColor = when (syncState) {
                                             CloudSyncManager.SyncState.FAILED -> Color(0xFFC62828)
                                             CloudSyncManager.SyncState.COMPLETED -> Color(0xFF2E7D32)
-                                            CloudSyncManager.SyncState.OFFLINE_PENDING -> Color(0xFF8A6D00)
+                                            CloudSyncManager.SyncState.OFFLINE_PENDING -> adaptiveStatusColor(Color(0xFF8A6D00), Color(0xFFFFD466))
                                             CloudSyncManager.SyncState.RECOMMENDED,
                                             CloudSyncManager.SyncState.QUEUED,
                                             CloudSyncManager.SyncState.SYNCING -> Color(0xFFD81B60)
@@ -3357,7 +3352,7 @@ private fun NoteGroupHeader(
             maxLines = 2, overflow = TextOverflow.Ellipsis
         )
         Box {
-            ReadingAction(if (selected) "✓ ⋮" else "⋮", onClick = { menu = true })
+            ReadingAction(if (selected) "✓ ⋮" else "⋮", onClick = { menu = true }, description = "Note group options")
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text(if (selected) "Clear group selection" else "Select all in group") },
                     onClick = { menu = false; onSelect() })
@@ -3468,7 +3463,8 @@ private fun SavedNoteCard(
                     }
                 }
                 if (playable) ReadingAction(if (!isPlaying) "▶ Play" else if (isPaused) "▶ Resume" else "Ⅱ Pause", onClick = onPlay)
-                ReadingAction(if (expanded) "▴" else "▾", onClick = { detailExpanded = !detailExpanded })
+                ReadingAction(if (expanded) "▴" else "▾", onClick = { detailExpanded = !detailExpanded },
+                    description = if (expanded) "Collapse note details" else "Expand note details")
             }
             if (!expanded && displaySettings.showPreview) {
                 val preview = if (note.textOnly) note.typedNote else note.transcript
@@ -3614,8 +3610,9 @@ private fun formatPlaybackTime(milliseconds: Long): String {
 
 @Composable
 private fun StatusCard(enabled: Boolean, onOpenSettings: () -> Unit) {
-    val background = if (enabled) Color(0xFFE7F4EA) else Color(0xFFFFF3E0)
-    Card(colors = CardDefaults.cardColors(containerColor = background)) {
+    val background = if (enabled) adaptiveStatusColor(Color(0xFFE7F4EA), Color(0xFF234537))
+        else adaptiveStatusColor(Color(0xFFFFF3E0), Color(0xFF493A1D))
+    Card(colors = CardDefaults.cardColors(containerColor = background, contentColor = MaterialTheme.colorScheme.onSurface)) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -3647,12 +3644,12 @@ private fun CloudDestinationStatus(
     status: CloudSyncManager.DestinationStatus
 ) {
     val (icon, color) = when (status.state) {
-        CloudSyncManager.DestinationSyncState.COMPLETED -> "✓" to Color(0xFF2E7D32)
+        CloudSyncManager.DestinationSyncState.COMPLETED -> "✓" to adaptiveStatusColor(Color(0xFF2E7D32), Color(0xFF9EE3A9))
         CloudSyncManager.DestinationSyncState.FAILED,
-        CloudSyncManager.DestinationSyncState.STORAGE_FULL -> "✕" to Color(0xFFC62828)
-        CloudSyncManager.DestinationSyncState.SYNCING -> "↥" to Color(0xFFD81B60)
-        CloudSyncManager.DestinationSyncState.QUEUED -> "…" to Color(0xFFD81B60)
-        CloudSyncManager.DestinationSyncState.PENDING -> "!" to Color(0xFF8A6D00)
+        CloudSyncManager.DestinationSyncState.STORAGE_FULL -> "✕" to adaptiveStatusColor(Color(0xFFC62828), Color(0xFFFFB4AB))
+        CloudSyncManager.DestinationSyncState.SYNCING -> "↥" to adaptiveStatusColor(Color(0xFFD81B60), Color(0xFFFFB1D0))
+        CloudSyncManager.DestinationSyncState.QUEUED -> "…" to adaptiveStatusColor(Color(0xFFD81B60), Color(0xFFFFB1D0))
+        CloudSyncManager.DestinationSyncState.PENDING -> "!" to adaptiveStatusColor(Color(0xFF8A6D00), Color(0xFFFFD466))
         CloudSyncManager.DestinationSyncState.NOT_CONFIGURED -> "○" to
             MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -3670,7 +3667,7 @@ private fun CloudDestinationStatus(
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.08f))
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
             Text(
@@ -3739,8 +3736,9 @@ private fun TranscriptionLanguageCard(
 
 @Composable
 private fun MicrophoneCard(enabled: Boolean, onRequestPermission: () -> Unit) {
-    val background = if (enabled) Color(0xFFE7F4EA) else Color(0xFFFFF3E0)
-    Card(colors = CardDefaults.cardColors(containerColor = background)) {
+    val background = if (enabled) adaptiveStatusColor(Color(0xFFE7F4EA), Color(0xFF234537))
+        else adaptiveStatusColor(Color(0xFFFFF3E0), Color(0xFF493A1D))
+    Card(colors = CardDefaults.cardColors(containerColor = background, contentColor = MaterialTheme.colorScheme.onSurface)) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
