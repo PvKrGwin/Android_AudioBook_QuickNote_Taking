@@ -42,6 +42,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Slider
@@ -1880,9 +1881,9 @@ private fun RiderNotesDesktopApp(
                             Text(
                                 "Cloud status: ${observation.message}",
                                 color = when (observation.health) {
-                                    DesktopSyncHealth.CURRENT -> Color(0xFF2E7D32)
-                                    DesktopSyncHealth.NEW_CLOUD_VERSION -> Color(0xFF1565C0)
-                                    else -> Color(0xFFB26A00)
+                                    DesktopSyncHealth.CURRENT -> pcStatusColor(Color(0xFF2E7D32), Color(0xFF9EE3A9))
+                                    DesktopSyncHealth.NEW_CLOUD_VERSION -> pcStatusColor(Color(0xFF1565C0), Color(0xFFA8D4FF))
+                                    else -> pcStatusColor(Color(0xFFB26A00), Color(0xFFFFD466))
                                 },
                                 fontSize = 12.sp
                             )
@@ -3502,7 +3503,11 @@ private fun DesktopRichTextField(
             onValueChange(next)
         },
         label = { Text(label) },
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth(),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = Color(0xFFF7F8FA), unfocusedContainerColor = Color(0xFFF7F8FA),
+            focusedTextColor = Color(0xFF172331), unfocusedTextColor = Color(0xFF172331),
+            cursorColor = Color(0xFF28536B), unfocusedLabelColor = Color(0xFF425668))
     )
     Text("Select text, then apply formatting:", fontSize = 12.sp)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -3561,7 +3566,7 @@ private fun DesktopRichTextField(
                 textColor = color
                 onValueChange(TopicRichText.apply(formattingValue(), SpanStyle(color = color)))
             }) {
-                Text(if (textColor == color) "✓ $name" else name, color = color, fontSize = 11.sp)
+                Text(if (textColor == color) "✓ $name" else name, color = pcStatusColor(color, androidx.compose.ui.graphics.lerp(color, Color.White, .70f)), fontSize = 11.sp)
             }
         }
     }
@@ -3719,7 +3724,7 @@ private fun TopicPointCard(
                                 editTextColor = color
                                 editBody = TopicRichText.apply(formattingValue(), SpanStyle(color = color))
                             }) {
-                                Text(if (editTextColor == color) "✓ $name" else name, color = color, fontSize = 11.sp)
+                                Text(if (editTextColor == color) "✓ $name" else name, color = pcStatusColor(color, androidx.compose.ui.graphics.lerp(color, Color.White, .70f)), fontSize = 11.sp)
                             }
                         }
                     }
@@ -3748,7 +3753,11 @@ private fun TopicPointCard(
                             if (!next.selection.collapsed) lastEditSelection = next.selection
                         },
                         label = { Text(if (item.type == "TEXT") "Text" else "Additional text") },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color(0xFFF7F8FA), unfocusedContainerColor = Color(0xFFF7F8FA),
+                            focusedTextColor = Color(0xFF172331), unfocusedTextColor = Color(0xFF172331),
+                            cursorColor = Color(0xFF28536B), unfocusedLabelColor = Color(0xFF425668))
                     )
                     Text("The original media transcript remains unchanged.", fontSize = 11.sp)
                     if (item.type == "ATTACHMENT") {
