@@ -4,6 +4,10 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import javax.sound.sampled.AudioFileFormat
+import javax.sound.sampled.AudioFormat
+import javax.sound.sampled.AudioInputStream
+import javax.sound.sampled.AudioSystem
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -85,6 +89,64 @@ class DesktopDeltaCloudTransportTest {
             sha256(File(cloud, DesktopDeltaCloudTransport.INDEX_FILE)),
             BackupPublisher.remoteManifestFor(zip)?.deltaIndexSha256
         )
+    }
+
+    @Test
+    fun publishedPcRecordingRemainsPlayableWhenTheEarlierTypedNoteMarkerIsMissing() {
+        val cloud = createTempDirectory("rider-pc-audio-after-text-").toFile()
+        val zip = emptyCheckpoint(cloud)
+        val media = CapturedMedia("Standalone", null, "Sync regression", null, null)
+        val typed = BackupEditor.addTypedMediaNote(BackupImporter.import(zip), media, "Earlier text note")
+        val typedNote = typed.notes.single()
+        val published = BackupPublisher.publishDetailed(typed).snapshot
+        val marker = cloudObject(cloud, requireNotNull(typedNote.audioFile))
+        assertTrue(marker.isFile)
+        val audio = microphoneRecording(cloud)
+        val recorded = BackupEditor.addRecordedMediaNote(published, media, audio, "New recording")
+        val recordedMedia = requireNotNull(recorded.notes.single { !it.textOnly }.audioFile)
+        val synced = BackupPublisher.publishDetailed(recorded).snapshot
+        val publishedAudio = cloudObject(cloud, recordedMedia)
+        publishedAudio.writeBytes(ByteArray(audio.length().toInt()))
+        assertEquals(audio.length(), publishedAudio.length())
+
+        BackupPublisher.publishDetailed(synced)
+        assertEquals(sha256(audio), sha256(publishedAudio))
+        assertTrue(marker.delete())
+
+        val restored = BackupImporter.import(zip)
+        val textNote = restored.notes.single { it.textOnly }
+        assertEquals("Earlier text note", textNote.typedNote)
+        val restoredMarker = requireNotNull(textNote.audioFile)
+        assertTrue(restoredMarker.isFile)
+        assertEquals(0L, restoredMarker.length())
+        assertEquals(sha256(audio), sha256(requireNotNull(restored.notes.single { !it.textOnly }.audioFile)))
+    }
+
+    @Test
+    fun anExistingMirrorReportsFailureWhenBothFoldersLackTheRecording() {
+        val root = createTempDirectory("rider-incomplete-recording-mirror-").toFile()
+        val primary = File(root, "primary").apply { mkdirs() }
+        val secondary = File(root, "secondary").apply { mkdirs() }
+        val zip = emptyCheckpoint(primary)
+        val secondaryZip = File(secondary, zip.name)
+        val snapshot = BackupImporter.import(zip)
+        val baseline = SyncManifestCodec.next(snapshot.syncManifest)
+        val audio = microphoneRecording(root)
+        val updated = BackupEditor.addRecordedMediaNote(
+            snapshot, CapturedMedia("Standalone", null, "New audio", null, null), audio, ""
+        )
+        val entries = DesktopDeltaJournal.reconcile(updated)
+        val revision = SyncManifestCodec.next(baseline)
+        assertTrue(DesktopDeltaCloudTransport.publish(updated, entries, revision, secondaryZip).secondaryMirrored)
+        val oldSecondaryIndex = File(secondary, DesktopDeltaCloudTransport.INDEX_FILE).readText()
+        assertTrue(cloudObject(primary, audio).delete())
+        assertTrue(cloudObject(secondary, audio).delete())
+
+        val attempt = DesktopDeltaCloudTransport.publish(updated, entries, revision, secondaryZip, primaryAlreadyCurrent = true)
+        assertFalse(attempt.secondaryMirrored)
+        assertTrue(requireNotNull(attempt.secondaryError).contains(".wav"))
+        assertEquals(revision.revisionId, BackupPublisher.remoteManifestFor(secondaryZip)?.revisionId)
+        assertEquals(oldSecondaryIndex, File(secondary, DesktopDeltaCloudTransport.INDEX_FILE).readText())
     }
 
     @Test
@@ -223,6 +285,23 @@ class DesktopDeltaCloudTransportTest {
     private fun sha256(file: File): String = MessageDigest.getInstance("SHA-256")
         .digest(file.readBytes())
         .joinToString("") { "%02x".format(it) }
+
+    private fun cloudObject(root: File, source: File): File =
+        File(root, "${DesktopDeltaCloudTransport.OBJECT_DIRECTORY}/${sha256(source)}.${source.extension}")
+
+    private fun microphoneRecording(root: File): File = File(root, "microphone.wav").also { wave ->
+        val samples = ByteArray(64) { it.toByte() }
+        val format = AudioFormat(44_100f, 16, 1, true, false)
+        AudioInputStream(samples.inputStream(), format, (samples.size / format.frameSize).toLong()).use {
+            AudioSystem.write(it, AudioFileFormat.Type.WAVE, wave)
+        }
+    }
+
+    private fun emptyCheckpoint(root: File): File = File(root, "RiderNotes_Full_Backup.zip").also { zip ->
+        ZipOutputStream(zip.outputStream()).use {
+            it.entry("library.json", """{"version":2,"groups":[],"items":[],"placements":[],"colorLegend":{}}""")
+        }
+    }
 
     private fun ZipOutputStream.entry(path: String, content: String) {
         putNextEntry(ZipEntry(path))

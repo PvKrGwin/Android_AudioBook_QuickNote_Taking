@@ -41,12 +41,7 @@ object BackupPublisher {
         } else {
             SyncManifestCodec.next(forceAgainstRemote ?: snapshot.syncManifest).copy(
                 deltaIndexSha256 = DesktopDeltaJournal.publishedIndexHash(entries)
-            ).also { next ->
-                SyncManifestCodec.write(
-                    File(snapshot.extractedRoot, SyncManifestCodec.FILE_NAME),
-                    next
-                )
-            }
+            )
         }
         val source = snapshot.sourceZip.absoluteFile
         val deltaResult = DesktopDeltaCloudTransport.publish(
@@ -56,6 +51,9 @@ object BackupPublisher {
             secondaryZip = DesktopDeviceIdentity.secondaryBackupPath()?.let(::File),
             primaryAlreadyCurrent = effectiveSecondaryOnly
         )
+        if (!effectiveSecondaryOnly) {
+            SyncManifestCodec.write(File(snapshot.extractedRoot, SyncManifestCodec.FILE_NAME), manifest)
+        }
         DesktopDeltaJournal.write(
             File(snapshot.extractedRoot, DesktopDeltaJournal.FILE_NAME),
             entries.map { it.copy(pendingUpload = false) }

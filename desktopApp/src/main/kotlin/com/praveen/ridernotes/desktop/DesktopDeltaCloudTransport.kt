@@ -1,6 +1,8 @@
 package com.praveen.ridernotes.desktop
 
 import com.praveen.ridernotes.common.CloudStorageFailure
+import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.isPcTextNoteMarker
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -72,8 +74,7 @@ object DesktopDeltaCloudTransport {
                     secondaryRoot = secondaryRoot,
                     secondaryZip = targetZip,
                     entries = canonical,
-                    manifest = manifest,
-                    verifyCompleteMirror = secondaryRepaired
+                    manifest = manifest
                 )
                 secondaryRepaired = secondaryRepaired || repairedObjects
             }
@@ -179,9 +180,9 @@ object DesktopDeltaCloudTransport {
             val revision = entry.revision
             revision.operation == DeltaOperation.UPSERT &&
                 revision.sha256 != null && revision.relativePath != null &&
-                !File(objects, objectName(revision)).let { it.isFile && it.length() == revision.sizeBytes }
+                !objectMatches(File(objects, objectName(revision)), revision)
         }
-        val checkpointRevisions = checkpointRevisionIds(snapshot.sourceZip, missingObjects, pendingOnly = false)
+        val checkpointRevisions = checkpointRevisionIds(snapshot.sourceZip, missingObjects.map { it.revision })
         var uploaded = 0
         missingObjects.forEach { entry ->
             val revision = entry.revision
@@ -210,14 +211,11 @@ object DesktopDeltaCloudTransport {
         secondaryRoot: File,
         secondaryZip: File,
         entries: List<DesktopDeltaJournal.Entry>,
-        manifest: SyncManifest,
-        verifyCompleteMirror: Boolean
+        manifest: SyncManifest
     ): Boolean {
         val primaryObjects = File(primaryRoot, OBJECT_DIRECTORY)
         val secondaryObjects = File(secondaryRoot, OBJECT_DIRECTORY).apply { mkdirs() }
-        val checkpointRevisionIds = if (verifyCompleteMirror) {
-            checkpointRevisionIds(secondaryZip, entries, pendingOnly = false)
-        } else emptySet()
+        val missing = mutableListOf<DeltaEntityRevision>()
         var repairedObjects = false
         entries.map(DesktopDeltaJournal.Entry::revision)
             .filter {
@@ -228,19 +226,19 @@ object DesktopDeltaCloudTransport {
                 val name = objectName(revision)
                 val target = File(secondaryObjects, name)
                 val source = File(primaryObjects, name)
-                val targetValid = objectMatches(target, revision)
-                if (!targetValid && objectMatches(source, revision)) {
+                if (objectMatches(target, revision)) return@forEach
+                if (objectMatches(source, revision)) {
                     writeCloudObject(source, secondaryObjects, revision)
                     repairedObjects = true
-                } else if (verifyCompleteMirror &&
-                    !targetValid && revision.revisionId !in checkpointRevisionIds
-                ) {
-                    error(
-                        "Cloud 1 recovery data is incomplete for ${revision.relativePath}; " +
-                            "Cloud 2 was left marked failed"
-                    )
+                } else if (!revision.isTextNoteMarker()) {
+                    missing += revision
                 }
             }
+        val inCheckpoint = checkpointRevisionIds(secondaryZip, missing)
+        val unavailable = missing.firstOrNull { it.revisionId !in inCheckpoint }
+        check(unavailable == null) {
+            "Cloud 2 cannot mirror ${unavailable?.relativePath} until matching file bytes are available."
+        }
         DesktopDeltaJournal.write(File(secondaryRoot, INDEX_FILE), entries)
         writeRemoteState(secondaryRoot, manifest, entries)
         return repairedObjects
@@ -293,10 +291,14 @@ object DesktopDeltaCloudTransport {
             } else if (DesktopMediaStorage.isEvicted(zipFile, revision)) {
                 target.delete()
             } else {
-                val source = File(objects, objectName(revision))
                 if (objectMatches(target, revision)) {
                     return@forEach
                 }
+                if (revision.isTextNoteMarker()) {
+                    DeviceStorage.writeAtomically(target, 0L) {}
+                    return@forEach
+                }
+                val source = File(objects, objectName(revision))
                 require(source.isFile) { "Cloud delta object is missing for ${revision.entityId}" }
                 target.parentFile?.mkdirs()
                 source.copyTo(target, overwrite = true)
@@ -314,14 +316,11 @@ object DesktopDeltaCloudTransport {
 
     private fun checkpointRevisionIds(
         zip: File,
-        entries: List<DesktopDeltaJournal.Entry>,
-        pendingOnly: Boolean = true
+        revisions: List<DeltaEntityRevision>
     ): Set<String> {
-        if (entries.isEmpty() || !zip.isFile) return emptySet()
+        if (revisions.isEmpty() || !zip.isFile) return emptySet()
         return ZipFile(zip).use { archive ->
-            entries.asSequence()
-                .filter { !pendingOnly || it.pendingUpload }
-                .map(DesktopDeltaJournal.Entry::revision)
+            revisions.asSequence()
                 .filter { revision ->
                     val relativePath = revision.relativePath ?: return@filter false
                     val expectedHash = revision.sha256 ?: return@filter false
@@ -354,6 +353,9 @@ object DesktopDeltaCloudTransport {
     private fun objectMatches(file: File, revision: DeltaEntityRevision): Boolean =
         file.isFile && file.length() == revision.sizeBytes &&
             DeltaContentHash.sha256(file) == revision.sha256
+
+    private fun DeltaEntityRevision.isTextNoteMarker(): Boolean =
+        kind == DeltaEntityKind.RECORDING_AUDIO && isPcTextNoteMarker(relativePath, sizeBytes, sha256)
 
     private fun writeCloudObject(source: File, objects: File, revision: DeltaEntityRevision) {
         require(revision.sha256?.matches(Regex("[0-9a-f]{64}")) == true) { "Invalid cloud object checksum." }

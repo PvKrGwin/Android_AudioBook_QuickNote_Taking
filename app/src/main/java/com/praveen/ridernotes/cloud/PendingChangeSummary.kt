@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.cloud
 
+import com.praveen.ridernotes.common.isPcTextNoteMarker
 import android.content.Context
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import com.praveen.ridernotes.topics.TopicLibraryRepository
@@ -105,6 +106,9 @@ object PendingChangeSummaryBuilder {
 
         pending.forEach { entry ->
             val revision = entry.revision
+            if (revision.kind == DeltaEntityKind.RECORDING_AUDIO &&
+                isPcTextNoteMarker(revision.relativePath, revision.sizeBytes, revision.sha256)
+            ) return@forEach
             when (revision.kind) {
                 DeltaEntityKind.RECORDING_AUDIO,
                 DeltaEntityKind.RECORDING_METADATA,

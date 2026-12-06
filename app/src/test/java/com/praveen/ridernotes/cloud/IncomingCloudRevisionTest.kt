@@ -6,9 +6,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class IncomingCloudRevisionTest {
+    @get:Rule val folder = TemporaryFolder()
+
     private val pcRecording = DeltaChangeJournal.Entry(
         DeltaEntityRevision(
             entityId = "recording-audio:RiderPCRecording_1234",
@@ -59,6 +63,40 @@ class IncomingCloudRevisionTest {
         assertFalse(DeltaCloudTransport.copyMatchingObject(
             audio.inputStream(), ByteArrayOutputStream(), revision.copy(sizeBytes = revision.sizeBytes!! + 1)
         ))
+    }
+
+    @Test
+    fun publishedPcTextNoteMarkerIsRebuiltWithoutAnyCloudOrPhoneCopy() {
+        val marker = pcRecording.revision.copy(
+            entityId = "recording-audio:RiderTextNote_1796514862758_96413278",
+            relativePath = "recordings/RiderTextNote_1796514862758_96413278.m4a",
+            sizeBytes = 0L,
+            sha256 = DeltaContentHash.sha256("")
+        )
+        val target = folder.newFile("typed-note.m4a").apply { writeText("stale") }
+
+        assertTrue(DeltaCloudTransport.restoreRecordingLocally(target, marker, local = null))
+        assertEquals(0L, target.length())
+        assertFalse(DeltaCloudTransport.restoreRecordingLocally(target, marker.copy(sha256 = "wrong"), null))
+        assertFalse(DeltaCloudTransport.restoreRecordingLocally(
+            target, marker.copy(relativePath = pcRecording.revision.relativePath), null
+        ))
+    }
+
+    @Test
+    fun phoneReusesOnlyMatchingLocalAudioWhenPreparingTheCloudMerge() {
+        val local = folder.newFile("local.wav").apply { writeText("correct WAV") }
+        val target = folder.newFile("staged.wav").apply { writeText("checkpoint version") }
+        val revision = pcRecording.revision.copy(
+            sizeBytes = local.length(), sha256 = DeltaContentHash.sha256(local)
+        )
+
+        assertTrue(DeltaCloudTransport.restoreRecordingLocally(target, revision, local))
+        assertArrayEquals(local.readBytes(), target.readBytes())
+        local.writeText("changed WAV")
+        assertEquals(revision.sizeBytes, local.length())
+        assertFalse(DeltaCloudTransport.restoreRecordingLocally(target, revision, local))
+        assertEquals("correct WAV", target.readText())
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.cloud
 
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.isPcTextNoteMarker
 
 import android.content.Context
 import android.net.Uri
@@ -286,12 +287,12 @@ object DeltaCloudTransport {
                 target.delete()
                 return@forEach
             }
-            if (target.isFile &&
-                target.length() == revision.sizeBytes &&
-                DeltaContentHash.sha256(target) == revision.sha256
-            ) {
+            if (objectMatches(target, revision)) {
                 return@forEach
             }
+            if (revision.kind == DeltaEntityKind.RECORDING_AUDIO &&
+                restoreRecordingLocally(target, revision, localFile(context, revision))
+            ) return@forEach
             val selected = downloadedRecordings[path].takeIf {
                 revision.kind == DeltaEntityKind.RECORDING_AUDIO
             }
@@ -308,6 +309,31 @@ object DeltaCloudTransport {
             }
         }
     }
+
+    internal fun restoreRecordingLocally(target: File, revision: DeltaEntityRevision, local: File?): Boolean {
+        if (isPcTextNoteMarker(revision.relativePath, revision.sizeBytes, revision.sha256)) {
+            DeviceStorage.writeAtomically(target, 0L) {}
+            return true
+        }
+        if (local == null || !local.isFile || local.length() != revision.sizeBytes) return false
+        // Verify the exact bytes staged for restore in case the local recording changes during this copy.
+        return try {
+            DeviceStorage.writeAtomically(target, revision.sizeBytes) { output ->
+                local.inputStream().use { input ->
+                    if (!copyMatchingObject(input, output, revision)) throw LocalRecordingMismatch()
+                }
+            }
+            true
+        } catch (_: LocalRecordingMismatch) {
+            false
+        }
+    }
+
+    private class LocalRecordingMismatch : IOException()
+
+    private fun objectMatches(file: File, revision: DeltaEntityRevision): Boolean =
+        file.isFile && file.length() == revision.sizeBytes &&
+            DeltaContentHash.sha256(file) == revision.sha256
 
     private fun findPublishedObject(
         context: Context,
