@@ -1,0 +1,437 @@
+package com.praveen.ridernotes.appearance
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import kotlin.math.*
+import kotlin.random.Random
+
+/** Private, bounded local artwork; no cloud writes or image permission needed after import. */
+object PersonalArtwork {
+    fun file(context: Context): File = File(context.noBackupFilesDir, "rider_m17_artwork.jpg")
+
+    fun import(context: Context, uri: Uri) {
+        val target = file(context)
+        target.parentFile?.mkdirs()
+        val tmp = File.createTempFile("rider-art-", ".jpg", target.parentFile)
+        var bitmap: Bitmap? = null
+        try {
+            bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+                val w = info.size.width
+                val h = info.size.height
+                require(w > 0 && h > 0)
+                val scale = min(1.0, 1800.0 / max(w, h))
+                decoder.setTargetSize(max(1, (w * scale).toInt()), max(1, (h * scale).toInt()))
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            val decoded = requireNotNull(bitmap)
+            tmp.outputStream().use { require(decoded.compress(Bitmap.CompressFormat.JPEG, 91, it)) }
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } finally {
+            bitmap?.recycle()
+            tmp.delete()
+        }
+    }
+}
+
+@Composable
+fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier, revision: Long = 0L) {
+    val context = LocalContext.current
+    val custom = produceState<Bitmap?>(null, theme.id, revision) {
+        value = if (theme.motif == ArtMotif.CUSTOM) withContext(Dispatchers.IO) {
+            runCatching { BitmapFactory.decodeFile(PersonalArtwork.file(context).absolutePath) }.getOrNull()
+        } else null
+    }.value
+    Box(modifier.background(Color(theme.base))) {
+        if (theme.hasArtwork) {
+            if (custom != null) {
+                Image(custom.asImageBitmap(), contentDescription = null,
+                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                Canvas(Modifier.fillMaxSize()) { paintTheme(theme) }
+            }
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = ThemeCatalog.scrimAlpha(strength))))
+        }
+    }
+}
+
+private fun DrawScope.paintTheme(theme: ArtTheme) {
+    val w = size.width
+    val h = size.height
+    val s = min(w, h)
+    if (s <= 0f) return
+    val center = Offset(w * .54f, h * .48f)
+    val a = Color(theme.accent)
+    val b = Color(theme.highlight)
+    val base = Color(theme.base)
+    val rng = Random(theme.id.hashCode())
+    fun pos(angle: Float, radius: Float, origin: Offset = center): Offset =
+        origin + Offset(cos(angle) * radius, sin(angle) * radius)
+    fun stroke(width: Float = .0025f) = Stroke(max(1f, s * width))
+    fun line(x1: Float, y1: Float, x2: Float, y2: Float, color: Color = a, width: Float = .003f) =
+        drawLine(color, Offset(x1, y1), Offset(x2, y2), s * width, StrokeCap.Round)
+    fun halo(origin: Offset, r: Float, color: Color) {
+        drawCircle(Brush.radialGradient(listOf(color.copy(alpha = .8f), color.copy(alpha = .2f),
+            Color.Transparent), center = origin, radius = r), r, origin)
+    }
+    fun ellipse(origin: Offset, rx: Float, ry: Float, color: Color, width: Float = .002f) =
+        drawOval(color, Offset(origin.x - rx, origin.y - ry), Size(rx * 2, ry * 2), style = stroke(width))
+    fun wave(origin: Offset, amplitude: Float, cycles: Float, phase: Float, color: Color, width: Float = .003f) {
+        val path = Path()
+        for (i in 0..180) {
+            val f = i / 180f
+            val point = Offset(origin.x + (f - .5f) * s * 1.15f,
+                origin.y + sin(f * cycles * 2f * PI.toFloat() + phase) * amplitude)
+            if (i == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
+        }
+        drawPath(path, color, style = stroke(width))
+    }
+    fun petal(origin: Offset, radius: Float, angle: Float, color: Color) {
+        rotate(angle * 180f / PI.toFloat(), origin) {
+            val path = Path().apply {
+                moveTo(origin.x, origin.y)
+                cubicTo(origin.x + radius * .43f, origin.y - radius * .52f,
+                    origin.x + radius * .85f, origin.y - radius * .36f, origin.x + radius, origin.y)
+                cubicTo(origin.x + radius * .85f, origin.y + radius * .36f,
+                    origin.x + radius * .43f, origin.y + radius * .52f, origin.x, origin.y)
+                close()
+            }
+            drawPath(path, color.copy(alpha = .15f))
+            drawPath(path, color.copy(alpha = .78f), style = stroke())
+        }
+    }
+    fun mandala(origin: Offset, radius: Float, count: Int) {
+        for (j in 1..4) {
+            val r = radius * j / 4f
+            drawCircle(a.copy(alpha = .55f), r, origin, style = stroke())
+            for (i in 0 until count) {
+                val angle = 2f * PI.toFloat() * i / count + j * .13f
+                petal(origin, r, angle, if (j % 2 == 0) b else a)
+            }
+        }
+        drawCircle(b, radius * .055f, origin)
+    }
+    fun lotus(origin: Offset, radius: Float) {
+        for (j in 0..2) for (i in 0..8) {
+            val angle = -PI.toFloat() + i * PI.toFloat() / 8f
+            petal(origin, radius * (1f - .18f * j), angle, if (j == 1) a else b)
+        }
+        ellipse(origin, radius, radius * .12f, b, .004f)
+    }
+    fun orbit(origin: Offset, radius: Float, count: Int = 5) {
+        for (j in 0 until count) {
+            rotate(j * 180f / count, origin) {
+                ellipse(origin, radius, radius * (.22f + .035f * j), a.copy(alpha = .72f), .003f)
+                drawCircle(b, s * .012f, origin + Offset(radius * .84f, radius * .12f))
+            }
+        }
+        halo(origin, radius * .43f, b)
+        drawCircle(b, s * .028f, origin)
+    }
+    fun contourGrid(origin: Offset) {
+        for (i in -9..9) {
+            val p = Path()
+            for (j in 0..60) {
+                val x = (j / 60f - .5f) * w
+                val yy = i * h / 21f + .13f * h * exp(-x * x / (s * s * .06f)) *
+                    (1f - abs(i) / 10f)
+                if (j == 0) p.moveTo(origin.x + x, origin.y + yy) else p.lineTo(origin.x + x, origin.y + yy)
+            }
+            drawPath(p, a.copy(alpha = .5f), style = stroke(.0018f))
+        }
+        for (i in -7..7) {
+            line(origin.x + i * w / 15f, h * .10f, origin.x + i * w / 15f, h * .92f, a.copy(alpha = .26f), .0015f)
+        }
+    }
+
+    drawRect(Brush.verticalGradient(listOf(base, a.copy(alpha = .42f), base, b.copy(alpha = .26f), base)))
+    halo(Offset(w * .82f, h * .23f), s * .8f, a.copy(alpha = .55f))
+    halo(Offset(w * .15f, h * .82f), s * .62f, b.copy(alpha = .38f))
+    for (i in 0 until 150) {
+        val point = Offset(rng.nextFloat() * w, rng.nextFloat() * h)
+        val r = (.0015f + rng.nextFloat() * .004f) * s
+        drawCircle((if (i % 7 == 0) b else a).copy(alpha = .2f + rng.nextFloat() * .7f), r, point)
+        if (i % 19 == 0) {
+            line(point.x - r * 2, point.y, point.x + r * 2, point.y, b.copy(alpha = .6f), .0015f)
+            line(point.x, point.y - r * 2, point.x, point.y + r * 2, b.copy(alpha = .6f), .0015f)
+        }
+    }
+
+    when (theme.motif) {
+        ArtMotif.NEBULA -> {
+            for (i in 0..340) {
+                val angle = i * .12f
+                val radius = s * (.025f + i / 340f * .57f)
+                val p = center + Offset(cos(angle) * radius, sin(angle) * radius * .61f)
+                drawCircle((if (i % 3 == 0) b else a).copy(alpha = .18f + rng.nextFloat() * .5f),
+                    s * (.003f + rng.nextFloat() * .018f), p)
+            }
+            halo(center, s * .18f, b)
+        }
+        ArtMotif.STARS -> {
+            val points = List(12) { Offset(w * (.1f + .8f * rng.nextFloat()), h * (.15f + .7f * rng.nextFloat())) }
+            points.zipWithNext().forEach { (p, q) -> drawLine(a.copy(alpha = .55f), p, q, s * .002f) }
+            points.forEach { halo(it, s * .045f, b); drawCircle(b, s * .009f, it) }
+        }
+        ArtMotif.PLANET, ArtMotif.SOLAR, ArtMotif.STAR_CORE -> {
+            val r = s * .29f
+            halo(center, r * 1.9f, b)
+            drawCircle(Brush.radialGradient(listOf(b, a, base), center = center - Offset(r * .25f, r * .3f),
+                radius = r * 1.5f), r, center)
+            if (theme.motif == ArtMotif.PLANET) {
+                rotate(-24f, center) { for (i in 0..9) ellipse(center, r * (1.3f + i * .085f),
+                    r * (.22f + .025f * i), b.copy(alpha = .5f), .003f) }
+                drawCircle(a, r * .15f, center + Offset(-r * 1.35f, -r * .94f))
+            } else {
+                for (i in 0..95) {
+                    val angle = i * 2f * PI.toFloat() / 96f
+                    drawLine(b.copy(alpha = .38f), pos(angle, r), pos(angle + .045f, r * (1.16f + rng.nextFloat() * .65f)),
+                        s * .003f)
+                }
+                for (i in 1..5) ellipse(center, r * (.3f + i * .13f), r * (.3f + i * .13f), b.copy(alpha = .45f))
+            }
+        }
+        ArtMotif.SKY -> {
+            for (j in 0..4) {
+                val path = Path().apply {
+                    moveTo(0f, h)
+                    lineTo(0f, h * (.60f + .07f * j))
+                    for (i in 0..12) {
+                        val x = w * i / 12f
+                        val y = h * (.65f + .065f * j) - s * rng.nextFloat() * .15f
+                        lineTo(x, y)
+                    }
+                    lineTo(w, h); close()
+                }
+                drawPath(path, base.copy(alpha = .3f + j * .14f))
+            }
+            halo(Offset(w * .7f, h * .32f), s * .25f, b)
+        }
+        ArtMotif.SPECTRUM -> {
+            val p = center - Offset(s * .12f, 0f)
+            val prism = Path().apply {
+                moveTo(p.x, p.y - s * .23f); lineTo(p.x - s * .21f, p.y + s * .17f)
+                lineTo(p.x + s * .21f, p.y + s * .17f); close()
+            }
+            drawPath(prism, a.copy(alpha = .20f)); drawPath(prism, b, style = stroke(.005f))
+            line(0f, p.y + s * .02f, p.x - s * .08f, p.y, Color.White, .008f)
+            val hues = listOf(0xFFFF7979L, 0xFFFFBF64L, 0xFFFFF19BL, 0xFF91F5B1L, 0xFF7CD8FFL, 0xFFA8A4FFL, 0xFFE6A5FFL)
+            hues.forEachIndexed { i, col ->
+                line(p.x + s * .10f, p.y + s * .04f, w, p.y + (i - 3) * s * .085f, Color(col), .010f)
+            }
+            for (i in 0..5) wave(Offset(w * .5f, h * (.73f + .027f * i)), s * .028f, 3f, i * .5f, a.copy(alpha = .55f))
+        }
+        ArtMotif.DNA -> {
+            val c = center.x
+            val amp = s * .21f
+            val first = Path(); val second = Path()
+            for (i in 0..200) {
+                val t = i / 200f
+                val y = h * (.13f + t * .74f)
+                val x = sin(t * PI.toFloat() * 7f) * amp
+                if (i == 0) { first.moveTo(c + x, y); second.moveTo(c - x, y) }
+                else { first.lineTo(c + x, y); second.lineTo(c - x, y) }
+                if (i % 8 == 0) {
+                    line(c - x, y, c + x, y, b.copy(alpha = .76f), .006f)
+                    drawCircle(b, s * .014f, Offset(c - x, y))
+                    drawCircle(a, s * .014f, Offset(c + x, y))
+                }
+            }
+            drawPath(first, a, style = stroke(.012f)); drawPath(second, b, style = stroke(.012f))
+        }
+        ArtMotif.RIBOSOME -> {
+            val points = List(50) { pos(rng.nextFloat() * 2f * PI.toFloat(), s * (.08f + rng.nextFloat() * .28f)) }
+            points.forEachIndexed { i, p ->
+                points.drop(i + 1).take(4).forEach { q -> drawLine(a.copy(alpha = .30f), p, q, s * .002f) }
+                drawCircle(if (i % 3 == 0) b else a, s * (.014f + rng.nextFloat() * .026f), p)
+            }
+            wave(center + Offset(0f, s * .36f), s * .05f, 5f, 0f, b, .008f)
+        }
+        ArtMotif.RADIO, ArtMotif.COIL -> {
+            for (i in 0..9) {
+                val r = s * (.05f + i * .055f)
+                ellipse(center, r, r * .75f, a.copy(alpha = .75f - i * .045f), .004f)
+            }
+            for (i in 0..4) wave(center + Offset(0f, s * (.35f + .04f * i)), s * .045f, 4f, i * .5f, b, .004f)
+            line(center.x, center.y - s * .26f, center.x, center.y + s * .28f, b, .009f)
+            halo(center, s * .12f, b)
+        }
+        ArtMotif.ATOM, ArtMotif.ORBIT, ArtMotif.GRAVITY -> {
+            if (theme.motif == ArtMotif.GRAVITY) contourGrid(center)
+            orbit(center, s * .36f)
+            for (i in 0..3) drawCircle(a.copy(alpha = .36f), s * (.17f + i * .13f), center, style = stroke())
+        }
+        ArtMotif.WAVE, ArtMotif.QUANTUM -> {
+            for (j in 0..12) wave(center + Offset(0f, (j - 6) * s * .072f), s * (.045f + j * .003f),
+                2.5f + j * .13f, j * .56f, if (j % 3 == 0) b.copy(alpha = .75f) else a.copy(alpha = .52f))
+            halo(center, s * .22f, b)
+        }
+        ArtMotif.RELATIVITY -> { contourGrid(center); halo(center, s * .24f, b); orbit(center, s * .18f, 3) }
+        ArtMotif.ROCKET, ArtMotif.BLUEPRINT -> {
+            contourGrid(center)
+            val r = s * .31f
+            val p = Path().apply {
+                moveTo(center.x, center.y - r * 1.4f)
+                quadraticBezierTo(center.x + r * .45f, center.y - r * .6f, center.x + r * .27f, center.y + r * .55f)
+                lineTo(center.x + r * .66f, center.y + r * 1.1f); lineTo(center.x + r * .18f, center.y + r * .78f)
+                lineTo(center.x - r * .18f, center.y + r * .78f); lineTo(center.x - r * .66f, center.y + r * 1.1f)
+                lineTo(center.x - r * .27f, center.y + r * .55f)
+                quadraticBezierTo(center.x - r * .45f, center.y - r * .6f, center.x, center.y - r * 1.4f); close()
+            }
+            if (theme.motif == ArtMotif.ROCKET) {
+                drawPath(p, a.copy(alpha = .42f)); drawPath(p, b, style = stroke(.005f))
+                drawCircle(b, r * .14f, center - Offset(0f, r * .25f))
+                halo(center + Offset(0f, r), r * .8f, b)
+            } else {
+                drawCircle(b, r, center, style = stroke(.004f))
+                drawRect(a.copy(alpha = .7f), center - Offset(r * .75f, r * .75f), Size(r * 1.5f, r * 1.5f), style = stroke())
+                for (i in 0..11) drawLine(b.copy(alpha = .55f), center, pos(i * PI.toFloat() / 6f, r), s * .002f)
+            }
+        }
+        ArtMotif.NUMBER, ArtMotif.GEOMETRY -> {
+            contourGrid(center)
+            for (i in 0..7) {
+                val r = s * (.08f + .047f * i)
+                val sides = 3 + i
+                val p = Path()
+                for (j in 0 until sides) {
+                    val pt = pos(j * 2f * PI.toFloat() / sides + i * .23f, r)
+                    if (j == 0) p.moveTo(pt.x, pt.y) else p.lineTo(pt.x, pt.y)
+                }
+                p.close(); drawPath(p, if (i % 2 == 0) a else b, style = stroke(.003f))
+            }
+        }
+        ArtMotif.MANDALA, ArtMotif.COSMIC_FORM -> {
+            mandala(center, s * .46f, if (theme.motif == ArtMotif.COSMIC_FORM) 16 else 12)
+            lotus(center + Offset(0f, s * .48f), s * .32f)
+            if (theme.motif == ArtMotif.COSMIC_FORM) for (i in 0..7) {
+                val p = pos(i * PI.toFloat() / 4f, s * .36f)
+                halo(p, s * .09f, b); mandala(p, s * .07f, 8)
+            }
+        }
+        ArtMotif.CONCH -> {
+            mandala(center, s * .38f, 8)
+            val path = Path()
+            for (i in 0..200) {
+                val t = i / 200f
+                val angle = t * 5f * PI.toFloat()
+                val p = pos(angle, s * (.02f + t * .32f), center - Offset(0f, s * .03f))
+                if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+            }
+            drawPath(path, b, style = stroke(.011f))
+            lotus(center + Offset(0f, s * .49f), s * .32f)
+        }
+        ArtMotif.FLUTE -> {
+            for (i in 0..10) {
+                rotate(-40f + i * 8f, center) {
+                    ellipse(center - Offset(0f, s * .15f), s * .11f, s * .36f, a.copy(alpha = .64f), .005f)
+                    drawOval(a.copy(alpha = .25f), center - Offset(s * .065f, s * .37f), Size(s * .13f, s * .21f))
+                    ellipse(center - Offset(0f, s * .25f), s * .05f, s * .10f, b, .005f)
+                }
+            }
+            rotate(-26f, center) {
+                line(center.x - s * .39f, center.y + s * .19f, center.x + s * .39f, center.y + s * .19f, b, .03f)
+                for (i in 0..6) drawCircle(base, s * .009f, Offset(center.x + (i - 3) * s * .085f, center.y + s * .19f))
+            }
+        }
+        ArtMotif.BOW -> {
+            mandala(center, s * .42f, 12)
+            val p = Path().apply {
+                moveTo(center.x - s * .14f, center.y - s * .42f)
+                cubicTo(center.x + s * .44f, center.y - s * .20f, center.x + s * .44f, center.y + s * .20f,
+                    center.x - s * .14f, center.y + s * .42f)
+            }
+            drawPath(p, b, style = stroke(.012f))
+            line(center.x - s * .14f, center.y - s * .42f, center.x - s * .14f, center.y + s * .42f, a, .004f)
+            line(center.x - s * .38f, center.y, center.x + s * .42f, center.y, b, .006f)
+            lotus(center + Offset(0f, s * .51f), s * .25f)
+        }
+        ArtMotif.ELEPHANT, ArtMotif.LION -> {
+            mandala(center, s * .45f, if (theme.motif == ArtMotif.LION) 18 else 10)
+            val r = s * .20f
+            val head = Path().apply {
+                moveTo(center.x - r, center.y + r * .45f)
+                cubicTo(center.x - r * 1.1f, center.y - r * 1.6f, center.x + r * 1.1f, center.y - r * 1.6f,
+                    center.x + r, center.y + r * .45f)
+                quadraticBezierTo(center.x, center.y + r * 1.4f, center.x - r, center.y + r * .45f)
+            }
+            drawPath(head, b.copy(alpha = .7f), style = stroke(.008f))
+            if (theme.motif == ArtMotif.ELEPHANT) {
+                ellipse(center - Offset(r, 0f), r * .62f, r * .83f, b, .008f)
+                ellipse(center + Offset(r, 0f), r * .62f, r * .83f, b, .008f)
+                val trunk = Path().apply {
+                    moveTo(center.x, center.y)
+                    cubicTo(center.x - r * .30f, center.y + r * .6f, center.x - r * .4f, center.y + r * 1.5f,
+                        center.x + r * .65f, center.y + r * 1.25f)
+                }
+                drawPath(trunk, b, style = stroke(.014f))
+            } else {
+                for (i in 0..20) petal(center, s * .33f, i * 2f * PI.toFloat() / 21f, b)
+                drawPath(head, b, style = stroke(.01f))
+            }
+            lotus(center + Offset(0f, s * .52f), s * .30f)
+        }
+        ArtMotif.TEMPLE, ArtMotif.MANUSCRIPT, ArtMotif.MEDITATION, ArtMotif.LOTUS -> {
+            mandala(center - Offset(0f, s * .15f), s * .35f, 12)
+            if (theme.motif == ArtMotif.TEMPLE) {
+                for (i in 0..6) {
+                    val half = s * (.32f - i * .04f)
+                    val top = center.y + s * .30f - i * s * .085f
+                    val p = Path().apply {
+                        moveTo(center.x - half, top + s * .07f); lineTo(center.x - half * .8f, top)
+                        lineTo(center.x + half * .8f, top); lineTo(center.x + half, top + s * .07f); close()
+                    }
+                    drawPath(p, a.copy(alpha = .34f)); drawPath(p, b, style = stroke())
+                }
+            } else if (theme.motif == ArtMotif.MANUSCRIPT) {
+                for (i in 0..10) {
+                    val y = center.y + s * (.07f + i * .035f)
+                    line(center.x - s * .38f, y, center.x + s * .38f, y, b.copy(alpha = .6f), .0025f)
+                    for (j in 0..8) ellipse(Offset(center.x + (j - 4) * s * .077f, y), s * .021f, s * .01f, a, .002f)
+                }
+            } else {
+                drawCircle(b, s * .045f, center - Offset(0f, s * .03f))
+                val body = Path().apply {
+                    moveTo(center.x, center.y + s * .035f)
+                    quadraticBezierTo(center.x - s * .12f, center.y + s * .16f, center.x - s * .25f, center.y + s * .25f)
+                    quadraticBezierTo(center.x, center.y + s * .37f, center.x + s * .25f, center.y + s * .25f)
+                    quadraticBezierTo(center.x + s * .12f, center.y + s * .16f, center.x, center.y + s * .035f)
+                }
+                drawPath(body, b.copy(alpha = .65f), style = stroke(.007f))
+            }
+            lotus(center + Offset(0f, s * .49f), s * .34f)
+        }
+        ArtMotif.CUSTOM -> { mandala(center, s * .38f, 12); lotus(center + Offset(0f, s * .48f), s * .28f) }
+        ArtMotif.NONE -> Unit
+    }
+    // A restrained frame extends the artwork over the entire display.
+    drawRect(b.copy(alpha = .26f), Offset(s * .035f, s * .035f),
+        Size(w - s * .07f, h - s * .07f), style = stroke(.002f))
+}
