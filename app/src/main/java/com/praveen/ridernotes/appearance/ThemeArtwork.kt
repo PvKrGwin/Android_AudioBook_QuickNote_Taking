@@ -14,6 +14,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -73,11 +75,18 @@ internal fun storyArtRoot(context: Context): File = File(context.noBackupFilesDi
 fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier, revision: Long = 0L, preview: Boolean = false) {
     val context = LocalContext.current
     val measurer = rememberTextMeasurer()
-    val loaded = key(theme.id, revision) {
-        produceState<Pair<Bitmap?, Boolean>?>(null, theme.id, revision) {
+    val environmentPath = MobileSceneArtwork.environmentAsset(theme)
+    val loaded = key(theme.id, revision, preview) {
+        produceState<Pair<Bitmap?, Boolean>?>(null, theme.id, revision, preview) {
             value = withContext(Dispatchers.IO) {
-                val full = CharacterScenes.asset(theme.id)?.let { path ->
-                    runCatching { context.assets.open(path).use { BitmapFactory.decodeStream(it) } }.getOrNull()
+                val full = (CharacterScenes.asset(theme.id) ?: environmentPath)?.let { path ->
+                    runCatching {
+                        ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.assets, path)) { decoder, info, _ ->
+                            val (width, height) = MobileSceneArtwork.decodeSize(info.size.width, info.size.height, preview)
+                            decoder.setTargetSize(width, height)
+                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        }
+                    }.getOrNull()
                 }
                 if (full != null) full to true else runCatching {
                     val legacy = if (theme.motif == ArtMotif.CUSTOM) {
@@ -102,8 +111,9 @@ fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier
             val scene = theme.id in StoryArtPack.divineIds && bitmap != null
             if (fullScene && bitmap != null) {
                 Image(bitmap.asImageBitmap(), contentDescription = null,
-                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
-                    alignment = Alignment.BottomEnd)
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = if (environmentPath != null && maxWidth > maxHeight) ContentScale.Fit else ContentScale.Crop,
+                    alignment = if (environmentPath != null) Alignment.Center else Alignment.BottomEnd)
             } else if (theme.motif == ArtMotif.CUSTOM && bitmap != null) {
                 Image(bitmap.asImageBitmap(), contentDescription = null,
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -134,12 +144,22 @@ fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier
             }
             // Applied only to wallpaper; foreground popups and controls remain fully opaque.
             if (!preview) {
-                val alpha = if (fullScene) CharacterScenes.scrimAlpha(strength) else ThemeCatalog.scrimAlpha(strength)
+                val alpha = MobileSceneArtwork.scrimAlpha(strength, fullScene, environment = environmentPath != null)
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = alpha)))
-                if (fullScene) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = .46f),
-                    .38f to Color.Black.copy(alpha = .18f),
-                    .68f to Color.Transparent, 1f to Color.Transparent)))
+                if (environmentPath != null) {
+                    Box(Modifier.fillMaxWidth().height(MobileSceneArtwork.HEADER_HEIGHT_DP.dp).background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = MobileSceneArtwork.HEADER_TOP_ALPHA),
+                            MobileSceneArtwork.HEADER_MIDPOINT to Color.Black.copy(alpha = MobileSceneArtwork.HEADER_MID_ALPHA),
+                            1f to Color.Transparent
+                        )
+                    ))
+                } else if (fullScene) {
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = .46f),
+                        .38f to Color.Black.copy(alpha = .18f),
+                        .68f to Color.Transparent, 1f to Color.Transparent)))
+                }
             }
         }
     }
