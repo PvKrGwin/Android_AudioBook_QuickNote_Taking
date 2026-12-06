@@ -348,6 +348,7 @@ object CloudSyncManager {
             .putString(destinationMessageKey(destination), message)
             .putLong(destinationUpdatedAtKey(destination), updatedAtEpochMs)
             .apply()
+        PendingDeviceSignals.requestExchange(context)
     }
 
     /**
