@@ -80,6 +80,10 @@ class ReadingPreferences(context: Context) {
     fun saveExpandedTopics(ids: Set<String>) {
         prefs.edit().putStringSet("expanded_topics", ids).apply()
     }
+    fun collapsedDetailedTopics(): Set<String> = prefs.getStringSet("collapsed_detailed_topics", emptySet()).orEmpty().toSet()
+    fun saveCollapsedDetailedTopics(ids: Set<String>) {
+        prefs.edit().putStringSet("collapsed_detailed_topics", ids).apply()
+    }
 
     fun expandedNoteSources(): Set<String> = prefs.getStringSet("expanded_sources", emptySet()).orEmpty().toSet()
     fun expandedNoteTitles(): Set<String> = prefs.getStringSet("expanded_titles", emptySet()).orEmpty().toSet()
