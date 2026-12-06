@@ -1,0 +1,90 @@
+name: Publish Rider Notes M17
+on:
+  push:
+    branches: [release/publish-m17]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-ridernotes-m17
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: RiderNotes-M17
+      SOURCE_COMMIT: c034aa35fb23ac75e2f959e8f04dc9d6604b912b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/m17-release
+      - name: Download the verified Android reference build
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47692949512
+          name: RiderNotes-Android-M17
+          path: reference-android
+      - name: Download the tested Windows portable
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47694785079
+          name: RiderNotesPC-M17-Portable
+          path: reference-pc
+      - name: Assemble the supplied binaries and verify their checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release-files
+          echo 'dc5c10685bade4ceb1b4150d8eadca4e584e209e12192c4b38fd0a2569b36c87  reference-android/app-debug.apk' | sha256sum -c -
+          zstd -q -d --patch-from=reference-android/app-debug.apk .github/m17-release/android.patch.zst -o release-files/RiderNotes-Android-M17.apk
+          cp reference-pc/RiderNotesPC-Portable.zip release-files/RiderNotesPC-M17-Portable.zip
+          gh release download RiderNotes-M15 --pattern Scrib-0.26-arm64-v8a.apk --dir release-files
+          cd release-files
+          sha256sum -c <<'SUMS'
+          02c0680c058ac0df303b55cc2409db510252efb953a042d2182b47d66804a528  RiderNotes-Android-M17.apk
+          558f34782fb93638e6046a873d6b7c6d2b9aba4806e096812d6f4ee69c2611f2  RiderNotesPC-M17-Portable.zip
+          ff4356b690389b3e4abec590715a2a8a1bcea5a15e3e0a7766c418efd7471c64  Scrib-0.26-arm64-v8a.apk
+          SUMS
+      - name: Create a draft, verify its uploaded assets, and publish M17
+        shell: bash
+        run: |
+          set -euo pipefail
+          if existing=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha' 2>/dev/null); then
+            test "$existing" = "$SOURCE_COMMIT"
+          fi
+          if gh release view "$TAG" --json isDraft > prior.json 2>/dev/null; then
+            jq -e '.isDraft == true' prior.json >/dev/null
+            test "$(gh release view "$TAG" --json targetCommitish --jq '.targetCommitish')" = "$SOURCE_COMMIT"
+          else
+            gh release create "$TAG" --draft --target "$SOURCE_COMMIT" --title "Rider Notes Milestone 17" --notes-file .github/m17-release/notes.md
+          fi
+          for asset in release-files/*; do
+            name=$(basename "$asset")
+            if ! gh release view "$TAG" --json assets | jq -e --arg name "$name" '.assets | any(.name == $name)' >/dev/null; then
+              gh release upload "$TAG" "$asset"
+            fi
+          done
+          release_id=$(gh release view "$TAG" --json databaseId --jq '.databaseId')
+          gh api "repos/$GH_REPO/releases/$release_id" > draft.json
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          release = json.loads(Path("draft.json").read_text())
+          assert release["draft"] and not release["prerelease"]
+          actual = {a["name"]: (a["state"], a["size"], a["digest"]) for a in release["assets"]}
+          expected = {}
+          for path in Path("release-files").iterdir():
+              with path.open("rb") as stream:
+                  digest = hashlib.file_digest(stream, "sha256").hexdigest()
+              expected[path.name] = ("uploaded", path.stat().st_size, "sha256:" + digest)
+          assert actual == expected, actual
+          PY
+          gh release edit "$TAG" --draft=false --latest
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha')" = "$SOURCE_COMMIT"
+          gh release view "$TAG" --json url,isDraft,isPrerelease --jq 'select(.isDraft == false and .isPrerelease == false) | .url'
