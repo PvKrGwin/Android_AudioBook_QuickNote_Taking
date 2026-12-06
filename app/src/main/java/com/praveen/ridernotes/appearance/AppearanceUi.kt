@@ -14,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -43,7 +45,12 @@ fun MobileAppearance(content: @Composable () -> Unit) {
         secondary = Color(0xFF486979), background = Color(theme.base),
         onBackground = Color(0xFF182A36), surface = Color.White,
         onSurface = Color(0xFF182A36), surfaceVariant = Color(0xFFEAF0F3),
-        onSurfaceVariant = Color(0xFF334F5F), outline = Color(0xFF647F90)
+        onSurfaceVariant = Color(0xFF334F5F), outline = Color(0xFF647F90),
+        // Modal surfaces are always opaque, independent of the artwork slider.
+        surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF7F9FC),
+        surfaceContainer = Color(0xFFF0F4F7), surfaceContainerHigh = Color(0xFFEAF0F3),
+        surfaceContainerHighest = Color(0xFFE1E9EF),
+        scrim = Color.Black
     ) else darkColorScheme(
         primary = Color(0xFFB8DBFF), onPrimary = Color(0xFF112B45),
         primaryContainer = Color(0xFF243E58), onPrimaryContainer = Color(0xFFE8F4FF),
@@ -53,7 +60,12 @@ fun MobileAppearance(content: @Composable () -> Unit) {
         onSurface = Color(0xFFF2F6FC), surfaceVariant = Color(0xFF27354A),
         onSurfaceVariant = Color(0xFFDAE4F0), outline = Color(0xFF91A9C0),
         outlineVariant = Color(0xFF667C92), error = Color(0xFFFFB4AB),
-        errorContainer = Color(0xFF5C2227), onErrorContainer = Color(0xFFFFDAD6)
+        errorContainer = Color(0xFF5C2227), onErrorContainer = Color(0xFFFFDAD6),
+        // Dialogs, dropdown menus and sheets use these solid Material surfaces.
+        surfaceContainerLowest = Color(0xFF101722), surfaceContainerLow = Color(0xFF192435),
+        surfaceContainer = Color(0xFF202C3D), surfaceContainerHigh = Color(0xFF27354A),
+        surfaceContainerHighest = Color(0xFF304158),
+        scrim = Color.Black
     )
     CompositionLocalProvider(
         LocalReadingPreferences provides preferences,
@@ -61,11 +73,16 @@ fun MobileAppearance(content: @Composable () -> Unit) {
         LocalThemeArtworkActive provides theme.hasArtwork
     ) {
         MaterialTheme(colorScheme = colors) {
-            Box(Modifier.fillMaxSize().background(colors.background)) {
+            Box(Modifier.fillMaxSize().background(colors.background).clipToBounds()) {
+                // Wallpaper is decorative only: no pointer handlers, focus or foreground drawing.
                 if (theme.hasArtwork) ThemeArtwork(theme, settings.artworkStrength,
-                    Modifier.fillMaxSize(), revision.longValue)
-                CompositionLocalProvider(LocalContentColor provides colors.onBackground) {
-                    content()
+                    Modifier.matchParentSize().zIndex(-1f), revision.longValue)
+                // Keep all UI in a separate, higher layer. Material Dialog/Popup windows
+                // remain above the activity and use the fully opaque scheme surfaces.
+                Box(Modifier.fillMaxSize().zIndex(1f)) {
+                    CompositionLocalProvider(LocalContentColor provides colors.onBackground) {
+                        content()
+                    }
                 }
             }
         }
