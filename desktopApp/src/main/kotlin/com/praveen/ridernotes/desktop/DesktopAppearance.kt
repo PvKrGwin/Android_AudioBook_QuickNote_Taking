@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -136,9 +137,17 @@ private fun importArtwork(source:File) {
         catch (_:java.nio.file.AtomicMoveNotSupportedException) { Files.move(tmp.toPath(),target.toPath(),StandardCopyOption.REPLACE_EXISTING) }
     } finally {tmp.delete()}
 }
-private fun portraitAvailable(id:String): Boolean = PortraitCatalog.find(id)?.let {
-    object {}.javaClass.getResource("/"+it.asset) != null
+private fun storyArtRoot() = File(System.getProperty("user.home"),"RiderNotesPC/appearance/story-art")
+private fun portraitAvailable(id:String): Boolean = StoryArtPack.bundledAsset(id)?.let {
+    object {}.javaClass.getResource("/"+it) != null
 } ?: false
+private fun chooseStoryPack():File? {
+    val chooser=JFileChooser().apply {
+        dialogTitle="Import M17 AI artwork pack"
+        fileFilter=FileNameExtensionFilter("RiderNotes artwork ZIP","zip")
+    }
+    return if(chooser.showOpenDialog(null)==JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+}
 
 @Composable
 internal fun DesktopAppearance(content:@Composable ()->Unit) {
@@ -175,33 +184,50 @@ internal fun DesktopAppearance(content:@Composable ()->Unit) {
 
 @Composable
 private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:Long,preview:Boolean=false) {
+    val measurer=rememberTextMeasurer()
     val bitmap=key(theme.id,revision) {
         produceState<ImageBitmap?>(null,theme.id,revision) {
             value=withContext(Dispatchers.IO) {
                 runCatching {
                     val image:BufferedImage?=if(theme.motif==ArtMotif.CUSTOM) personalFile().takeIf { it.isFile }?.let { ImageIO.read(it) }
-                    else PortraitCatalog.find(theme.id)?.let { source ->
-                        object {}.javaClass.getResourceAsStream("/"+source.asset)?.use { ImageIO.read(it) }
+                    else {
+                        val imported=StoryArtPack.asset(storyArtRoot(),theme.id)
+                        if(imported!=null) ImageIO.read(imported)
+                        else StoryArtPack.bundledAsset(theme.id)?.let { path ->
+                            object {}.javaClass.getResourceAsStream("/"+path)?.use { ImageIO.read(it) }
+                        }
                     }
                     image?.toComposeImageBitmap()
                 }.getOrNull()
             }
         }.value
     }
-    Box(modifier.background(Color(theme.base))) {
+    BoxWithConstraints(modifier.background(Color(theme.base))) {
         if(theme.hasArtwork) {
+            val wide=maxWidth.value>maxHeight.value*1.12f
+            val scene=theme.id in StoryArtPack.divineIds && bitmap!=null
             if(theme.motif==ArtMotif.CUSTOM && bitmap!=null) {
                 Image(bitmap,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
             } else {
                 Canvas(Modifier.fillMaxSize()) {
-                    paintTheme(theme)
+                    paintTheme(if(scene)theme.copy(motif=ArtMotif.MANDALA)else theme)
+                    drawStoryChapter(theme,measurer)
                     if(theme.id=="bhaskara"||theme.id=="madhava") drawAncientScholar(theme)
                 }
                 if(bitmap!=null) {
-                    val tesla=theme.id=="tesla"
-                    Image(bitmap,null,Modifier.align(if(tesla) Alignment.TopStart else Alignment.TopCenter)
-                        .fillMaxWidth(if(tesla).49f else .62f).fillMaxHeight(if(tesla).52f else .70f),
-                        contentScale=ContentScale.Fit,alpha=if(preview)1f else .94f)
+                    if(scene) {
+                        Image(bitmap,null,Modifier.align(Alignment.BottomCenter).fillMaxWidth(.98f)
+                            .fillMaxHeight(if(wide).79f else .70f),
+                            contentScale=ContentScale.Fit,alignment=Alignment.BottomCenter,
+                            alpha=if(preview)1f else ThemeStories.DIVINE_OPACITY)
+                    } else {
+                        val tesla=theme.id=="tesla"
+                        Image(bitmap,null,Modifier.align(Alignment.BottomEnd)
+                            .fillMaxWidth(if(tesla && !wide).64f else ThemeStories.portraitWidth(wide))
+                            .fillMaxHeight(if(tesla && !wide).49f else ThemeStories.portraitHeight(wide)),
+                            contentScale=ContentScale.Fit,alignment=Alignment.BottomEnd,
+                            alpha=if(preview).94f else ThemeStories.PORTRAIT_OPACITY)
+                    }
                 }
             }
             if(!preview) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=ThemeCatalog.scrimAlpha(strength))))
@@ -272,11 +298,13 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
     var credits by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
+    val installedArt=remember(revision.longValue){StoryArtPack.installedCount(storyArtRoot())}
     AlertDialog(onDismissRequest={if(!importing)onDismiss()},title={Text(if(credits)"Artwork credits"else "Appearance")},
         text={
             Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(7.dp)) {
                 if(credits) {
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max=450.dp)) {
+                        item { Text("Reference photos are not displayed directly. Default portraits are painterly studies. Imported AI illustrations are artistic interpretations, not verified historical likenesses.",fontSize=12.sp) }
                         items(PortraitCatalog.sources,key={it.themeId}) { source ->
                             Text(ThemeCatalog.find(source.themeId).name,fontWeight=FontWeight.Bold)
                             Text(source.kind+" · "+source.creator+" · "+source.license,fontSize=12.sp)
@@ -295,7 +323,7 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
                         }
                     }
                     Text("Selected: "+ThemeCatalog.find(n.themeId).name,fontSize=12.sp)
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max=380.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max=300.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
                         items(ThemeCatalog.themes.filter { it.category==category },key={it.id}) { theme->
                             Card(onClick={prefs.update { it.copy(themeId=theme.id) }},modifier=Modifier.fillMaxWidth(),
                                 border=BorderStroke(if(theme.id==n.themeId)2.dp else 1.dp,MaterialTheme.colorScheme.outlineVariant)) {
@@ -305,9 +333,14 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
                                     Column(Modifier.weight(1f)) {
                                         Text(theme.name,fontWeight=FontWeight.Bold)
                                         Text(theme.detail,fontSize=12.sp)
-                                        PortraitCatalog.find(theme.id)?.let { source ->
-                                            Text(if(portraitAvailable(theme.id))source.kind else "Portrait not bundled yet · symbolic background",
-                                                fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                        ThemeStories.chapter(theme.id)?.let { Text(it.heading,fontSize=11.sp) }
+                                        if(theme.id in StoryArtPack.allowedIds) {
+                                            val imported=remember(theme.id,revision.longValue){StoryArtPack.asset(storyArtRoot(),theme.id)!=null}
+                                            Text(when {
+                                                imported -> "Generated AI illustration"
+                                                portraitAvailable(theme.id) -> "Illustrated study"
+                                                else -> "Original symbolic artwork"
+                                            },fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -328,6 +361,22 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
                             }
                         }
                     }){Text(if(importing)"Importing…"else "Use my painting / image")}
+                    OutlinedButton(enabled=!importing,onClick={
+                        chooseStoryPack()?.let { file ->
+                            importing=true
+                            message=null
+                            scope.launch {
+                                val result=withContext(Dispatchers.IO){runCatching {
+                                    file.inputStream().use { StoryArtPack.install(storyArtRoot(),it) }
+                                }}
+                                importing=false
+                                result.onSuccess { count ->
+                                    revision.longValue++
+                                    message="$count AI illustrations activated on this device. Notes unchanged."
+                                }.onFailure {message=it.message?:"Could not import artwork pack"}
+                            }
+                        }
+                    }){Text(if(installedArt>0)"Replace AI artwork pack ($installedArt images)"else "Import AI artwork pack (ZIP)")}
                     message?.let {Text(it,fontSize=12.sp)}
                     PcAction("Artwork credits",{credits=true})
                 }
