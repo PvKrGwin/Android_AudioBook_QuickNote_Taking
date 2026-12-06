@@ -51,6 +51,39 @@ class ReadingAppearancePolicyTest {
     }
 
     @Test
+    fun portraitSourcesAreUniqueLicensedAndCoverAllPersonalities() {
+        val sources = PortraitCatalog.sources
+        val ids = sources.map { it.themeId }
+        assertEquals(25, sources.size)
+        assertEquals(ids.size, ids.toSet().size)
+        val personalities = ThemeCatalog.themes.filter {
+            it.category in setOf("Indian & Indian-origin Nobel scientists",
+                "Indian science & mathematics", "Global science & mathematics",
+                "Indian philosophers & gurus")
+        }.map { it.id }.toSet()
+        assertEquals(personalities - setOf("bhaskara", "madhava"), ids.toSet())
+        assertTrue(sources.all { it.creator.isNotBlank() && it.license.isNotBlank() &&
+            it.licenseUrl.startsWith("https://") &&
+            it.sourceUrl.startsWith("https://commons.wikimedia.org/wiki/File:") &&
+            it.asset == "theme-portraits/${it.themeId}.png" })
+        assertEquals("Historical photograph", PortraitCatalog.find("tesla")?.kind)
+        assertEquals("Historical artistic depiction", PortraitCatalog.find("shankara")?.kind)
+        assertTrue(PortraitCatalog.find("madhva")?.kind?.contains("sculpture") == true)
+    }
+
+    @Test
+    fun devotionalAndTempleThemesAreAdditionsNotReplacements() {
+        assertTrue(ThemeCatalog.themes.size >= 59)
+        assertEquals(6, ThemeCatalog.themes.count { it.motif == ArtMotif.DEVOTIONAL_READING })
+        assertEquals(7, ThemeCatalog.themes.count { it.motif == ArtMotif.INDIAN_ARCHITECTURE &&
+            it.category == "Indian temple architecture" })
+        assertEquals(ArtMotif.COIL, ThemeCatalog.find("tesla").motif)
+        assertEquals(ArtMotif.FLUTE, ThemeCatalog.find("krishna").motif)
+        assertEquals(ArtMotif.CONCH, ThemeCatalog.find("vishnu").motif)
+        assertEquals(ArtMotif.ELEPHANT, ThemeCatalog.find("ganesha").motif)
+    }
+
+    @Test
     fun artworkOpacityAlwaysKeepsAProtectiveScrim() {
         assertEquals(.94f, ThemeCatalog.scrimAlpha(0f), .0001f)
         assertEquals(.64f, ThemeCatalog.scrimAlpha(1f), .0001f)
