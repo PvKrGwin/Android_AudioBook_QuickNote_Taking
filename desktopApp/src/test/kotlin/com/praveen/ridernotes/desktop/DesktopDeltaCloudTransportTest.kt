@@ -203,6 +203,91 @@ class DesktopDeltaCloudTransportTest {
     }
 
     @Test
+    fun providerPendingTextNoteMetadataDoesNotPublishNewRevisionUntilRetry() {
+        val cloud = createTempDirectory("rider-pending-text-note-").toFile()
+        val zip = emptyCheckpoint(cloud)
+        val snapshot = BackupImporter.import(zip)
+        val updated = BackupEditor.addTypedMediaNote(
+            snapshot, CapturedMedia("Standalone", null, "Pending note", null, null), "Text-only note"
+        )
+        val audio = requireNotNull(updated.notes.single().audioFile)
+        val metadata = File(audio.parentFile, "${audio.nameWithoutExtension}.json")
+        assertTrue(metadata.isFile)
+        val metadataObject = cloudObject(cloud, metadata)
+        val entries = DesktopDeltaJournal.reconcile(updated)
+        val manifest = SyncManifestCodec.next(snapshot.syncManifest)
+
+        val failure = assertFailsWith<IllegalStateException> {
+            DesktopDeltaCloudTransport.publish(
+                updated, entries, manifest, null,
+                providerInSync = { file -> if (file == metadataObject) false else null }
+            )
+        }
+        assertTrue(failure.message.orEmpty().contains(metadata.name))
+        assertTrue(metadataObject.isFile, "verified local staging survives the pending upload")
+        assertFalse(File(cloud, DesktopDeltaCloudTransport.INDEX_FILE).exists())
+        assertEquals(null, BackupPublisher.remoteManifestFor(zip))
+        assertTrue(entries.any { it.pendingUpload })
+
+        val result = DesktopDeltaCloudTransport.publish(
+            updated, entries, manifest, null, providerInSync = { true }
+        )
+        assertEquals(0, result.uploadedObjects, "retry must not restart the upload of verified staged bytes")
+        assertEquals(manifest.revisionId, BackupPublisher.remoteManifestFor(zip)?.revisionId)
+        assertEquals(sha256(metadata), sha256(metadataObject))
+        assertEquals("Text-only note", BackupImporter.import(zip).notes.single().typedNote)
+    }
+
+    @Test
+    fun resendingTextOnlyMetadataRepairsBothCloudsWithoutCreatingARevision() {
+        val root = createTempDirectory("rider-resend-text-note-").toFile()
+        val primary = File(root, "primary").apply { mkdirs() }
+        val secondary = File(root, "secondary").apply { mkdirs() }
+        val zip = emptyCheckpoint(primary)
+        val secondaryZip = File(secondary, zip.name)
+        val updated = BackupEditor.addTypedMediaNote(
+            BackupImporter.import(zip),
+            CapturedMedia("Standalone", null, "Text note", null, null), "A typed note, no recording"
+        )
+        val audio = requireNotNull(updated.notes.single().audioFile)
+        val metadata = File(audio.parentFile, "${audio.nameWithoutExtension}.json")
+        assertTrue(metadata.isFile)
+        val entries = DesktopDeltaJournal.reconcile(updated)
+        val manifest = SyncManifestCodec.next(updated.syncManifest)
+        val published = DesktopDeltaCloudTransport.publish(
+            updated, entries, manifest, secondaryZip, providerInSync = { true }
+        )
+        assertTrue(published.secondaryMirrored)
+        val primaryObject = cloudObject(primary, metadata)
+        val secondaryObject = cloudObject(secondary, metadata)
+        val revisionBefore = listOf(zip, secondaryZip).map(BackupPublisher::remoteManifestFor)
+        val indexBefore = listOf(primary, secondary).map { sha256(File(it, DesktopDeltaCloudTransport.INDEX_FILE)) }
+        assertTrue(primaryObject.delete())
+        assertTrue(secondaryObject.delete())
+
+        val wrongRoot = File(root, "wrong-local-copy").apply { mkdirs() }
+        File(wrongRoot, "recordings/${metadata.name}").apply {
+            parentFile.mkdirs()
+            writeBytes(ByteArray(metadata.length().toInt()))
+        }
+        assertFailsWith<IllegalStateException> {
+            DesktopDeltaCloudTransport.resendPublishedObject(zip, secondaryZip, metadata.name, sequenceOf(wrongRoot))
+        }
+        assertFalse(primaryObject.exists())
+        assertFalse(secondaryObject.exists())
+
+        val result = DesktopDeltaCloudTransport.resendPublishedObject(
+            zip, secondaryZip, metadata.name, sequenceOf(wrongRoot, updated.extractedRoot)
+        )
+        assertTrue(result.contains("both cloud folders"), result)
+        assertEquals(sha256(metadata), sha256(primaryObject))
+        assertEquals(sha256(metadata), sha256(secondaryObject))
+        assertEquals(revisionBefore, listOf(zip, secondaryZip).map(BackupPublisher::remoteManifestFor))
+        assertEquals(indexBefore, listOf(primary, secondary).map { sha256(File(it, DesktopDeltaCloudTransport.INDEX_FILE)) })
+        assertEquals("A typed note, no recording", BackupImporter.import(zip).notes.single().typedNote)
+    }
+
+    @Test
     fun secondaryFailureIsReportedWhilePrimaryStoreRemainsAvailable() {
         val root = createTempDirectory("rider-partial-cloud-").toFile()
         val primary = File(root, "primary").apply { mkdirs() }
