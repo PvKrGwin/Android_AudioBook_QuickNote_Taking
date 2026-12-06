@@ -290,14 +290,14 @@ internal fun DrawScope.drawDivineReader(theme: ArtTheme) {
     if(cosmic) {
         for(i in 0..6) {
             val angle=(-160f+i*23f)*PI.toFloat()/180f
-            val q=Offset(cos(angle)*.35f, sin(angle)*.32f-.12f)
-            glow(p(q.x,q.y),.115f,gold)
-            oval(q.x,q.y,.061f,.081f,skin.copy(alpha=.76f),gold)
-            val crown=path { m(q.x-.052f,q.y-.055f); l(q.x-.026f,q.y-.108f); l(q.x,q.y-.087f)
-                l(q.x+.026f,q.y-.108f); l(q.x+.052f,q.y-.055f); close() }
+            val headPos=Offset(cos(angle)*.35f, sin(angle)*.32f-.12f)
+            glow(p(headPos.x,headPos.y),.115f,gold)
+            oval(headPos.x,headPos.y,.061f,.081f,skin.copy(alpha=.76f),gold)
+            val crown=path { m(headPos.x-.052f,headPos.y-.055f); l(headPos.x-.026f,headPos.y-.108f); l(headPos.x,headPos.y-.087f)
+                l(headPos.x+.026f,headPos.y-.108f); l(headPos.x+.052f,headPos.y-.055f); close() }
             shape(crown,gold)
-            for(sign in listOf(-1f,1f)) dot(q.x+sign*.021f,q.y-.004f,.006f,night)
-            val smile=path { m(q.x-.014f,q.y+.028f); q(q.x,q.y+.037f,q.x+.014f,q.y+.028f) }
+            for(sign in listOf(-1f,1f)) dot(headPos.x+sign*.021f,headPos.y-.004f,.006f,night)
+            val smile=path { m(headPos.x-.014f,headPos.y+.028f); q(headPos.x,headPos.y+.037f,headPos.x+.014f,headPos.y+.028f) }
             drawPath(smile,night,style=edge(.002f))
         }
         for(i in 0..11) {
@@ -307,4 +307,60 @@ internal fun DrawScope.drawDivineReader(theme: ArtTheme) {
             drawLine(gold.copy(alpha=.55f),from,to,s*.003f)
         }
     }
+}
+
+/** A deliberately imagined scholar illustration where no reliable likeness was identified. */
+internal fun DrawScope.drawAncientScholar(theme: ArtTheme) {
+    val s = min(size.width,size.height)
+    if(s <= 0f) return
+    val center = Offset(size.width*.5f,size.height*.37f)
+    val a = Color(theme.accent)
+    val gold = Color(theme.highlight)
+    val dark = Color(theme.base)
+    val skin = Color(0xFFD8B18F)
+    val cloth = if(theme.id == "bhaskara") Color(0xFFB9885A) else Color(0xFF739D97)
+    fun p(x:Float,y:Float) = center + Offset(x*s,y*s)
+    fun shape(form:Path,fill:Color,outline:Color=gold) {
+        drawPath(form,fill)
+        drawPath(form,outline.copy(alpha=.68f),style=Stroke(max(1f,s*.003f)))
+    }
+    fun oval(x:Float,y:Float,rx:Float,ry:Float,color:Color) =
+        drawOval(color,p(x-rx,y-ry),Size(rx*s*2f,ry*s*2f))
+    drawCircle(Brush.radialGradient(listOf(a.copy(alpha=.42f),Color.Transparent),center=center,radius=s*.46f),s*.46f,center)
+    drawCircle(gold.copy(alpha=.42f),s*.29f,center,style=Stroke(s*.002f))
+    val robe = Path().apply {
+        moveTo(p(-.11f,.07f).x,p(-.11f,.07f).y)
+        cubicTo(p(-.24f,.13f).x,p(-.24f,.13f).y,p(-.27f,.24f).x,p(-.27f,.24f).y,p(-.29f,.30f).x,p(-.29f,.30f).y)
+        quadraticBezierTo(p(0f,.38f).x,p(0f,.38f).y,p(.29f,.30f).x,p(.29f,.30f).y)
+        quadraticBezierTo(p(.23f,.13f).x,p(.23f,.13f).y,p(.11f,.07f).x,p(.11f,.07f).y)
+        close()
+    }
+    shape(robe,cloth.copy(alpha=.92f))
+    oval(0f,-.044f,.122f,.15f,skin)
+    val turban = Path().apply {
+        moveTo(p(-.13f,-.085f).x,p(-.13f,-.085f).y)
+        cubicTo(p(-.21f,-.24f).x,p(-.21f,-.24f).y,p(.15f,-.29f).x,p(.15f,-.29f).y,p(.143f,-.09f).x,p(.143f,-.09f).y)
+        quadraticBezierTo(p(0f,-.13f).x,p(0f,-.13f).y,p(-.13f,-.085f).x,p(-.13f,-.085f).y);close()
+    }
+    shape(turban,cloth)
+    val beard = Path().apply {
+        moveTo(p(-.105f,.006f).x,p(-.105f,.006f).y)
+        quadraticBezierTo(p(-.095f,.125f).x,p(-.095f,.125f).y,p(0f,.175f).x,p(0f,.175f).y)
+        quadraticBezierTo(p(.095f,.125f).x,p(.095f,.125f).y,p(.105f,.006f).x,p(.105f,.006f).y)
+        quadraticBezierTo(p(0f,.06f).x,p(0f,.06f).y,p(-.105f,.006f).x,p(-.105f,.006f).y);close()
+    }
+    shape(beard,Color(0xFF60514C),a)
+    for(sign in listOf(-1f,1f)) {
+        oval(sign*.052f,-.044f,.021f,.008f,dark)
+        oval(sign*.118f,-.013f,.018f,.033f,skin)
+    }
+    val nose=Path().apply { moveTo(p(.003f,-.043f).x,p(.003f,-.043f).y)
+        quadraticBezierTo(p(-.018f,-.009f).x,p(-.018f,-.009f).y,p(.012f,-.007f).x,p(.012f,-.007f).y) }
+    drawPath(nose,dark.copy(alpha=.6f),style=Stroke(s*.003f))
+    val manuscript = Path().apply {
+        moveTo(p(-.24f,.24f).x,p(-.24f,.24f).y);lineTo(p(.24f,.24f).x,p(.24f,.24f).y)
+        lineTo(p(.21f,.31f).x,p(.21f,.31f).y);lineTo(p(-.21f,.31f).x,p(-.21f,.31f).y);close()
+    }
+    shape(manuscript,Color(0xFFE2C699))
+    for(i in 1..3) drawLine(dark.copy(alpha=.45f),p(-.18f,.245f+i*.014f),p(.18f,.245f+i*.014f),s*.002f)
 }
