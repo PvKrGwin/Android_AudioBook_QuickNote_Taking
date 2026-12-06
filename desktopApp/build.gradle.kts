@@ -28,13 +28,17 @@ dependencies {
     testImplementation(compose.desktop.uiTestJUnit4)
 }
 
+tasks.named<org.gradle.language.jvm.tasks.ProcessResources>("processResources") {
+    from(rootProject.file("app/src/main/assets/theme-portraits")) { into("theme-portraits") }
+}
+
 compose.desktop {
     application {
         mainClass = "com.praveen.ridernotes.desktop.MainKt"
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "RiderNotesPC"
-            packageVersion = "0.1.11"
+            packageVersion = "0.1.17"
             description = "Windows companion for Rider Notes backups"
             vendor = "Praveen Kumar V"
             // Compose Desktop and JavaFX Media need more than java.desktop at runtime.
