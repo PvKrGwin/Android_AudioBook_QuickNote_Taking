@@ -47,6 +47,7 @@ object SyncRevisionStore {
             .remove(KEY_PENDING_LOCAL)
             .apply()
         CloudSyncManager.markLocalChange(context)
+        PendingDeviceSignals.requestExchange(context)
     }
 
     fun isDirty(context: Context): Boolean = preferences(context).getBoolean(KEY_DIRTY, false)
@@ -166,6 +167,7 @@ object SyncRevisionStore {
                 }
             }
             .apply()
+        PendingDeviceSignals.requestExchange(context)
         return fullySynced
     }
 
@@ -201,6 +203,7 @@ object SyncRevisionStore {
             CloudSyncManager.SyncState.UP_TO_DATE,
             "Up to date with cloud folder"
         )
+        PendingDeviceSignals.requestExchange(context)
     }
 
     fun keepLocalOver(context: Context, remote: CloudRevision) {
