@@ -22,6 +22,7 @@ import org.opentranscribe.api.TranscriptionError
 import org.opentranscribe.api.TranscriptionRequest
 import java.io.File
 import java.util.ArrayDeque
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Sends saved Rider Notes recordings to a user-approved Open Transcribe engine.
@@ -47,16 +48,33 @@ object ScribTranscriber {
         val file: File,
         val timeoutMs: Long,
         val connection: ServiceConnection,
+        val connectionAttempt: Int,
         var session: ITranscriptionSession? = null
     )
 
-    private data class QueuedJob(val file: File, val timeoutMs: Long)
+    private data class QueuedJob(
+        val file: File,
+        val timeoutMs: Long,
+        val connectionAttempt: Int = 0
+    )
 
     private val queue = ArrayDeque<QueuedJob>()
     private var activeJob: ActiveJob? = null
     private var revisionContext: Context? = null
     private val timeoutHandler = Handler(Looper.getMainLooper())
     private var activeTimeout: Runnable? = null
+    private val statusListeners = CopyOnWriteArraySet<() -> Unit>()
+    private val notifyStatusChanged = Runnable {
+        statusListeners.forEach { listener -> runCatching { listener() } }
+    }
+
+    fun registerStatusListener(listener: () -> Unit) {
+        statusListeners.add(listener)
+    }
+
+    fun unregisterStatusListener(listener: () -> Unit) {
+        statusListeners.remove(listener)
+    }
 
     fun status(context: Context): String {
         val component = approvedComponent(context)
@@ -112,6 +130,13 @@ object ScribTranscriber {
     private fun enqueue(context: Context, audioFile: File, timeoutMs: Long) {
         val appContext = context.applicationContext
         val metadataFile = metadataFileFor(audioFile)
+        if (!audioFile.isFile || audioFile.length() <= 0L) return
+        if (activeJob?.file?.absolutePath == audioFile.absolutePath ||
+            queue.any { it.file.absolutePath == audioFile.absolutePath }
+        ) {
+            startNext(appContext)
+            return
+        }
         val component = approvedComponent(appContext)
 
         if (component == null) {
@@ -123,9 +148,6 @@ object ScribTranscriber {
             return
         }
 
-        if (activeJob?.file?.absolutePath == audioFile.absolutePath ||
-            queue.any { it.file.absolutePath == audioFile.absolutePath }
-        ) return
         updateMetadata(metadataFile, "QUEUED", timeoutMs = timeoutMs)
         queue.addLast(QueuedJob(audioFile, timeoutMs))
         startNext(appContext)
@@ -142,11 +164,15 @@ object ScribTranscriber {
         }
         val job = activeJob
         if (job?.file?.absolutePath != audioFile.absolutePath) {
+            val metadata = metadataFileFor(audioFile)
+            if (metadata.isFile && TranscriptionQueuePolicy.isRecoverable(readStatus(metadata))) {
+                updateMetadata(metadata, "PAUSED", error = "Stopped by user")
+                return "Transcription stopped."
+            }
             return "This recording is not currently queued or transcribing."
         }
-        runCatching { job.session?.cancel() }
         updateMetadata(metadataFileFor(audioFile), "PAUSED", error = "Stopped by user")
-        finishActive(context.applicationContext, audioFile, startNext = true)
+        finishActive(context.applicationContext, job.connection, startNext = true, cancelSession = true)
         return "Transcription stopped; moving to the next queued recording."
     }
 
@@ -169,11 +195,15 @@ object ScribTranscriber {
         if (activeJob != null || queue.isEmpty()) return
         val queuedJob = queue.removeFirst()
         val audioFile = queuedJob.file
-        if (!audioFile.exists()) {
+        if (!audioFile.isFile || audioFile.length() <= 0L) {
             startNext(appContext)
             return
         }
         val metadataFile = metadataFileFor(audioFile)
+        if (!TranscriptionQueuePolicy.isRecoverable(readStatus(metadataFile))) {
+            startNext(appContext)
+            return
+        }
         val component = approvedComponent(appContext)
         if (component == null) {
             updateMetadata(metadataFile, "SCRIB_NOT_ENABLED", error = "Enable Scrib transcription")
@@ -184,16 +214,18 @@ object ScribTranscriber {
         lateinit var connection: ServiceConnection
         connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                if (!isActive(connection)) return
                 try {
                     val service = ITranscriptionService.Stub.asInterface(binder)
                     val capabilities = service.capabilities
+                    if (!isActive(connection)) return
                     if (!capabilities.modelReady) {
                         updateMetadata(
                             metadataFile,
                             "MODEL_REQUIRED",
                             error = "Open Scrib and download/select a transcription model"
                         )
-                        finishActive(appContext, audioFile, startNext = true)
+                        finishActive(appContext, connection, startNext = true)
                         return
                     }
 
@@ -204,7 +236,7 @@ object ScribTranscriber {
                     )
                     scheduleTimeout(
                         appContext,
-                        audioFile,
+                        connection,
                         metadataFile,
                         queuedJob.timeoutMs
                     )
@@ -224,13 +256,18 @@ object ScribTranscriber {
                     val timedSegments = mutableListOf<TimedSegment>()
                     val callback = object : ITranscriptionCallback.Stub() {
                         override fun onTranscriptionProgress(text: String?) {
-                            if (!isActive(audioFile)) return
-                            updateMetadata(metadataFile, "TRANSCRIBING")
+                            timeoutHandler.post {
+                                synchronized(this@ScribTranscriber) {
+                                    if (isActive(connection)) updateMetadata(metadataFile, "TRANSCRIBING")
+                                }
+                            }
                         }
 
                         override fun onTranscriptionResult(text: String?) {
-                            if (!isActive(audioFile)) return
-                            val transcript = text?.trim().orEmpty()
+                            timeoutHandler.post {
+                                synchronized(this@ScribTranscriber) {
+                                    if (!isActive(connection)) return@synchronized
+                                    val transcript = text?.trim().orEmpty()
                             if (transcript.isBlank()) {
                                 updateMetadata(
                                     metadataFile,
@@ -262,7 +299,9 @@ object ScribTranscriber {
                                     )
                                 }
                             }
-                            finishActive(appContext, audioFile, startNext = true)
+                                    finishActive(appContext, connection, startNext = true)
+                                }
+                            }
                         }
 
                         override fun onTranscriptionSegment(
@@ -270,118 +309,125 @@ object ScribTranscriber {
                             endMs: Long,
                             text: String?
                         ) {
-                            if (!isActive(audioFile)) return
-                            val value = text?.trim().orEmpty()
-                            if (value.isNotBlank() && startMs >= 0L && endMs > startMs) {
-                                synchronized(timedSegments) {
-                                    timedSegments += TimedSegment(startMs, endMs, value)
+                            timeoutHandler.post {
+                                synchronized(this@ScribTranscriber) {
+                                    if (!isActive(connection)) return@synchronized
+                                    val value = text?.trim().orEmpty()
+                                    if (value.isNotBlank() && startMs >= 0L && endMs > startMs) {
+                                        synchronized(timedSegments) {
+                                            timedSegments += TimedSegment(startMs, endMs, value)
+                                        }
+                                    }
                                 }
                             }
                         }
 
                         override fun onTranscriptionError(error: TranscriptionError?) {
-                            if (!isActive(audioFile)) return
-                            val detail = error?.message
-                                ?: error?.type?.toString()
-                                ?: "Unknown Scrib error"
-                            updateMetadata(metadataFile, "FAILED", error = detail)
-                            finishActive(appContext, audioFile, startNext = true)
+                            timeoutHandler.post {
+                                synchronized(this@ScribTranscriber) {
+                                    if (!isActive(connection)) return@synchronized
+                                    val detail = error?.message
+                                        ?: error?.type?.toString()
+                                        ?: "Unknown Scrib error"
+                                    updateMetadata(metadataFile, "FAILED", error = detail)
+                                    finishActive(appContext, connection, startNext = true)
+                                }
+                            }
                         }
                     }
 
-                    val session = service.transcribe(audio, request, callback)
+                    val session = audio.use { service.transcribe(it, request, callback) }
                     synchronized(this@ScribTranscriber) {
-                        activeJob?.takeIf {
-                            it.file.absolutePath == audioFile.absolutePath
-                        }?.session = session
+                        activeJob?.takeIf { it.connection === connection }?.session = session
                     }
-                    audio.close()
                 } catch (error: Exception) {
-                    updateMetadata(
-                        metadataFile,
-                        "FAILED",
-                        error = "Scrib connection failed: " +
-                            error.javaClass.simpleName
-                    )
-                    finishActive(appContext, audioFile, startNext = true)
+                    recoverConnection(appContext, connection, "Scrib connection failed: " + error.javaClass.simpleName)
                 }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                finishActive(appContext, audioFile, startNext = true)
+                recoverConnection(appContext, connection, "Scrib service disconnected")
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                if (!isActive(audioFile)) return
-                updateMetadata(
-                    metadataFile,
-                    "FAILED",
-                    error = "Scrib service stopped unexpectedly"
-                )
-                finishActive(appContext, audioFile, startNext = true)
+                recoverConnection(appContext, connection, "Scrib service stopped unexpectedly")
             }
 
             override fun onNullBinding(name: ComponentName?) {
-                if (!isActive(audioFile)) return
-                updateMetadata(
-                    metadataFile,
-                    "FAILED",
-                    error = "Scrib did not provide its transcription service"
-                )
-                finishActive(appContext, audioFile, startNext = true)
+                recoverConnection(appContext, connection, "Scrib did not provide its transcription service")
             }
         }
 
-        activeJob = ActiveJob(audioFile, queuedJob.timeoutMs, connection)
+        activeJob = ActiveJob(audioFile, queuedJob.timeoutMs, connection, queuedJob.connectionAttempt)
+        scheduleConnectionTimeout(appContext, connection)
         val intent = Intent(ACTION).setComponent(component)
-        if (!appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
-            updateMetadata(
-                metadataFile,
-                "FAILED",
-                error = "Could not connect to Scrib"
-            )
-            activeJob = null
-            startNext(appContext)
-        }
+        val bound = runCatching {
+            appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        if (!bound) recoverConnection(appContext, connection, "Could not connect to Scrib")
     }
 
     @Synchronized
-    private fun finishActive(appContext: Context, expectedFile: File, startNext: Boolean) {
-        val job = activeJob?.takeIf {
-            it.file.absolutePath == expectedFile.absolutePath
-        } ?: return
+    private fun scheduleConnectionTimeout(appContext: Context, connection: ServiceConnection) {
+        activeTimeout?.let(timeoutHandler::removeCallbacks)
+        val timeout = Runnable {
+            recoverConnection(appContext, connection, "Scrib did not connect within 30 seconds")
+        }
+        activeTimeout = timeout
+        timeoutHandler.postDelayed(timeout, TranscriptionQueuePolicy.CONNECTION_TIMEOUT_MS)
+    }
+
+    @Synchronized
+    private fun recoverConnection(appContext: Context, connection: ServiceConnection, reason: String) {
+        val job = activeJob?.takeIf { it.connection === connection } ?: return
+        val metadataFile = metadataFileFor(job.file)
+        val canRetry = TranscriptionQueuePolicy.canRetryConnection(job.connectionAttempt) &&
+            job.file.isFile && job.file.length() > 0L &&
+            TranscriptionQueuePolicy.isRecoverable(readStatus(metadataFile))
+        if (canRetry) {
+            updateMetadata(metadataFile, "QUEUED", error = "$reason; reconnecting once automatically", timeoutMs = job.timeoutMs)
+            queue.addFirst(QueuedJob(job.file, job.timeoutMs, job.connectionAttempt + 1))
+        } else if (metadataFile.isFile && TranscriptionQueuePolicy.isRecoverable(readStatus(metadataFile))) {
+            updateMetadata(metadataFile, "FAILED", error = "$reason; tap Retry to reconnect")
+        }
+        finishActive(appContext, connection, startNext = true, cancelSession = true)
+    }
+
+    @Synchronized
+    private fun finishActive(
+        appContext: Context,
+        connection: ServiceConnection,
+        startNext: Boolean,
+        cancelSession: Boolean = false
+    ) {
+        val job = activeJob?.takeIf { it.connection === connection } ?: return
         activeTimeout?.let(timeoutHandler::removeCallbacks)
         activeTimeout = null
+        // Invalidate this attempt before cancelling; late callbacks must not affect a retry.
         activeJob = null
-        try {
-            appContext.unbindService(job.connection)
-        } catch (_: IllegalArgumentException) {
-            // Already disconnected.
-        }
+        if (cancelSession) runCatching { job.session?.cancel() }
+        runCatching { appContext.unbindService(job.connection) }
         if (startNext) startNext(appContext)
     }
 
     @Synchronized
     private fun scheduleTimeout(
         appContext: Context,
-        audioFile: File,
+        connection: ServiceConnection,
         metadataFile: File,
         timeoutMs: Long
     ) {
         activeTimeout?.let(timeoutHandler::removeCallbacks)
         val timeout = Runnable {
             synchronized(this@ScribTranscriber) {
-                val job = activeJob?.takeIf {
-                    it.file.absolutePath == audioFile.absolutePath
-                } ?: return@synchronized
-                runCatching { job.session?.cancel() }
+                if (!isActive(connection)) return@synchronized
                 updateMetadata(
                     metadataFile,
                     "TIMED_OUT",
                     error = "Scrib exceeded the ${timeoutLabel(timeoutMs)} transcription limit",
                     timeoutMs = timeoutMs
                 )
-                finishActive(appContext, audioFile, startNext = true)
+                finishActive(appContext, connection, startNext = true, cancelSession = true)
             }
         }
         activeTimeout = timeout
@@ -389,8 +435,8 @@ object ScribTranscriber {
     }
 
     @Synchronized
-    private fun isActive(audioFile: File): Boolean =
-        activeJob?.file?.absolutePath == audioFile.absolutePath
+    private fun isActive(connection: ServiceConnection): Boolean =
+        activeJob?.connection === connection
 
     private fun findScrib(context: Context): ComponentName? {
         val services = context.packageManager.queryIntentServices(Intent(ACTION), 0)
@@ -469,6 +515,8 @@ object ScribTranscriber {
                 }
                 metadataFile.writeText(json.toString(2))
             }
+            timeoutHandler.removeCallbacks(notifyStatusChanged)
+            timeoutHandler.postDelayed(notifyStatusChanged, 200L)
             revisionContext?.let { context ->
                 DeltaChangeJournal.recordFile(
                     context,
