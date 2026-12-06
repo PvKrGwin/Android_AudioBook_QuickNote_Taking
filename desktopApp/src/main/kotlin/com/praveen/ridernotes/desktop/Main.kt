@@ -4,6 +4,7 @@ import com.praveen.ridernotes.common.DeviceStorage
 import com.praveen.ridernotes.common.DeviceStorageAlerts
 import com.praveen.ridernotes.common.DeviceStorageDialog
 import com.praveen.ridernotes.common.DeviceStorageWarning
+import com.praveen.ridernotes.common.PendingDeviceNotice
 
 import com.praveen.ridernotes.common.CloudStorageFailure
 import com.praveen.ridernotes.common.TopicLink
@@ -260,6 +261,10 @@ private fun RiderNotesDesktopApp(
         .joinToString(" and ") { (label, _) -> label }
     val fullClouds = fullCloudNames()
     var secondaryRetryOnly by remember { mutableStateOf(false) }
+    val pendingDeviceSignals = remember { DesktopPendingDeviceSignals() }
+    var otherDeviceNotices by remember(snapshot?.sourceZip?.absolutePath) {
+        mutableStateOf(emptyList<PendingDeviceNotice>())
+    }
     var pendingCloudZip by remember {
         mutableStateOf<Pair<DesktopCloudDestination, File>?>(null)
     }
@@ -1143,6 +1148,31 @@ private fun RiderNotesDesktopApp(
         }
     }
 
+    // Advisory exchange runs independently of the actual revision watcher and write gate.
+    LaunchedEffect(snapshot?.sourceZip?.absolutePath) {
+        while (true) {
+            val current = snapshot ?: break
+            val pendingLocal = (dirty && !secondaryRetryOnly) || pendingOfflineSnapshot != null
+            val report = withContext(Dispatchers.IO) {
+                runCatching {
+                    pendingDeviceSignals.exchange(current.sourceZip, pendingLocal)
+                }.getOrNull()
+            }
+            if (report != null) {
+                otherDeviceNotices = report.notices
+                report.newEpisodes.forEach { notice ->
+                    runCatching {
+                        tray.notify(
+                            "Rider Notes — changes on another device",
+                            "${notice.displayName} has local changes waiting for sync. You can continue editing."
+                        )
+                    }
+                }
+            }
+            delay(4_000)
+        }
+    }
+
     pendingCloudZip?.let { (destination, file) ->
         AlertDialog(
             onDismissRequest = { pendingCloudZip = null },
@@ -1631,6 +1661,26 @@ private fun RiderNotesDesktopApp(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(10.dp)
                     )
+                }
+            }
+            if (otherDeviceNotices.isNotEmpty()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D0))
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                        Text(
+                            "Other devices: local changes reported",
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF795300)
+                        )
+                        Text(
+                            otherDeviceNotices.joinToString(", ", limit = 3, truncated = "and others") { it.displayName } +
+                                " · waiting for sync. You can continue editing.",
+                            fontSize = 12.sp,
+                            color = Color(0xFF795300)
+                        )
+                    }
                 }
             }
             if (showPendingChanges && dirty) {
