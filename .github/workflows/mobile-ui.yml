@@ -9,17 +9,56 @@ on:
       - "shared/**"
       - "desktopApp/**"
       - "gradle/**"
+      - "scripts/import_m17_portraits.py"
       - "build.gradle.kts"
       - "settings.gradle.kts"
       - ".github/workflows/mobile-ui.yml"
+permissions:
+  contents: read
 concurrency:
   group: m17-mobile-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  bundle-portrait-assets:
+    if: github.ref == 'refs/heads/milestone-17-mobile-ui-themes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      source_sha: ${{ steps.bundle.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install bounded image importer dependency
+        run: python -m pip install Pillow==11.3.0
+      - name: Import and verify licensed portrait images
+        run: |
+          python scripts/import_m17_portraits.py
+          python scripts/import_m17_portraits.py --verify-only
+      - name: Commit offline assets to M17 only
+        id: bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add app/src/main/assets/theme-portraits
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Bundle verified licensed M17 portrait artwork for offline use"
+            git push origin HEAD:refs/heads/milestone-17-mobile-ui-themes
+          fi
+          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   test-and-build-mobile:
+    needs: bundle-portrait-assets
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bundle-portrait-assets.outputs.source_sha }}
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -31,6 +70,25 @@ jobs:
         run: gradle :app:testDebugUnitTest :desktopApp:test
       - name: Build Android debug APK
         run: gradle :app:assembleDebug
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify the APK includes all portrait assets
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import json, zipfile, hashlib
+          root = Path("app/src/main/assets/theme-portraits")
+          expected = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+          assert len(expected) >= 25, "Incomplete artwork manifest"
+          apk = Path("app/build/outputs/apk/debug/app-debug.apk")
+          with zipfile.ZipFile(apk) as z:
+              for row in expected:
+                  data = z.read("assets/theme-portraits/" + row["id"] + ".png")
+                  assert hashlib.sha256(data).hexdigest() == row["sha256"], row["id"]
+          print("Verified", len(expected), "portrait images bundled in Android APK")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: RiderNotes-Android-M17
