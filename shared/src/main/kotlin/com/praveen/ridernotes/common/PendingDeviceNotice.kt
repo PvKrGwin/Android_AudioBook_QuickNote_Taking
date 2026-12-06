@@ -108,6 +108,36 @@ data class PendingDeviceNotice(
             return latest.values.toList()
         }
 
+        /**
+         * A direct writer derives a single status from all configured destinations.
+         * The exact same episode, timestamp and pending/cleared value go to every cloud.
+         * A mirror is only allowed to relay notices from its designated primary source.
+         */
+        fun desiredOwnStatus(
+            known: List<PendingDeviceNotice>,
+            selfId: String,
+            selfName: String,
+            selfType: String,
+            dirty: Boolean,
+            now: Long = System.currentTimeMillis()
+        ): PendingDeviceNotice? = transition(
+            mergeKnown(emptyList(), known).firstOrNull { it.deviceId == selfId },
+            selfId, selfName, selfType, dirty, now
+        )
+
+        fun shouldWrite(existing: PendingDeviceNotice?, desired: PendingDeviceNotice): Boolean =
+            existing == null || (existing != desired &&
+                mergeKnown(listOf(existing), listOf(desired)).singleOrNull() == desired)
+
+        fun secondaryTargets(
+            primaryKnown: List<PendingDeviceNotice>,
+            own: PendingDeviceNotice?,
+            mirrorEnabled: Boolean,
+            selfId: String
+        ): List<PendingDeviceNotice> =
+            (if (mirrorEnabled) primaryKnown.filter { it.deviceId != selfId } else emptyList()) +
+                listOfNotNull(own)
+
         fun pendingOthers(known: List<PendingDeviceNotice>, selfId: String): List<PendingDeviceNotice> =
             known.filter { it.deviceId != selfId && it.pending }.sortedBy { it.displayName.lowercase() }
 
