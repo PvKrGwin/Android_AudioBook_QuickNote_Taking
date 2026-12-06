@@ -38,7 +38,7 @@ data class ReadingSettings(
     fun sanitized(): ReadingSettings = copy(
         artworkStrength = artworkStrength.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: .60f,
         startTab = startTab.takeIf { it in setOf(0, 1, 2, 3) } ?: 1,
-        themeId = themeId.takeIf { it.isNotBlank() } ?: "soft-dark"
+        themeId = ThemeCatalog.find(themeId).id
     )
 }
 
