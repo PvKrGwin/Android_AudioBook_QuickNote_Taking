@@ -15,10 +15,27 @@ data class PendingDeviceNotice(
     val deviceType: String,
     val pending: Boolean,
     val episodeId: String,
-    val reportedAtEpochMs: Long
+    val reportedAtEpochMs: Long,
+    val state: String = if (pending) "PENDING" else "SYNCED"
 ) {
     val fileName: String get() = "$PREFIX$deviceId.json"
     val displayName: String get() = "$deviceName (${if (deviceType == "WINDOWS_PC") "PC" else "Android"})"
+
+    fun isStale(now: Long = System.currentTimeMillis()): Boolean =
+        now - reportedAtEpochMs >= STALE_AFTER_MS
+
+    fun statusLabel(now: Long = System.currentTimeMillis()): String {
+        val label = when (state) {
+            "UPLOADING" -> "uploading changes"
+            "MIRROR_PENDING" -> "Cloud 1 current; Cloud 2 pending"
+            "STORAGE_FULL" -> "cloud storage full"
+            "UPLOAD_FAILED" -> "upload needs retry"
+            "SYNCED" -> "no local changes reported"
+            "DETACHED" -> "cloud link removed"
+            else -> "local changes pending"
+        }
+        return if (isStale(now)) "last reported: $label (device not recently confirmed)" else label
+    }
 
     fun encode(): String = JSONObject()
         .put("schemaVersion", 1)
@@ -28,11 +45,16 @@ data class PendingDeviceNotice(
         .put("pending", pending)
         .put("episodeId", episodeId)
         .put("reportedAtEpochMs", reportedAtEpochMs)
+        .put("state", state)
         .toString()
 
     companion object {
         const val PREFIX = "RiderNotes_Pending_Device_"
         const val MAX_BYTES = 4096
+        const val HEARTBEAT_MS = 30 * 60 * 1000L
+        const val STALE_AFTER_MS = 24 * 60 * 60 * 1000L
+        private val states = setOf("PENDING", "UPLOADING", "MIRROR_PENDING", "STORAGE_FULL",
+            "UPLOAD_FAILED", "SYNCED", "DETACHED")
         private val uuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         private val namePattern = Regex("${PREFIX}[0-9a-f-]{36}[.]json")
 
@@ -63,9 +85,13 @@ data class PendingDeviceNotice(
             require(type == "WINDOWS_PC" || type == "ANDROID")
             require(timestamp in 1 until Long.MAX_VALUE)
             require(json.get("pending") is Boolean)
+            val pending = json.getBoolean("pending")
+            val state = json.optString("state", if (pending) "PENDING" else "SYNCED")
+                .takeIf { it in states && pending == isPendingState(it) }
+                ?: if (pending) "PENDING" else "SYNCED"
             val notice = PendingDeviceNotice(
                 id, safeName(json.getString("deviceName")), type,
-                json.getBoolean("pending"), episode, timestamp
+                pending, episode, timestamp, state
             )
             require(expectedName == null || expectedName == notice.fileName)
             notice
@@ -124,6 +150,59 @@ data class PendingDeviceNotice(
             mergeKnown(emptyList(), known).firstOrNull { it.deviceId == selfId },
             selfId, selfName, selfType, dirty, now
         )
+
+        fun isPendingState(state: String): Boolean = state != "SYNCED" && state != "DETACHED"
+
+        /** A heartbeat refreshes last-reported time without generating another alert episode. */
+        fun detailedStatus(
+            known: List<PendingDeviceNotice>, selfId: String, selfName: String, selfType: String,
+            state: String, now: Long = System.currentTimeMillis()
+        ): PendingDeviceNotice? {
+            require(state in states && state != "DETACHED")
+            val old = mergeKnown(emptyList(), known).firstOrNull { it.deviceId == selfId }
+            val pending = isPendingState(state)
+            // Do not create a new marker just to advertise a never-dirty device.
+            if (old == null && !pending) return null
+            if (old != null && old.state == state && now - old.reportedAtEpochMs < HEARTBEAT_MS) return old
+            val episode = if (old != null && old.pending == pending && old.state != "DETACHED")
+                old.episodeId else UUID.randomUUID().toString()
+            return PendingDeviceNotice(selfId, safeName(selfName), selfType, pending, episode,
+                maxOf(now, (old?.reportedAtEpochMs ?: 0L) + 1L), state)
+        }
+
+        /** Retiring a link is not a successful data sync, and applies to that folder only. */
+        fun retire(old: PendingDeviceNotice, now: Long = System.currentTimeMillis()): PendingDeviceNotice =
+            if (old.state == "DETACHED") old else old.copy(
+                pending = false, state = "DETACHED",
+                reportedAtEpochMs = maxOf(now, old.reportedAtEpochMs + 1L)
+            )
+
+        /** A retired link must not mask a live notice in a different configured cloud. */
+        fun mergeDestinations(folders: List<List<PendingDeviceNotice>>): List<PendingDeviceNotice> {
+            val all = folders.flatten()
+            val active = mergeKnown(emptyList(), all.filter { it.state != "DETACHED" })
+            val activeIds = active.map { it.deviceId }.toSet()
+            return active + mergeKnown(emptyList(), all.filter {
+                it.state == "DETACHED" && it.deviceId !in activeIds
+            })
+        }
+
+        fun visibleOthers(known: List<PendingDeviceNotice>, selfId: String): List<PendingDeviceNotice> =
+            known.filter { it.deviceId != selfId && it.state != "DETACHED" }
+                .sortedWith(compareByDescending<PendingDeviceNotice> { it.pending }.thenBy { it.displayName.lowercase() })
+
+        fun statusFor(
+            localPending: Boolean, uploading: Boolean, storageFull: Boolean,
+            mirrorPending: Boolean, uploadFailed: Boolean
+        ): String = when {
+            storageFull -> "STORAGE_FULL"
+            uploading -> "UPLOADING"
+            localPending && uploadFailed -> "UPLOAD_FAILED"
+            localPending -> "PENDING"
+            mirrorPending -> "MIRROR_PENDING"
+            uploadFailed -> "UPLOAD_FAILED"
+            else -> "SYNCED"
+        }
 
         fun shouldWrite(existing: PendingDeviceNotice?, desired: PendingDeviceNotice): Boolean =
             existing == null || (existing != desired &&
