@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.desktop
 
 import com.praveen.ridernotes.common.CloudStorageFailure
+import com.praveen.ridernotes.common.CloudRepairRequest
 import com.praveen.ridernotes.common.DeviceStorage
 import com.praveen.ridernotes.common.isPcTextNoteMarker
 
@@ -155,6 +156,135 @@ object DesktopDeltaCloudTransport {
         return message
     }
 
+    /**
+     * Process distinct requests in each linked cloud. Only the exact published
+     * revision, path, length and checksum are eligible. A failed source does
+     * not acknowledge the request; another device can still serve it.
+     */
+    internal fun processRepairRequests(
+        primaryZip: File, secondaryZip: File?, localRoots: Sequence<File>,
+        selfId: String = DesktopDeviceIdentity.id()
+    ): List<String> {
+        val zips = listOfNotNull(primaryZip, secondaryZip).distinctBy {
+            runCatching { it.canonicalFile }.getOrDefault(it.absoluteFile)
+        }
+        val roots = localRoots.toList()
+        val messages = mutableListOf<String>()
+        for (zip in zips) {
+            runCatching {
+                val root = zip.absoluteFile.parentFile ?: return@runCatching
+                val head = BackupPublisher.remoteManifestFor(zip) ?: return@runCatching
+                if (head.deltaIndexSha256 == null) return@runCatching
+                val revisions = publishedEntries(root, head).map(DesktopDeltaJournal.Entry::revision)
+                val requests = root.listFiles().orEmpty().mapNotNull { file ->
+                    if (!CloudRepairRequest.isRequest(file.name) || file.length() !in 1L..CloudRepairRequest.MAX_BYTES.toLong()) null
+                    else runCatching { CloudRepairRequest.decode(file.readText(), file.name) }.getOrNull()
+                }.filter { request ->
+                    request.requesterId != selfId && request.revisionId == head.revisionId &&
+                        !request.acknowledged(readRepairResponse(root, request))
+                }.sortedByDescending { it.createdAt }
+
+                var attempted = 0
+                for (request in requests) {
+                    val revision = revisions.singleOrNull {
+                        it.operation == DeltaOperation.UPSERT &&
+                            request.matches(head.revisionId, it.relativePath, it.sha256, it.sizeBytes)
+                    } ?: continue
+                    if (attempted++ >= 8) break
+                    if (BackupPublisher.remoteManifestFor(zip) != head) break
+                    val staged = File.createTempFile("rider-repair-", ".tmp")
+                    try {
+                        val source = roots.asSequence().mapNotNull { base ->
+                            runCatching {
+                                val candidate = File(base, archivePath(request.relativePath)).canonicalFile
+                                candidate.takeIf {
+                                    it.path.startsWith(base.canonicalPath + File.separator) && objectMatches(it, revision)
+                                }
+                            }.getOrNull()
+                        }.firstOrNull()
+                        val available = (source != null && copyExactTo(source, staged, revision)) ||
+                            zips.any { candidate -> copyVerifiedFromCloud(candidate, revision, staged) }
+                        if (!available || BackupPublisher.remoteManifestFor(zip) != head ||
+                            request.acknowledged(readRepairResponse(root, request))) continue
+                        writeCloudObject(staged, File(root, OBJECT_DIRECTORY), revision)
+                        if (BackupPublisher.remoteManifestFor(zip) != head) continue
+                        val bytes = request.response(selfId).toByteArray(Charsets.UTF_8)
+                        DeviceStorage.writeAtomically(File(root, request.responseName), bytes.size.toLong()) { it.write(bytes) }
+                        messages += "Re-staged ${request.relativePath.substringAfterLast('/')} for another device."
+                    } catch (error: Exception) {
+                        if (DeviceStorage.isFull(error)) break
+                    } finally {
+                        staged.delete()
+                    }
+                }
+            }
+        }
+        return messages
+    }
+
+    private fun readRepairResponse(root: File, request: CloudRepairRequest): String? = runCatching {
+        val file = File(root, request.responseName)
+        if (!file.isFile || file.length() !in 1L..CloudRepairRequest.MAX_BYTES.toLong()) null else file.readText()
+    }.getOrNull()
+
+    private fun requestPeerRepair(zip: File, manifest: SyncManifest?, revision: DeltaEntityRevision) {
+        if (manifest == null || manifest.deltaIndexSha256 == null) return
+        val path = revision.relativePath ?: return
+        val hash = revision.sha256 ?: return
+        val size = revision.sizeBytes ?: return
+        runCatching {
+            val root = requireNotNull(zip.absoluteFile.parentFile)
+            val request = CloudRepairRequest.create(
+                DesktopDeviceIdentity.id(), manifest.revisionId, path, hash, size
+            )
+            val target = File(root, request.fileName)
+            if (!target.isFile) {
+                val bytes = request.encode().toByteArray(Charsets.UTF_8)
+                DeviceStorage.writeAtomically(target, bytes.size.toLong()) { it.write(bytes) }
+            }
+        }
+    }
+
+    private class ExactCopyMismatch : java.io.IOException()
+
+    private fun copyExact(input: java.io.InputStream, target: File, revision: DeltaEntityRevision): Boolean = try {
+        DeviceStorage.writeAtomically(target, revision.sizeBytes) { output ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val count = input.copyTo(DigestOutputStream(output, digest))
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            if (count != revision.sizeBytes || hash != revision.sha256) throw ExactCopyMismatch()
+        }
+        true
+    } catch (_: ExactCopyMismatch) {
+        false
+    }
+
+    private fun copyExactTo(source: File, target: File, revision: DeltaEntityRevision): Boolean = try {
+        source.isFile && source.length() == revision.sizeBytes &&
+            source.inputStream().buffered().use { copyExact(it, target, revision) }
+    } catch (error: Exception) {
+        if (DeviceStorage.isFull(error)) throw error
+        false
+    }
+
+    /** Only bytes, never the alternate cloud's revision, are used as fallback. */
+    internal fun copyVerifiedFromCloud(zip: File, revision: DeltaEntityRevision, target: File): Boolean {
+        try {
+            val root = zip.absoluteFile.parentFile ?: return false
+            val path = revision.relativePath ?: return false
+            if (copyExactTo(File(File(root, OBJECT_DIRECTORY), objectName(revision)), target, revision)) return true
+            if (!zip.isFile) return false
+            return ZipFile(zip).use { archive ->
+                val entry = archive.getEntry(archivePath(path)) ?: return false
+                !entry.isDirectory && entry.size == revision.sizeBytes &&
+                    archive.getInputStream(entry).buffered().use { copyExact(it, target, revision) }
+            }
+        } catch (error: Exception) {
+            if (DeviceStorage.isFull(error)) throw error
+            return false
+        }
+    }
+
     /** Repair any published file object using an exact matching local copy. No new revision is made. */
     fun resendPublishedObject(
         primaryZip: File,
@@ -262,11 +392,16 @@ object DesktopDeltaCloudTransport {
         val cloudRoot = zipFile.absoluteFile.parentFile ?: return
         val indexFile = File(cloudRoot, INDEX_FILE)
         if (!indexFile.isFile) return
-        val entries = DesktopDeltaJournal.read(indexFile)
+        val head = BackupPublisher.remoteManifestFor(zipFile)
+        val entries = if (head?.deltaIndexSha256 != null) publishedEntries(cloudRoot, head)
+            else DesktopDeltaJournal.read(indexFile)
         if (entries.isEmpty()) return
         val revisions = entries.map(DesktopDeltaJournal.Entry::revision)
         applyTopicPayloads(extractedRoot, revisions)
-        applyFileObjects(zipFile, cloudRoot, extractedRoot, revisions)
+        applyFileObjects(zipFile, cloudRoot, extractedRoot, revisions, head)
+        if (head != null) check(BackupPublisher.remoteManifestFor(zipFile) == head) {
+            "The cloud revision changed while preparing the restore. Retry."
+        }
         DesktopDeltaJournal.write(
             File(extractedRoot, DesktopDeltaJournal.FILE_NAME),
             entries.map { it.copy(pendingUpload = false) }
@@ -393,9 +528,15 @@ object DesktopDeltaCloudTransport {
         zipFile: File,
         cloudRoot: File,
         extractedRoot: File,
-        revisions: List<DeltaEntityRevision>
+        revisions: List<DeltaEntityRevision>,
+        head: SyncManifest?
     ) {
         val objects = File(cloudRoot, OBJECT_DIRECTORY)
+        val alternate = DesktopDeviceIdentity.secondaryBackupPath()?.let(::File)?.takeUnless {
+            runCatching { it.canonicalFile == zipFile.canonicalFile }.getOrDefault(it == zipFile)
+        } ?: DesktopDeviceIdentity.lastBackupPath()?.let(::File)?.takeUnless {
+            runCatching { it.canonicalFile == zipFile.canonicalFile }.getOrDefault(it == zipFile)
+        }
         revisions.filter { it.relativePath != null }.forEach { revision ->
             val target = File(extractedRoot, archivePath(revision.relativePath.orEmpty())).canonicalFile
             require(target.path.startsWith(extractedRoot.canonicalPath + File.separator))
@@ -412,11 +553,11 @@ object DesktopDeltaCloudTransport {
                     return@forEach
                 }
                 val source = File(objects, objectName(revision))
-                require(source.isFile) { "Cloud delta object is missing for ${revision.entityId}" }
-                target.parentFile?.mkdirs()
-                source.copyTo(target, overwrite = true)
-                check(objectMatches(target, revision)) {
-                    "Cloud delta object is still syncing for ${revision.entityId}"
+                val copied = copyExactTo(source, target, revision) ||
+                    (alternate != null && copyVerifiedFromCloud(alternate, revision, target))
+                if (!copied) {
+                    requestPeerRepair(zipFile, head, revision)
+                    error("Cloud file missing or unverified: ${revision.relativePath}. A repair may be served by another linked device; retry after cloud sync.")
                 }
             }
         }
