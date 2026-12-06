@@ -28,7 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import java.util.concurrent.TimeUnit
 
-/** Exchanges only advisory metadata with the existing Cloud 1 SAF folder. */
+/** Directly exchanges advisory metadata with every configured cloud folder. */
 object PendingDeviceSignals {
     private const val PREFS = "rider_notes_pending_device_signals"
     private const val IMMEDIATE = "rider_pending_device_signal_now"
@@ -40,18 +40,32 @@ object PendingDeviceSignals {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private fun scope(context: Context): String? =
-        CloudSyncManager.destinationUri(context)?.toString()
-            ?.takeIf { CloudSyncManager.mode(context) != CloudSyncManager.Mode.OFF }
+    private fun destinations(context: Context): List<Pair<CloudSyncManager.Destination, android.net.Uri>> =
+        if (CloudSyncManager.mode(context) == CloudSyncManager.Mode.OFF) emptyList()
+        else CloudSyncManager.configuredDestinations(context).distinctBy { it.second.toString() }
 
     private fun readKnown(context: Context, folder: String): List<PendingDeviceNotice> {
         val p = prefs(context)
-        if (p.getString("scope", null) != folder) return emptyList()
+        // Migrate the original Cloud 1 cache lazily; each destination now has its own cache.
+        val encoded = p.getString("known:$folder", null)
+            ?: p.getString("known", "[]").takeIf { p.getString("scope", null) == folder }
+            ?: "[]"
         return runCatching {
-            val array = JSONArray(p.getString("known", "[]"))
+            val array = JSONArray(encoded)
             (0 until array.length()).mapNotNull { PendingDeviceNotice.decode(array.getString(it)) }
         }.getOrDefault(emptyList())
     }
+
+    private fun remember(context: Context, folder: String, known: List<PendingDeviceNotice>) {
+        val array = JSONArray()
+        known.forEach { array.put(it.encode()) }
+        prefs(context).edit().putString("known:$folder", array.toString()).apply()
+    }
+
+    private fun combinedKnown(context: Context, folders: List<String>): List<PendingDeviceNotice> =
+        folders.fold(emptyList<PendingDeviceNotice>()) { acc, folder ->
+            PendingDeviceNotice.mergeKnown(acc, readKnown(context, folder))
+        }
 
     private fun constraints(context: Context): Constraints =
         Constraints.Builder().setRequiredNetworkType(
@@ -63,16 +77,16 @@ object PendingDeviceSignals {
     fun configure(context: Context) {
         val app = context.applicationContext
         runCatching {
-            val folder = scope(app)
+            val folders = destinations(app).map { it.second.toString() }
             val manager = WorkManager.getInstance(app)
-            if (folder == null) {
+            if (folders.isEmpty()) {
                 current.value = emptyList()
                 manager.cancelUniqueWork(IMMEDIATE)
                 manager.cancelUniqueWork(PERIODIC)
                 return@runCatching
             }
             val self = SyncRevisionStore.deviceId(app)
-            current.value = PendingDeviceNotice.pendingOthers(readKnown(app, folder), self)
+            current.value = PendingDeviceNotice.pendingOthers(combinedKnown(app, folders), self)
             manager.enqueueUniquePeriodicWork(
                 PERIODIC, ExistingPeriodicWorkPolicy.UPDATE,
                 PeriodicWorkRequestBuilder<PendingDeviceSignalWorker>(15, TimeUnit.MINUTES)
@@ -86,7 +100,7 @@ object PendingDeviceSignals {
     fun requestExchange(context: Context) {
         val app = context.applicationContext
         runCatching {
-            if (scope(app) == null) return@runCatching
+            if (destinations(app).isEmpty()) return@runCatching
             WorkManager.getInstance(app).enqueueUniqueWork(
                 IMMEDIATE, ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<PendingDeviceSignalWorker>()
@@ -104,44 +118,73 @@ object PendingDeviceSignals {
         }
     }.getOrNull()
 
+    private data class FolderObservation(
+        val key: String,
+        val root: DocumentFile?,
+        val listingAvailable: Boolean,
+        val known: List<PendingDeviceNotice>
+    )
+
+    /** Only write this device's own notice; never relay another device's notice from Android. */
+    private fun publish(context: Context, root: DocumentFile, desired: PendingDeviceNotice): Boolean =
+        runCatching {
+            val existingFile = root.findFile(desired.fileName)
+            val existing = existingFile?.let { read(context, it) }
+            if (existing == desired) return@runCatching true
+            if (!PendingDeviceNotice.shouldWrite(existing, desired)) return@runCatching false
+            DeltaCloudTransport.writeText(context, root, desired.fileName, desired.encode())
+            true
+        }.getOrDefault(false)
+
     /** A failed advisory read/write must not affect Rider Notes data or normal sync. */
     @Synchronized
     internal fun exchange(context: Context): Boolean {
-        val folder = scope(context) ?: return true
+        val configured = destinations(context)
+        if (configured.isEmpty()) return true
         val mode = CloudSyncManager.mode(context)
         if (!CloudSyncManager.isNetworkReady(context, mode)) return false
-        val root = CloudSyncManager.destinationDocument(context) ?: return false
         val self = SyncRevisionStore.deviceId(context)
-        val oldKnown = readKnown(context, folder)
+        val keys = configured.map { it.second.toString() }
+        val oldKnown = combinedKnown(context, keys)
         val dirty = SyncRevisionStore.isDirty(context)
-        val children = runCatching { root.listFiles() }.getOrNull() ?: return false
-        val received = children.mapNotNull { read(context, it) }
-        var known = PendingDeviceNotice.mergeKnown(oldKnown, received)
-        val previous = known.firstOrNull { it.deviceId == self }
-        val desired = PendingDeviceNotice.transition(
-            previous, self, SyncRevisionStore.deviceName(), "ANDROID", dirty
+
+        val observations = configured.map { (_, uri) ->
+            val key = uri.toString()
+            val root = runCatching { DocumentFile.fromTreeUri(context, uri) }.getOrNull()
+            val files = runCatching { root?.listFiles() }.getOrNull()
+            val received = files?.mapNotNull { read(context, it) }.orEmpty()
+            FolderObservation(
+                key, root, files != null,
+                PendingDeviceNotice.mergeKnown(readKnown(context, key), received)
+            )
+        }
+        val combined = observations.fold(emptyList<PendingDeviceNotice>()) { acc, folder ->
+            PendingDeviceNotice.mergeKnown(acc, folder.known)
+        }
+        val desired = PendingDeviceNotice.desiredOwnStatus(
+            combined, self, SyncRevisionStore.deviceName(), "ANDROID", dirty
         )
-        var written = true
-        if (desired != null) {
-            known = PendingDeviceNotice.mergeKnown(known, listOf(desired))
-            val visible = received.firstOrNull { it.deviceId == self }
-            if (visible != desired) {
-                if (scope(context) != folder) return false
-                written = runCatching {
-                    DeltaCloudTransport.writeText(context, root, desired.fileName, desired.encode())
-                }.isSuccess
+        var allSucceeded = true
+        observations.forEach { folder ->
+            // The folder configuration may change while a provider call is underway.
+            if (destinations(context) != configured) return false
+            val known = if (desired == null) folder.known
+                else PendingDeviceNotice.mergeKnown(folder.known, listOf(desired))
+            remember(context, folder.key, known)
+            val root = folder.root
+            if (!folder.listingAvailable || root == null) {
+                allSucceeded = false
+            } else if (desired != null && !publish(context, root, desired)) {
+                allSucceeded = false
             }
         }
-        if (scope(context) != folder) return false
+        if (destinations(context) != configured) return false
         val oldOthers = PendingDeviceNotice.pendingOthers(oldKnown, self)
-        val others = PendingDeviceNotice.pendingOthers(known, self)
-        val array = JSONArray()
-        known.forEach { array.put(it.encode()) }
-        prefs(context).edit().putString("scope", folder).putString("known", array.toString()).apply()
+        val others = PendingDeviceNotice.pendingOthers(combinedKnown(context, keys), self)
         current.value = others
         runCatching { notifyChanges(context, oldOthers, others) }
-        // If a recording or sync changed local state while I/O was in progress, exchange again.
-        return written && dirty == SyncRevisionStore.isDirty(context)
+        // Retry failed destinations independently and re-exchange if local dirty state changed.
+        return allSucceeded && dirty == SyncRevisionStore.isDirty(context)
     }
 
     private fun notifyChanges(
