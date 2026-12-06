@@ -227,6 +227,9 @@ object PendingDeviceSignals {
 class PendingDeviceSignalWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         val completed = runCatching { PendingDeviceSignals.exchange(applicationContext) }.getOrDefault(false)
+        // The advisory worker is also a bounded repair-request poller. It does not
+        // change local note data, and remains independent of the normal upload worker.
+        runCatching { PhoneCloudRepair.process(applicationContext) }
         return if (!completed && runAttemptCount < 3) Result.retry() else Result.success()
     }
 }
