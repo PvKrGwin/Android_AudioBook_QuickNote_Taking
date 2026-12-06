@@ -288,6 +288,60 @@ class DesktopDeltaCloudTransportTest {
     }
 
     @Test
+    fun phoneRepairRequestRestoresExactMetadataAndIsProcessedOnlyOnce() {
+        val root = createTempDirectory("rider-phone-repair-").toFile()
+        val primary = File(root, "primary").apply { mkdirs() }
+        val secondary = File(root, "secondary").apply { mkdirs() }
+        val zip = emptyCheckpoint(primary)
+        val secondaryZip = File(secondary, zip.name)
+        val updated = BackupEditor.addTypedMediaNote(
+            BackupImporter.import(zip),
+            CapturedMedia("Standalone", null, "Repair note", null, null), "Repair without audio"
+        )
+        val audio = requireNotNull(updated.notes.single().audioFile)
+        val metadata = File(audio.parentFile, "${audio.nameWithoutExtension}.json")
+        val entries = DesktopDeltaJournal.reconcile(updated)
+        val manifest = SyncManifestCodec.next(updated.syncManifest)
+        assertTrue(DesktopDeltaCloudTransport.publish(
+            updated, entries, manifest, secondaryZip, providerInSync = { true }
+        ).secondaryMirrored)
+        val primaryObject = cloudObject(primary, metadata)
+        val secondaryObject = cloudObject(secondary, metadata)
+        assertTrue(primaryObject.delete())
+        assertTrue(secondaryObject.delete())
+        val requestFile = File(primary, DesktopDeltaCloudTransport.REPAIR_REQUEST_FILE)
+        fun request(hash: String) {
+            requestFile.writeText(org.json.JSONObject()
+                .put("schemaVersion", 1)
+                .put("requestId", java.util.UUID.randomUUID().toString())
+                .put("revisionId", manifest.revisionId)
+                .put("relativePath", "recordings/${metadata.name}")
+                .put("sha256", hash)
+                .toString())
+        }
+
+        request("0".repeat(64))
+        assertEquals(null, DesktopDeltaCloudTransport.processRepairRequest(
+            zip, secondaryZip, sequenceOf(updated.extractedRoot)
+        ))
+        assertFalse(primaryObject.exists())
+        assertFalse(secondaryObject.exists())
+
+        request(sha256(metadata))
+        val response = DesktopDeltaCloudTransport.processRepairRequest(
+            zip, secondaryZip, sequenceOf(updated.extractedRoot)
+        )
+        assertTrue(requireNotNull(response).contains("both cloud folders"), response)
+        assertEquals(sha256(metadata), sha256(primaryObject))
+        assertEquals(sha256(metadata), sha256(secondaryObject))
+        assertEquals(manifest.revisionId, BackupPublisher.remoteManifestFor(zip)?.revisionId)
+        assertEquals(manifest.revisionId, BackupPublisher.remoteManifestFor(secondaryZip)?.revisionId)
+        assertEquals(null, DesktopDeltaCloudTransport.processRepairRequest(
+            zip, secondaryZip, sequenceOf(updated.extractedRoot)
+        ))
+    }
+
+    @Test
     fun secondaryFailureIsReportedWhilePrimaryStoreRemainsAvailable() {
         val root = createTempDirectory("rider-partial-cloud-").toFile()
         val primary = File(root, "primary").apply { mkdirs() }
