@@ -214,6 +214,7 @@ object CloudSyncManager {
             SyncRevisionStore.markLocalModified(context)
         }
         schedule(context)
+        PendingDeviceSignals.configure(context)
     }
 
     fun removeDestination(
@@ -236,6 +237,7 @@ object CloudSyncManager {
         } else {
             schedule(context)
         }
+        PendingDeviceSignals.configure(context)
     }
 
     fun mode(context: Context): Mode = runCatching {
@@ -253,6 +255,7 @@ object CloudSyncManager {
             )
             .apply()
         schedule(context)
+        PendingDeviceSignals.configure(context)
     }
 
     fun enqueueNow(context: Context, replaceQueuedWork: Boolean = true) {
