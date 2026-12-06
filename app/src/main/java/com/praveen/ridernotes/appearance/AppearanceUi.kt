@@ -299,7 +299,12 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                                     ThemeStories.chapter(theme.id)?.let { story ->
                                         Text(story.heading,style=MaterialTheme.typography.labelSmall)
                                     }
-                                    if (theme.id in StoryArtPack.allowedIds) {
+                                    if (theme.id in CharacterScenes.ids || theme.id in StoryArtPack.allowedIds) {
+                                        val native=remember(theme.id) {
+                                            CharacterScenes.asset(theme.id)?.let { path ->
+                                                runCatching {context.assets.open(path).close()}.isSuccess
+                                            }==true
+                                        }
                                         val imported=remember(theme.id,revision.longValue) {
                                             StoryArtPack.asset(storyArtRoot(context),theme.id)!=null
                                         }
@@ -309,6 +314,7 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                                             }==true
                                         }
                                         Text(when {
+                                            native -> "Built-in AI character scene"
                                             imported -> "Generated AI illustration"
                                             available -> "Illustrated study"
                                             else -> "Original symbolic artwork"

@@ -73,11 +73,14 @@ internal fun storyArtRoot(context: Context): File = File(context.noBackupFilesDi
 fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier, revision: Long = 0L, preview: Boolean = false) {
     val context = LocalContext.current
     val measurer = rememberTextMeasurer()
-    val bitmap = key(theme.id, revision) {
-        produceState<Bitmap?>(null, theme.id, revision) {
+    val loaded = key(theme.id, revision) {
+        produceState<Pair<Bitmap?, Boolean>?>(null, theme.id, revision) {
             value = withContext(Dispatchers.IO) {
-                runCatching {
-                    if (theme.motif == ArtMotif.CUSTOM) {
+                val full = CharacterScenes.asset(theme.id)?.let { path ->
+                    runCatching { context.assets.open(path).use { BitmapFactory.decodeStream(it) } }.getOrNull()
+                }
+                if (full != null) full to true else runCatching {
+                    val legacy = if (theme.motif == ArtMotif.CUSTOM) {
                         BitmapFactory.decodeFile(PersonalArtwork.file(context).absolutePath)
                     } else {
                         val imported = StoryArtPack.asset(storyArtRoot(context),theme.id)
@@ -86,15 +89,22 @@ fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier
                             context.assets.open(path).use { BitmapFactory.decodeStream(it) }
                         }
                     }
+                    legacy to false
                 }.getOrNull()
             }
         }.value
     }
+    val bitmap = loaded?.first
+    val fullScene = loaded?.second == true
     BoxWithConstraints(modifier.background(Color(theme.base))) {
         if (theme.hasArtwork) {
             val wide = maxWidth.value > maxHeight.value * 1.12f
             val scene = theme.id in StoryArtPack.divineIds && bitmap != null
-            if (theme.motif == ArtMotif.CUSTOM && bitmap != null) {
+            if (fullScene && bitmap != null) {
+                Image(bitmap.asImageBitmap(), contentDescription = null,
+                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                    alignment = Alignment.BottomEnd)
+            } else if (theme.motif == ArtMotif.CUSTOM && bitmap != null) {
                 Image(bitmap.asImageBitmap(), contentDescription = null,
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
@@ -123,7 +133,14 @@ fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier
                 }
             }
             // Applied only to wallpaper; foreground popups and controls remain fully opaque.
-            if (!preview) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = ThemeCatalog.scrimAlpha(strength))))
+            if (!preview) {
+                val alpha = if (fullScene) CharacterScenes.scrimAlpha(strength) else ThemeCatalog.scrimAlpha(strength)
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = alpha)))
+                if (fullScene) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha = .46f),
+                    .38f to Color.Black.copy(alpha = .18f),
+                    .68f to Color.Transparent, 1f to Color.Transparent)))
+            }
         }
     }
 }
