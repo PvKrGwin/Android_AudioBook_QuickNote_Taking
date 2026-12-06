@@ -17,7 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,9 +91,11 @@ fun ReadingAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    selected: Boolean = false
+    selected: Boolean = false,
+    description: String? = null
 ) {
-    TextButton(onClick = onClick, enabled = enabled, modifier = modifier,
+    TextButton(onClick = onClick, enabled = enabled,
+        modifier = if (description == null) modifier else modifier.semantics { contentDescription = description },
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
         colors = ButtonDefaults.textButtonColors(
             contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
@@ -224,7 +227,7 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                         ), modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                ThemeArtwork(theme, 1f, Modifier.size(width = 72.dp, height = 88.dp), revision.longValue)
+                                ThemeArtwork(theme, 1f, Modifier.size(width = 72.dp, height = 88.dp), revision.longValue, preview = true)
                                 Column(Modifier.weight(1f)) {
                                     Text(theme.name, fontWeight = FontWeight.SemiBold)
                                     if (theme.detail.isNotBlank()) Text(theme.detail, style = MaterialTheme.typography.bodySmall)
