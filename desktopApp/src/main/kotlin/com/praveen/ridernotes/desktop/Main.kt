@@ -10,6 +10,9 @@ import com.praveen.ridernotes.common.CloudStorageFailure
 import com.praveen.ridernotes.common.TopicLink
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.Image as ComposeImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
@@ -60,6 +63,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.TextFieldValue
@@ -166,7 +174,7 @@ fun main() = application {
             // painterResource here caused Skia to reject the same packaged artwork.
             window.iconImage = appIcon
         }
-        MaterialTheme {
+        DesktopAppearance {
             RiderNotesDesktopApp(mediaNoteRequest, tray, appIcon, globalHotkeyAvailable)
         }
     }
@@ -179,6 +187,11 @@ private fun RiderNotesDesktopApp(
     appIcon: BufferedImage,
     globalHotkeyAvailable: Boolean
 ) {
+    val readingPreferences = LocalPcReading.current
+    var showAppearance by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showHeaderMenu by remember { mutableStateOf(false) }
+    if (showAppearance) PcAppearanceDialog { showAppearance = false }
     var snapshot by remember { mutableStateOf<BackupSnapshot?>(null) }
     var baseSnapshot by remember { mutableStateOf<BackupSnapshot?>(null) }
     var status by remember { mutableStateOf("Open RiderNotes_Full_Backup.zip to begin.") }
@@ -1578,92 +1591,60 @@ private fun RiderNotesDesktopApp(
     }
 
     DeviceStorageDialog()
-    Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+    Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
+            // The title and credit are outside every tab and scrolling content area.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("Rider Notes", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("Windows companion · Google Drive desktop sync")
+                    Text("Rider Notes", fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                    Text("Designed by Praveen Kumar V (praveengwin@gmail.com)",
+                        fontSize = 10.sp, lineHeight = 12.sp, color = MaterialTheme.colorScheme.onBackground)
                 }
-                SwingPanel(
-                    factory = {
-                        JLabel(
-                            ImageIcon(appIcon.getScaledInstance(76, 76, Image.SCALE_SMOOTH))
-                        ).apply {
-                            horizontalAlignment = SwingConstants.CENTER
-                            verticalAlignment = SwingConstants.CENTER
-                            isOpaque = false
-                        }
-                    },
-                    modifier = Modifier.width(94.dp).height(76.dp)
-                )
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    OutlinedButton(
-                        enabled = snapshot != null,
-                        onClick = ::requestMediaNote
-                    ) { Text("✎ Add media note") }
-                    Text(
-                        if (globalHotkeyAvailable) {
-                            WindowsGlobalHotkey.DISPLAY_SHORTCUT
-                        } else {
-                            "Shortcut unavailable"
-                        },
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(
-                    enabled = DesktopUndoStore.canUndo(snapshot),
-                    onClick = {
-                        val current = snapshot ?: return@OutlinedButton
-                        restoreUndo(current)
-                    }
-                ) { Text("↶ Undo") }
-                Button(
-                    enabled = dirty,
-                    onClick = { publishNow() },
+                PcAction("Themes", { showAppearance = true })
+                PcAction("✎ Add note", ::requestMediaNote, enabled = snapshot != null)
+                Button(enabled = dirty, onClick = { publishNow() },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFC62828),
-                        contentColor = Color.White,
-                        disabledContainerColor = if (syncSucceeded) Color(0xFF2E7D32) else Color(0xFF9E9E9E),
-                        disabledContentColor = Color.White
-                    )
-                ) {
-                    Text(
-                        when {
-                            fullClouds.isNotEmpty() -> "$fullClouds full · free space, then retry"
-                            dirty && (primaryUploadStatus.state.failed || secondaryUploadStatus.state.failed) ->
-                                "Retry incomplete cloud upload"
-                            dirty -> "Sync now — recommended"
-                            syncSucceeded -> "✓ Delta saved — verify Drive upload"
-                            else -> "Sync now — no local changes"
+                        containerColor = Color(0xFFC62828), contentColor = Color.White,
+                        disabledContainerColor = if (syncSucceeded) Color(0xFF2E7D32) else MaterialTheme.colorScheme.surfaceVariant,
+                        disabledContentColor = if (syncSucceeded) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                    )) {
+                    Text(when {
+                        fullClouds.isNotEmpty() -> "$fullClouds full · retry"
+                        dirty && (primaryUploadStatus.state.failed || secondaryUploadStatus.state.failed) -> "Retry upload"
+                        dirty -> "Sync now — recommended"
+                        syncSucceeded -> "✓ Delta saved"
+                        else -> "No local changes"
+                    }, fontSize = 12.sp)
+                }
+                Box {
+                    PcAction("More ⋮", { showHeaderMenu = true })
+                    DropdownMenu(showHeaderMenu, { showHeaderMenu = false }) {
+                        DropdownMenuItem(text = { Text("Add media note · " +
+                            if (globalHotkeyAvailable) WindowsGlobalHotkey.DISPLAY_SHORTCUT else "Shortcut unavailable") },
+                            enabled = snapshot != null, onClick = { showHeaderMenu = false; requestMediaNote() })
+                        DropdownMenuItem(text = { Text("Undo") }, enabled = DesktopUndoStore.canUndo(snapshot),
+                            onClick = { showHeaderMenu = false; snapshot?.let { restoreUndo(it) } })
+                        DropdownMenuItem(text = { Text(if (showPendingChanges) "Hide pending changes" else "View pending changes") },
+                            enabled = dirty, onClick = { showHeaderMenu = false; showPendingChanges = !showPendingChanges })
+                        DropdownMenuItem(text = { Text("Other devices (${otherDeviceStatuses.size})") },
+                            enabled = otherDeviceStatuses.isNotEmpty(), onClick = { showHeaderMenu = false; showDeviceStatuses = true })
+                        if (WindowsStartupManager.isSupported()) {
+                            DropdownMenuItem(text = { Text(if (startupEnabled) "Startup: On" else "Startup: Off") },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    val target = !startupEnabled
+                                    WindowsStartupManager.setEnabled(target).onSuccess {
+                                        startupEnabled = target
+                                        status = if (target) "Rider Notes will start with Windows" else "Windows startup disabled"
+                                    }.onFailure { status = it.message ?: "Could not change Windows startup" }
+                                })
                         }
-                    )
-                }
-                TextButton(
-                    enabled = dirty,
-                    onClick = { showPendingChanges = !showPendingChanges }
-                ) {
-                    Text(if (showPendingChanges) "▴ Changes" else "▾ Changes")
-                }
-                if (WindowsStartupManager.isSupported()) {
-                    OutlinedButton(onClick = {
-                        val target = !startupEnabled
-                        WindowsStartupManager.setEnabled(target)
-                            .onSuccess {
-                                startupEnabled = target
-                                status = if (target) "Rider Notes will start with Windows" else "Windows startup disabled"
-                            }
-                            .onFailure { status = it.message ?: "Could not change Windows startup" }
-                    }) { Text(if (startupEnabled) "Startup: On" else "Startup: Off") }
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("Designed by Praveen", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Powered by ChatGPT", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                        DropdownMenuItem(text = { Text("Backup & cloud") },
+                            onClick = { showHeaderMenu = false; showBackupStatus = !showBackupStatus })
+                        DropdownMenuItem(text = { Text("Powered by ChatGPT") }, enabled = false, onClick = {})
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -1685,42 +1666,41 @@ private fun RiderNotesDesktopApp(
             if (freshPendingDevices.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D0))
+                    colors = CardDefaults.cardColors(containerColor = pcStatusColor(Color(0xFFFFF3D0), Color(0xFF493A1D)), contentColor = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2)))
                 ) {
                     Column(Modifier.fillMaxWidth().padding(10.dp)) {
                         Text(
                             "Other devices: local changes reported",
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF795300)
+                            color = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2))
                         )
                         Text(
                             freshPendingDevices.joinToString("\n", limit = 3, truncated = "and others") {
                                 "${it.displayName}: ${it.statusLabel(deviceStatusClock)}"
                             } + "\nYou can continue editing.",
                             fontSize = 12.sp,
-                            color = Color(0xFF795300)
+                            color = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2))
                         )
                     }
                 }
             }
-            if (otherDeviceStatuses.isNotEmpty()) {
-                TextButton(onClick = { showDeviceStatuses = !showDeviceStatuses }) {
-                    Text("Other devices (${otherDeviceStatuses.size}) " + if (showDeviceStatuses) "▴" else "▾")
-                }
-                if (showDeviceStatuses) {
-                    Card(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+            if (showDeviceStatuses) {
+                AlertDialog(onDismissRequest = { showDeviceStatuses = false },
+                    title = { Text("Other devices") },
+                    text = {
+                        DesktopScrollColumn(label = "Device status scrollbar", modifier = Modifier.heightIn(max = 350.dp)) {
                             otherDeviceStatuses.forEach { notice ->
                                 Text("${notice.displayName}: ${notice.statusLabel(deviceStatusClock)}", fontSize = 12.sp)
                             }
+                            Text("These notices are informational. You can continue editing.")
                         }
-                    }
-                }
+                    },
+                    confirmButton = { TextButton(onClick = { showDeviceStatuses = false }) { Text("Close") } })
             }
             if (showPendingChanges && dirty) {
                 val changes = DesktopChangeSummaryBuilder.build(baseSnapshot, snapshot)
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1F3)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1745,7 +1725,7 @@ private fun RiderNotesDesktopApp(
             }
             if (snapshot == null) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE5E5)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1756,7 +1736,7 @@ private fun RiderNotesDesktopApp(
                         Text(
                             "⚠ Cloud 1 is not configured on this PC yet. Choose the primary " +
                                 "RiderNotes_Full_Backup.zip to begin.",
-                            color = Color(0xFFC62828),
+                            color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
                         )
                         Button(onClick = {
@@ -1786,13 +1766,12 @@ private fun RiderNotesDesktopApp(
                         modifier = Modifier.weight(1f),
                         fontSize = 12.sp
                     )
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        singleLine = true,
-                        label = { Text(if (selectedTab == 1) "Search Topics (* wildcard)" else "Search Notes (* wildcard)") },
-                        modifier = Modifier.width(300.dp)
-                    )
+                    if (showSearch || searchQuery.isNotBlank()) {
+                        OutlinedTextField(value = searchQuery, onValueChange = { searchQuery = it },
+                            singleLine = true, label = { Text(if (selectedTab == 1) "Search Topics (* wildcard)" else "Search Notes (* wildcard)") },
+                            modifier = Modifier.weight(1f))
+                        PcAction("Clear", { searchQuery = ""; showSearch = false })
+                    } else PcAction("Search", { showSearch = true })
                     Button(onClick = {
                         chooseBackup()?.let {
                             configureCloudZip(DesktopCloudDestination.PRIMARY, it)
@@ -1930,7 +1909,7 @@ private fun RiderNotesDesktopApp(
 
             if (cloudWriteLocked) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE5E5)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1940,7 +1919,7 @@ private fun RiderNotesDesktopApp(
                     ) {
                         Text(
                             "Read-only: a newer Cloud 1 revision must be resolved. Reading, navigation and playback remain available.",
-                            color = Color(0xFFC62828),
+                            color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedButton(onClick = { showCloudChangeDialog = true }) {
@@ -1951,7 +1930,7 @@ private fun RiderNotesDesktopApp(
                 Spacer(Modifier.height(5.dp))
             }
 
-            TabRow(selectedTabIndex = selectedTab) {
+            TabRow(selectedTabIndex = selectedTab, containerColor = pcCardColor()) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -1968,7 +1947,7 @@ private fun RiderNotesDesktopApp(
                     text = { Text("Help / User Manual") }
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(3.dp))
 
             val loaded = snapshot
             if (loaded == null) {
@@ -2843,7 +2822,7 @@ private fun TopicsScreen(
                     TextButton(onClick = {
                         folderActionGroupId = null
                         pendingGroupDeleteId = groupId
-                    }) { Text("Delete", color = Color(0xFFC62828)) }
+                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                     TextButton(onClick = { folderActionGroupId = null }) { Text("Cancel") }
                 }
             }
@@ -3241,7 +3220,7 @@ private fun TopicsScreen(
                         }) { Text("● Record") }
                     }
                     TextButton(onClick = { pendingGroupDeleteId = group.id }) {
-                        Text("Delete folder", color = Color(0xFFC62828))
+                        Text("Delete folder", color = MaterialTheme.colorScheme.error)
                     }
                     }
                 }
@@ -3754,7 +3733,7 @@ private fun TopicPointCard(
             if (originalMissing) {
                 Text(
                     "Original Notes recording is missing — restore it from backup to reactivate this point.",
-                    color = Color(0xFFC62828),
+                    color = MaterialTheme.colorScheme.error,
                     fontSize = 12.sp
                 )
             }
