@@ -141,7 +141,7 @@ object PendingDeviceSignals {
             val self = SyncRevisionStore.deviceId(app)
             val previous = PendingDeviceNotice.mergeKnown(
                 readKnown(app, uri.toString()),
-                root.findFile("${PendingDeviceNotice.PREFIX}$self.json")?.let { read(app, it) }?.let(::listOf).orEmpty()
+                root.findFile("${PendingDeviceNotice.PREFIX}$self.json")?.let { read(app, it) }?.let { listOf(it) }.orEmpty()
             ).firstOrNull { it.deviceId == self } ?: return
             if (CloudSyncManager.isNetworkReady(app) &&
                 CloudSyncManager.configuredDestinations(app).none { it.second == uri }) {
