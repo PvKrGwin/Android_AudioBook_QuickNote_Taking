@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -17,8 +18,8 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
     val s = min(w,h)
     if(s <= 0f) return
     val origin = Offset(w*.5f,h*.52f)
-    val stone = Color(theme.accent)
-    val gold = Color(theme.highlight)
+    val stone = lerp(Color(theme.accent),Color.White,.14f)
+    val gold = lerp(Color(theme.highlight),Color(0xFFFFE6A7),.20f)
     val dark = Color(theme.base)
     val shade = Color(0xFF171D25)
     fun p(x:Float,y:Float) = origin + Offset(x*s,y*s)
@@ -32,12 +33,20 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
     fun line(x:Float,y:Float,x2:Float,y2:Float,color:Color=gold,width:Float=.003f) =
         drawLine(color,p(x,y),p(x2,y2),s*width,StrokeCap.Round)
     fun shape(form:Path,fill:Color,edge:Color=gold.copy(alpha=.65f),width:Float=.003f) {
-        drawPath(form,fill); drawPath(form,edge,style=stroke(width))
+        val bounds=form.getBounds()
+        if(bounds.width>1f && bounds.height>1f && fill.alpha>.65f) {
+            drawPath(form,Brush.linearGradient(listOf(lerp(fill,stone,.27f),fill,lerp(fill,shade,.24f)),
+                start=bounds.topLeft,end=bounds.bottomRight))
+        }else drawPath(form,fill)
+        drawPath(form,edge.copy(alpha=edge.alpha*.15f),style=stroke(width*3f))
+        drawPath(form,edge,style=stroke(width))
     }
     fun box(x:Float,y:Float,ww:Float,hh:Float,fill:Color,edge:Color=gold.copy(alpha=.55f)) {
         if(ww<=0f || hh<=0f) return
         drawRect(fill,p(x,y),Size(ww*s,hh*s))
         drawRect(edge,p(x,y),Size(ww*s,hh*s),style=stroke())
+        if(ww>.035f && hh>.015f) line(x+.002f,y+.003f,x+ww-.002f,y+.003f,
+            lerp(edge,Color.White,.20f).copy(alpha=.54f),.0014f)
     }
     fun oval(x:Float,y:Float,rx:Float,ry:Float,fill:Color,edge:Color?=null) {
         if(rx<=0f||ry<=0f) return
@@ -45,7 +54,8 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
         if(edge!=null)drawOval(edge,p(x-rx,y-ry),Size(2*rx*s,2*ry*s),style=stroke())
     }
     fun glow(x:Float,y:Float,r:Float,color:Color) {
-        drawCircle(Brush.radialGradient(listOf(color.copy(alpha=.8f),color.copy(alpha=.16f),Color.Transparent),
+        drawCircle(Brush.radialGradient(0f to lerp(color,Color.White,.28f).copy(alpha=.86f),
+            .18f to color.copy(alpha=.67f),.51f to color.copy(alpha=.27f),1f to Color.Transparent,
             center=p(x,y),radius=s*r),s*r,p(x,y))
     }
     fun rosette(x:Float,y:Float,r:Float,detail:Int=8) {
@@ -107,8 +117,8 @@ internal fun DrawScope.drawTempleArchitecture(theme: ArtTheme) {
     }
 
     val corridor = theme.id in setOf("temple-mandapa","temple-lamps","temple-sanctum")
-    glow(0f,-.38f,.72f,gold.copy(alpha=.52f))
-    glow(0f,.26f,.63f,stone.copy(alpha=.4f))
+    glow(0f,-.38f,.78f,gold)
+    glow(0f,.26f,.68f,stone)
     if (corridor) {
         // Perspective corridor: converging floor/ceiling lines, receding stone pillars.
         val vanish= -.03f
