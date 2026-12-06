@@ -122,7 +122,10 @@ object ScribTranscriber {
     @Synchronized
     fun enqueue(context: Context, audioFile: File) {
         revisionContext = context.applicationContext
-        val savedTimeout = readTimeout(metadataFileFor(audioFile))
+        val metadata = metadataFileFor(audioFile)
+        // The list displayed by the activity may be older than a completed or paused job.
+        if (!TranscriptionQueuePolicy.isRecoverable(readStatus(metadata))) return
+        val savedTimeout = readTimeout(metadata)
         enqueue(context, audioFile, savedTimeout)
     }
 
@@ -218,28 +221,30 @@ object ScribTranscriber {
                 try {
                     val service = ITranscriptionService.Stub.asInterface(binder)
                     val capabilities = service.capabilities
-                    if (!isActive(connection)) return
-                    if (!capabilities.modelReady) {
+                    synchronized(this@ScribTranscriber) {
+                        if (!isActive(connection)) return
+                        if (!capabilities.modelReady) {
+                            updateMetadata(
+                                metadataFile,
+                                "MODEL_REQUIRED",
+                                error = "Open Scrib and download/select a transcription model"
+                            )
+                            finishActive(appContext, connection, startNext = true)
+                            return
+                        }
+
                         updateMetadata(
                             metadataFile,
-                            "MODEL_REQUIRED",
-                            error = "Open Scrib and download/select a transcription model"
+                            "TRANSCRIBING",
+                            timeoutMs = queuedJob.timeoutMs
                         )
-                        finishActive(appContext, connection, startNext = true)
-                        return
+                        scheduleTimeout(
+                            appContext,
+                            connection,
+                            metadataFile,
+                            queuedJob.timeoutMs
+                        )
                     }
-
-                    updateMetadata(
-                        metadataFile,
-                        "TRANSCRIBING",
-                        timeoutMs = queuedJob.timeoutMs
-                    )
-                    scheduleTimeout(
-                        appContext,
-                        connection,
-                        metadataFile,
-                        queuedJob.timeoutMs
-                    )
                     val audio = ParcelFileDescriptor.open(
                         audioFile,
                         ParcelFileDescriptor.MODE_READ_ONLY
@@ -268,38 +273,47 @@ object ScribTranscriber {
                                 synchronized(this@ScribTranscriber) {
                                     if (!isActive(connection)) return@synchronized
                                     val transcript = text?.trim().orEmpty()
-                            if (transcript.isBlank()) {
-                                updateMetadata(
-                                    metadataFile,
-                                    "NO_SPEECH",
-                                    error = "Scrib returned an empty transcript"
-                                )
-                            } else {
-                                val completedSegments = synchronized(timedSegments) {
-                                    timedSegments.sortedBy { it.startMs }.toList()
-                                }
-                                updateMetadata(
-                                    metadataFile,
-                                    "COMPLETED",
-                                    transcript = transcript,
-                                    segments = completedSegments
-                                )
-                                val transcriptFile = File(
-                                    audioFile.parentFile,
-                                    audioFile.nameWithoutExtension + ".txt"
-                                )
-                                transcriptFile.writeText(transcript)
-                                revisionContext?.let { context ->
-                                    DeltaChangeJournal.recordFile(
-                                        context,
-                                        "transcript:${audioFile.nameWithoutExtension}",
-                                        DeltaEntityKind.TRANSCRIPT,
-                                        transcriptFile,
-                                        "recordings/${transcriptFile.name}"
-                                    )
-                                }
-                            }
-                                    finishActive(appContext, connection, startNext = true)
+                                    try {
+                                        if (transcript.isBlank()) {
+                                            updateMetadata(
+                                                metadataFile,
+                                                "NO_SPEECH",
+                                                error = "Scrib returned an empty transcript"
+                                            )
+                                        } else {
+                                            val completedSegments = synchronized(timedSegments) {
+                                                timedSegments.sortedBy { it.startMs }.toList()
+                                            }
+                                            updateMetadata(
+                                                metadataFile,
+                                                "COMPLETED",
+                                                transcript = transcript,
+                                                segments = completedSegments
+                                            )
+                                            val transcriptFile = File(
+                                                audioFile.parentFile,
+                                                audioFile.nameWithoutExtension + ".txt"
+                                            )
+                                            transcriptFile.writeText(transcript)
+                                            revisionContext?.let { context ->
+                                                DeltaChangeJournal.recordFile(
+                                                    context,
+                                                    "transcript:${audioFile.nameWithoutExtension}",
+                                                    DeltaEntityKind.TRANSCRIPT,
+                                                    transcriptFile,
+                                                    "recordings/${transcriptFile.name}"
+                                                )
+                                            }
+                                        }
+                                    } catch (error: Exception) {
+                                        updateMetadata(
+                                            metadataFile,
+                                            "FAILED",
+                                            error = "Could not save transcript: " + error.javaClass.simpleName
+                                        )
+                                    } finally {
+                                        finishActive(appContext, connection, startNext = true)
+                                    }
                                 }
                             }
                         }
@@ -337,9 +351,12 @@ object ScribTranscriber {
                     }
 
                     val session = audio.use { service.transcribe(it, request, callback) }
-                    synchronized(this@ScribTranscriber) {
-                        activeJob?.takeIf { it.connection === connection }?.session = session
+                    val accepted = synchronized(this@ScribTranscriber) {
+                        val job = activeJob?.takeIf { it.connection === connection }
+                        if (job != null) job.session = session
+                        job != null
                     }
+                    if (!accepted) runCatching { session?.cancel() }
                 } catch (error: Exception) {
                     recoverConnection(appContext, connection, "Scrib connection failed: " + error.javaClass.simpleName)
                 }
@@ -417,6 +434,7 @@ object ScribTranscriber {
         metadataFile: File,
         timeoutMs: Long
     ) {
+        if (!isActive(connection)) return
         activeTimeout?.let(timeoutHandler::removeCallbacks)
         val timeout = Runnable {
             synchronized(this@ScribTranscriber) {
