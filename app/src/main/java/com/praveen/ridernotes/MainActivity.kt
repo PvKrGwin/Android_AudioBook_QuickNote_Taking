@@ -71,6 +71,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -1735,6 +1736,13 @@ private fun DetectorScreen(
     var showNotesDisplay by remember { mutableStateOf(false) }
     var showNoteSearch by remember { mutableStateOf(false) }
     var showNotesMenu by remember { mutableStateOf(false) }
+    var showFullBackupStatus by remember { mutableStateOf(false) }
+    if (showFullBackupStatus) {
+        AlertDialog(onDismissRequest = { showFullBackupStatus = false },
+            title = { Text("Backup status") },
+            text = { Text(backupStatus.value, modifier = Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { showFullBackupStatus = false }) { Text("Close") } })
+    }
     LaunchedEffect(selectedTab.value) {
         readingPreferences.update { it.copy(startTab = selectedTab.value) }
     }
@@ -2035,6 +2043,10 @@ private fun DetectorScreen(
             onCopyTitle = { onCopyTitle(note) },
             onOpenSource = { onOpenSource(note) },
             onSearchSource = { onSearchSource(note) },
+            onEditLink = if (!cloudWriteLocked && YouTubeSourceLink.isSupportedSourceApp(note.sourceApp)) ({
+                manualLinkTarget.value = note
+                manualLinkText.value = note.sourceUrl.orEmpty()
+            }) else null,
             onLongPress = {
                 if (!cloudWriteLocked) {
                     topicPickerLibrary.value = TopicLibraryRepository.load(context)
@@ -3112,7 +3124,13 @@ private fun DetectorScreen(
                     if (backupStatus.value.isNotBlank()) {
                         Text(backupStatus.value, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().clickable { showFullBackupStatus = true })
+                    }
+                    if (sharedLinkStatus.value.isNotBlank()) {
+                        Text("Temporary media link available · tap to view", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.fillMaxWidth().clickable { showSharedLinkDetails.value = true }.padding(3.dp))
                     }
 
                     if (savedNotes.value.isEmpty()) {
@@ -3323,8 +3341,39 @@ private fun topicGroupPath(library: TopicLibrary, group: TopicGroup): String {
 }
 
 @Composable
+private fun NoteGroupHeader(
+    label: String, expanded: Boolean, selected: Boolean, zoom: Float,
+    onExpand: () -> Unit, onSelect: () -> Unit, indent: Boolean = false,
+    onLink: (() -> Unit)? = null
+) {
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(start = if (indent) 10.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = (if (expanded) "▾  " else "▸  ") + label,
+            modifier = Modifier.weight(1f).clickable(onClick = onExpand).padding(vertical = 12.dp, horizontal = 5.dp),
+            color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.SemiBold,
+            fontSize = (if (indent) 13f * zoom else 15f * zoom).sp,
+            maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+        Box {
+            ReadingAction(if (selected) "✓ ⋮" else "⋮", onClick = { menu = true })
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text(if (selected) "Clear group selection" else "Select all in group") },
+                    onClick = { menu = false; onSelect() })
+                onLink?.let { action ->
+                    DropdownMenuItem(text = { Text("Add or edit source link") },
+                        onClick = { menu = false; action() })
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SavedNoteCard(
     note: SavedVoiceNote,
+    displaySettings: ReadingSettings,
     isPlaying: Boolean,
     isSelected: Boolean,
     isHighlighted: Boolean,
@@ -3342,9 +3391,14 @@ private fun SavedNoteCard(
     onCopyTitle: () -> Unit,
     onOpenSource: () -> Unit,
     onSearchSource: () -> Unit,
+    onEditLink: (() -> Unit)?,
     onLongPress: () -> Unit
 ) {
     val context = LocalContext.current
+    val mode = displaySettings.notesMode
+    val zoom = displaySettings.notesZoom.factor
+    var detailExpanded by remember(note.audioFile.absolutePath, mode) { mutableStateOf(mode == ReadingMode.DETAILED) }
+    val expanded = detailExpanded || isPlaying || isHighlighted
     val mediaScope = rememberCoroutineScope()
     var pinStatus by remember(note.audioFile.name) { mutableStateOf<String?>(null) }
     var pinned by remember(note.audioFile.name) { mutableStateOf(PhoneMediaStorage.isPinned(context, note.audioFile)) }
@@ -3373,28 +3427,59 @@ private fun SavedNoteCard(
             onDismiss = { editing = null }
         )
     }
+    val playable = !note.textOnly && (note.audioFile.length() > 0L || cloudOnly || isPlaying)
+    val titleFont = (if (mode == ReadingMode.COMPACT) 14f else 16f) * zoom
+    val metadataFont = (12f * zoom).sp
+    val bodyFont = (14f * zoom).sp
     Card(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(if (mode == ReadingMode.COMPACT) 7.dp else 11.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isHighlighted) Color(0xFFFFF176)
-            else MaterialTheme.colorScheme.surfaceVariant
+            containerColor = if (isHighlighted) MaterialTheme.colorScheme.primaryContainer else readingCardColor(),
+            contentColor = if (isHighlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
         ),
-        modifier = Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress)
+        border = if (isSelected || isHighlighted) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+            else if (mode == ReadingMode.COMPACT) null else readingBorder(),
+        modifier = Modifier.fillMaxWidth().combinedClickable(
+            onClick = { detailExpanded = !detailExpanded }, onLongClick = onLongPress)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            modifier = Modifier.padding(horizontal = mode.padding.dp, vertical = (mode.padding / 2).dp),
+            verticalArrangement = Arrangement.spacedBy(mode.gap.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Checkbox(
-                    checked = isSelected,
-                    onCheckedChange = onSelectionChange
-                )
-                Text(note.title, fontWeight = FontWeight.Bold)
+                Checkbox(checked = isSelected, onCheckedChange = onSelectionChange)
+                Column(Modifier.weight(1f).clickable { detailExpanded = !detailExpanded }) {
+                    Text(note.title, fontWeight = FontWeight.Bold, fontSize = titleFont.sp,
+                        maxLines = if (expanded) Int.MAX_VALUE else if (mode == ReadingMode.COMPACT) 2 else 3,
+                        overflow = TextOverflow.Ellipsis)
+                    if (!expanded) {
+                        val metadata = listOfNotNull(
+                            note.sourceApp.takeIf { displaySettings.showSource },
+                            note.recordedAtLabel.takeIf { displaySettings.showTimestamp },
+                            if (note.textOnly) "Text" else if (cloudOnly) "Cloud audio" else "Audio",
+                            if (!note.textOnly && note.transcript.isNullOrBlank()) note.transcriptionStatus.lowercase().replace('_', ' ') else null
+                        ).joinToString(" · ")
+                        Text(metadata, fontSize = metadataFont, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (playable) ReadingAction(if (!isPlaying) "▶ Play" else if (isPaused) "▶ Resume" else "Ⅱ Pause", onClick = onPlay)
+                ReadingAction(if (expanded) "▴" else "▾", onClick = { detailExpanded = !detailExpanded })
             }
+            if (!expanded && displaySettings.showPreview) {
+                val preview = if (note.textOnly) note.typedNote else note.transcript
+                preview?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, fontSize = bodyFont,
+                        maxLines = if (mode == ReadingMode.COMPACT) 1 else 3,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(horizontal = 5.dp))
+                }
+            }
+            if (expanded) {
+                ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = bodyFont)) {
             Text("${note.sourceApp} · ${note.recordedAtLabel}")
             Text(
                 "Origin: ${note.originDeviceName ?: "Legacy / unknown device"}",
@@ -3412,8 +3497,11 @@ private fun SavedNoteCard(
                 Text("$label: $it")
             }
             note.playbackPositionLabel?.let { Text("Media position: $it") }
-            OutlinedButton(onClick = onCopyTitle) {
-                Text("Copy title")
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                ReadingAction("Copy title", onClick = onCopyTitle)
+                if (allowTranscriptEdits) ReadingAction("Add to topic", onClick = onLongPress)
+                onEditLink?.let { ReadingAction("Edit source link", onClick = it) }
             }
             if (note.sourceUrlAtPlaybackPosition != null) {
                 OutlinedButton(onClick = onOpenSource) {
@@ -3431,21 +3519,8 @@ private fun SavedNoteCard(
                     )
                 }
             }
-            if (!note.textOnly && (note.audioFile.length() > 0L || cloudOnly || isPlaying)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onPlay) {
-                        Text(
-                            when {
-                                !isPlaying -> "Play recording"
-                                isPaused -> "Resume"
-                                else -> "Pause"
-                            }
-                        )
-                    }
-                    if (isPlaying) {
-                        OutlinedButton(onClick = onStop) { Text("Stop") }
-                    }
-                }
+            if (playable) {
+                if (isPlaying) ReadingAction("■ Stop recording", onClick = onStop)
                 if (cloudOnly) Text("Cloud only", style = MaterialTheme.typography.labelSmall)
                 TextButton(onClick = {
                     mediaScope.launch {
@@ -3495,14 +3570,15 @@ private fun SavedNoteCard(
                 PlaybackHighlightedTranscript(
                     transcript = note.transcript,
                     segments = note.transcriptSegments,
-                    positionMs = playbackPositionMs.takeIf { isPlaying && playbackDurationMs > 0L }
+                    positionMs = playbackPositionMs.takeIf { isPlaying && playbackDurationMs > 0L },
+                    fontSize = bodyFont
                 )
             } else if (!note.textOnly) {
                 Text(
                     "Transcript: ${note.transcriptionStatus.lowercase().replace('_', ' ')}",
                     style = MaterialTheme.typography.bodySmall
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (note.transcriptionStatus in setOf("QUEUED", "TRANSCRIBING")) {
                         OutlinedButton(onClick = onStopTranscription) {
                             Text("Stop transcription")
@@ -3511,6 +3587,8 @@ private fun SavedNoteCard(
                     OutlinedButton(onClick = onRetryTranscription) {
                         Text("Retry transcription")
                     }
+                }
+            }
                 }
             }
         }
