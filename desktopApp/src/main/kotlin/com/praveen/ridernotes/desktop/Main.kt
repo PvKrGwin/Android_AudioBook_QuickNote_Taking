@@ -1121,6 +1121,25 @@ private fun RiderNotesDesktopApp(
                 showCloudChangeDialog = true
                 tray.notify("New Rider Notes backup", observation.message)
             }
+            if (observation.health == DesktopSyncHealth.CURRENT && !storageBusy) {
+                val secondary = secondaryZipPath?.let(::File)
+                val repaired = withContext(Dispatchers.IO) {
+                    runCatching {
+                        DesktopDeltaCloudTransport.processRepairRequest(
+                            current.sourceZip,
+                            secondary,
+                            sequence {
+                                yield(current.extractedRoot)
+                                yieldAll(BackupImporter.importsDirectory().listFiles().orEmpty().filter(File::isDirectory))
+                            }
+                        )
+                    }.getOrNull()
+                }
+                if (repaired != null) {
+                    if (!dirty) status = repaired
+                    tray.notify("Rider Notes cloud repair", repaired)
+                }
+            }
         }
     }
 
