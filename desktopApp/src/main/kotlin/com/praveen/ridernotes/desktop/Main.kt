@@ -1611,10 +1611,10 @@ private fun RiderNotesDesktopApp(
                         disabledContentColor = if (syncSucceeded) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                     )) {
                     Text(when {
-                        fullClouds.isNotEmpty() -> "$fullClouds full · retry"
+                        fullClouds.isNotEmpty() -> "$fullClouds full · free space, retry"
                         dirty && (primaryUploadStatus.state.failed || secondaryUploadStatus.state.failed) -> "Retry upload"
                         dirty -> "Sync now — recommended"
-                        syncSucceeded -> "✓ Delta saved"
+                        syncSucceeded -> "✓ Delta saved · verify Drive"
                         else -> "No local changes"
                     }, fontSize = 12.sp)
                 }
@@ -2141,6 +2141,7 @@ private fun NotesScreen(
                             TextButton(
                                 onClick = {
                                     expandedSources = if (expanded) expandedSources - source else expandedSources + source
+                                    if (selectedSource != source) selectedTitle = sourceNotes.map { it.title }.sorted().firstOrNull()
                                     selectedSource = source
                                 },
                                 modifier = Modifier.weight(1f)
@@ -2320,7 +2321,7 @@ private fun DesktopMediaActions(
             Button(enabled = !busy, onClick = {
                 if (current && activeFile != null && audioPlayer != null) audioPlayer.playOrPause(activeFile)
                 else open { if (audioPlayer != null) audioPlayer.playOrPause(it) else openFile(it) }
-            }) {
+            }, contentPadding = if (compact) PaddingValues(horizontal = 8.dp, vertical = 2.dp) else ButtonDefaults.ContentPadding) {
                 Text(if (audioPlayer == null) "Open attachment" else if (!current) "Play recording"
                     else if (playback?.paused == true) "Resume" else "Pause")
             }
@@ -2422,7 +2423,7 @@ private fun NoteCard(
                 Text("Origin: ${note.originDeviceName ?: "Legacy / unknown device"}",
                     fontSize = (11f * zoom).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = (14f * zoom).sp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { copyText(note.title) }) { Text("Copy title") }
                     note.typedNote?.takeIf(String::isNotBlank)?.let { typed ->
                         OutlinedButton(onClick = { copyText(typed) }) { Text("Copy note") }
@@ -3228,14 +3229,16 @@ private fun TopicsScreen(
                 })
                 PcAction("View", { showDisplay = true })
                 PcAction(if (showTopicTools) "Tools ▴" else "Tools ▾", { showTopicTools = !showTopicTools })
-                selected?.let { group ->
-                    if (recording) {
-                        Button(onClick = { finishTopicRecording() }) { Text("■ Stop recording") }
-                    }
-                    if (pendingTopicAudio != null) {
-                        TextButton(onClick = ::saveTopicAudio) { Text("Retry saving recording") }
-                    }
-                    if (showTopicTools && !searchMode) {
+                if (recording) {
+                    Button(onClick = { finishTopicRecording() }) { Text("■ Stop recording") }
+                }
+                if (pendingTopicAudio != null) {
+                    TextButton(onClick = ::saveTopicAudio) { Text("Retry saving recording") }
+                }
+            }
+            if (showTopicTools && !searchMode) selected?.let { group ->
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = {
                         renameGroupId = group.id
                         renameGroupName = group.name
@@ -3277,7 +3280,6 @@ private fun TopicsScreen(
                     }
                     TextButton(onClick = { pendingGroupDeleteId = group.id }) {
                         Text("Delete folder", color = MaterialTheme.colorScheme.error)
-                    }
                     }
                 }
             }
@@ -3336,11 +3338,11 @@ private fun TopicsScreen(
             }
             Spacer(Modifier.height(8.dp))
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Selected points: ${selectedPlacementIds.size}", modifier = Modifier.weight(1f), fontSize = 12.sp)
+                Text("Selected points: ${selectedPlacementIds.size}", fontSize = 12.sp)
                 OutlinedButton(
                     enabled = placements.isNotEmpty() && selectedPlacementIds.size != placements.size,
                     onClick = { selectedPlacementIds = placements.mapTo(mutableSetOf()) { it.id } },
@@ -3827,7 +3829,7 @@ private fun TopicPointCard(
             if (expanded) {
                 ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = (14f * zoom).sp)) {
                 val pointBody = if (item.type == "TEXT") item.text else item.additionalNotes ?: item.text
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { copyText(item.title) }) { Text("Copy title") }
                     pointBody?.takeIf(String::isNotBlank)?.let { pointText ->
                         OutlinedButton(onClick = { copyText(pointText) }) { Text("Copy text") }
@@ -3914,7 +3916,7 @@ private fun TopicPointCard(
                     }) { Text("Open link") }
                     if (linkUnavailable) Text(TopicLink.unavailable, color = MaterialTheme.colorScheme.error)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
                         onChanged(BackupEditor.updatePlacement(snapshot, placement.id, important = !placement.important))
                     }) { Text(if (placement.important) "Unstar" else "Star") }
