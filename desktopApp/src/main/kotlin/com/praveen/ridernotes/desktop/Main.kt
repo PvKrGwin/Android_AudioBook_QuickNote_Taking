@@ -436,15 +436,15 @@ private fun RiderNotesDesktopApp(
         val fileName = recordingToResend.trim()
         AlertDialog(
             onDismissRequest = { if (!storageBusy) showRecordingResend = false },
-            title = { Text("Resend a cloud recording") },
+            title = { Text("Resend a cloud file") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter the WAV or M4A filename shown in the Android sync error.")
+                    Text("Enter the original filename shown in the Android sync error (audio, JSON, transcript or attachment). If a name is ambiguous, enter its relative path. Only an exact checksum-matching copy is resent; the cloud revision is not changed.")
                     OutlinedTextField(
                         value = recordingToResend,
                         onValueChange = { recordingToResend = it; recordingResendStatus = null },
                         enabled = !storageBusy,
-                        label = { Text("Recording filename") },
+                        label = { Text("File name or relative path") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -454,13 +454,13 @@ private fun RiderNotesDesktopApp(
             confirmButton = {
                 TextButton(
                     enabled = !storageBusy && primaryZip != null &&
-                        fileName.matches(Regex("[A-Za-z0-9_.-]+[.](wav|m4a)", RegexOption.IGNORE_CASE)),
+                        fileName.isNotBlank() && !fileName.contains('\n') && !fileName.contains('\r'),
                     onClick = {
                         val zip = primaryZip ?: return@TextButton
                         val currentRoot = snapshot?.extractedRoot
                         val secondaryZip = secondaryZipPath?.let(::File)
                         storageBusy = true
-                        recordingResendStatus = "Checking the PC copy and resending the recording…"
+                        recordingResendStatus = "Checking the PC copy and resending the file…"
                         mediaScope.launch {
                             try {
                                 recordingResendStatus = withContext(Dispatchers.IO) {
@@ -468,7 +468,7 @@ private fun RiderNotesDesktopApp(
                                         BackupImporter.importsDirectory().listFiles().orEmpty()
                                             .asSequence().filter(File::isDirectory)
                                     runCatching {
-                                        DesktopDeltaCloudTransport.resendPublishedRecording(
+                                        DesktopDeltaCloudTransport.resendPublishedObject(
                                             zip, secondaryZip, fileName, roots
                                         )
                                     }.getOrElse { CloudStorageFailure.message(it) }
@@ -478,7 +478,7 @@ private fun RiderNotesDesktopApp(
                             }
                         }
                     }
-                ) { Text("Resend recording") }
+                ) { Text("Resend file") }
             },
             dismissButton = {
                 TextButton(enabled = !storageBusy, onClick = { showRecordingResend = false }) { Text("Close") }
@@ -1706,13 +1706,11 @@ private fun RiderNotesDesktopApp(
                     OutlinedButton(
                         enabled = !storageBusy && (snapshot != null || DesktopDeviceIdentity.lastBackupPath() != null),
                         onClick = {
-                            recordingToResend = snapshot?.notes?.firstOrNull {
-                                it.audioFile?.let { audio -> audio.name.startsWith("RiderPCRecording_") && audio.isFile } == true
-                            }?.audioFile?.name.orEmpty()
+                            recordingToResend = ""
                             recordingResendStatus = null
                             showRecordingResend = true
                         }
-                    ) { Text("Resend cloud recording…") }
+                    ) { Text("Resend cloud file…") }
                 }
                 SelectionContainer {
                     DesktopScrollColumn(
