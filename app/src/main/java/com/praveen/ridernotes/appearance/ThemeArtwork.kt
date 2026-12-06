@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -67,13 +68,15 @@ object PersonalArtwork {
 @Composable
 fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier, revision: Long = 0L, preview: Boolean = false) {
     val context = LocalContext.current
-    val portrait = produceState<Bitmap?>(null, theme.id) {
-        value = PortraitCatalog.find(theme.id)?.let { source ->
-            withContext(Dispatchers.IO) {
-                runCatching { context.assets.open(source.asset).use { BitmapFactory.decodeStream(it) } }.getOrNull()
+    val portrait = key(theme.id) {
+        produceState<Bitmap?>(null, theme.id) {
+            value = PortraitCatalog.find(theme.id)?.let { source ->
+                withContext(Dispatchers.IO) {
+                    runCatching { context.assets.open(source.asset).use { BitmapFactory.decodeStream(it) } }.getOrNull()
+                }
             }
-        }
-    }.value
+        }.value
+    }
     val custom = produceState<Bitmap?>(null, theme.id, revision) {
         value = if (theme.motif == ArtMotif.CUSTOM) withContext(Dispatchers.IO) {
             runCatching { BitmapFactory.decodeFile(PersonalArtwork.file(context).absolutePath) }.getOrNull()
@@ -85,7 +88,10 @@ fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier
                 Image(custom.asImageBitmap(), contentDescription = null,
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
-                Canvas(Modifier.fillMaxSize()) { paintTheme(theme) }
+                Canvas(Modifier.fillMaxSize()) {
+                    paintTheme(theme)
+                    if (theme.id == "bhaskara" || theme.id == "madhava") drawAncientScholar(theme)
+                }
                 if (portrait != null) {
                     // Feathered licensed image is part of the wallpaper, never part of content or a dialog.
                     // Tesla's face goes in the upper-left; the existing tower remains lower-right.
