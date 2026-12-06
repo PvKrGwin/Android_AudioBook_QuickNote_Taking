@@ -173,10 +173,11 @@ object DesktopDeltaCloudTransport {
         for (zip in zips) {
             runCatching {
                 val root = zip.absoluteFile.parentFile ?: return@runCatching
+                val requestFiles = root.listFiles().orEmpty().filter { CloudRepairRequest.isRequest(it.name) }
+                if (requestFiles.isEmpty()) return@runCatching
                 val head = BackupPublisher.remoteManifestFor(zip) ?: return@runCatching
                 if (head.deltaIndexSha256 == null) return@runCatching
-                val revisions = publishedEntries(root, head).map(DesktopDeltaJournal.Entry::revision)
-                val requests = root.listFiles().orEmpty().mapNotNull { file ->
+                val requests = requestFiles.mapNotNull { file ->
                     if (!CloudRepairRequest.isRequest(file.name) || file.length() !in 1L..CloudRepairRequest.MAX_BYTES.toLong()) null
                     else runCatching { CloudRepairRequest.decode(file.readText(), file.name) }.getOrNull()
                 }.filter { request ->
@@ -184,6 +185,8 @@ object DesktopDeltaCloudTransport {
                         !request.acknowledged(readRepairResponse(root, request))
                 }.sortedByDescending { it.createdAt }
 
+                if (requests.isEmpty()) return@runCatching
+                val revisions = publishedEntries(root, head).map(DesktopDeltaJournal.Entry::revision)
                 var attempted = 0
                 for (request in requests) {
                     val revision = revisions.singleOrNull {
@@ -391,8 +394,11 @@ object DesktopDeltaCloudTransport {
     fun overlay(zipFile: File, extractedRoot: File) {
         val cloudRoot = zipFile.absoluteFile.parentFile ?: return
         val indexFile = File(cloudRoot, INDEX_FILE)
-        if (!indexFile.isFile) return
         val head = BackupPublisher.remoteManifestFor(zipFile)
+        if (!indexFile.isFile) {
+            check(head?.deltaIndexSha256 == null) { "Cloud change index is not available yet. Retry after sync." }
+            return
+        }
         val entries = if (head?.deltaIndexSha256 != null) publishedEntries(cloudRoot, head)
             else DesktopDeltaJournal.read(indexFile)
         if (entries.isEmpty()) return
