@@ -300,7 +300,7 @@ object DeltaCloudTransport {
             var copied = false
             // Retry provider lookup and reopen the stream: a cached URI can resolve to stale
             // bytes or a file that has not finished arriving. Do not retry a user-picked file.
-            for (attempt in 0 until if (selected == null) 3 else 1) {
+            for (attempt in 0 until (if (selected == null) 3 else 1)) {
                 if (attempt > 0) Thread.sleep(if (attempt == 1) 250L else 750L)
                 val source = selected ?: findPublishedObject(
                     context, cloudRoot, objects, name, refresh = attempt > 0
@@ -349,6 +349,11 @@ object DeltaCloudTransport {
             }
             true
         } catch (_: LocalRecordingMismatch) {
+            false
+        } catch (error: IOException) {
+            if (DeviceStorage.isFull(error)) throw error
+            false
+        } catch (_: SecurityException) {
             false
         }
     }
