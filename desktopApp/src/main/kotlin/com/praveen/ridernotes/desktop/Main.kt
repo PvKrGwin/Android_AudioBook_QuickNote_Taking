@@ -1153,9 +1153,11 @@ private fun RiderNotesDesktopApp(
         while (true) {
             val current = snapshot ?: break
             val pendingLocal = (dirty && !secondaryRetryOnly) || pendingOfflineSnapshot != null
+            val mirrorEnabled = automaticCloud2MirrorEnabled
+            val secondary = secondaryZipPath?.let(::File)
             val report = withContext(Dispatchers.IO) {
                 runCatching {
-                    pendingDeviceSignals.exchange(current.sourceZip, pendingLocal)
+                    pendingDeviceSignals.exchange(current.sourceZip, pendingLocal, secondary, mirrorEnabled)
                 }.getOrNull()
             }
             if (report != null) {
@@ -1816,7 +1818,7 @@ private fun RiderNotesDesktopApp(
                             Column {
                                 Text("Automatically mirror accepted Cloud 1 revisions to Cloud 2")
                                 Text(
-                                    "Recommended and enabled by default. Turn off when mobile has direct Cloud 2 access.",
+                                    "Also mirrors pending-device notices automatically. Turn off when mobile has direct Cloud 2 access.",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
