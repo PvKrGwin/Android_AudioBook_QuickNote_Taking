@@ -3,6 +3,7 @@ package com.praveen.ridernotes.desktop
 import com.praveen.ridernotes.appearance.NoteGrouping
 import com.praveen.ridernotes.appearance.ReadingTextScale
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.LocalDialogScrollColumn
 import com.praveen.ridernotes.common.DeviceStorageAlerts
 import com.praveen.ridernotes.common.DeviceStorageDialog
 import com.praveen.ridernotes.common.DeviceStorageWarning
@@ -12,8 +13,6 @@ import com.praveen.ridernotes.common.CloudStorageFailure
 import com.praveen.ridernotes.common.TopicLink
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.Image as ComposeImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ContextMenuArea
@@ -21,6 +20,7 @@ import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -53,6 +53,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,7 +70,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -87,6 +87,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.praveen.ridernotes.common.ChangeDetails
+import com.praveen.ridernotes.common.ChangeDetailRows
 import com.praveen.ridernotes.common.MediaStorageDialog
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -178,7 +179,11 @@ fun main() = application {
             window.iconImage = appIcon
         }
         DesktopAppearance {
-            RiderNotesDesktopApp(mediaNoteRequest, tray, appIcon, globalHotkeyAvailable)
+            CompositionLocalProvider(LocalDialogScrollColumn provides { label, modifier, arrangement, body ->
+                DesktopScrollColumn(label, modifier, verticalArrangement = arrangement, content = body)
+            }) {
+                RiderNotesDesktopApp(mediaNoteRequest, tray, appIcon, globalHotkeyAvailable)
+            }
         }
     }
 }
@@ -414,11 +419,12 @@ private fun RiderNotesDesktopApp(
                 }
             },
             onDismiss = { showMediaStorage = false },
-            onVerifyCloudDownload = { showCloudDownloadVerification = true }
+            onVerifyCloudDownload = { showCloudDownloadVerification = true },
+            scrollSecondaryActions = true
         )
     }
     if (showCloudDownloadVerification) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { showCloudDownloadVerification = false },
             title = { Text("Verify a Cloud 1 download") },
             text = {
@@ -460,7 +466,7 @@ private fun RiderNotesDesktopApp(
     if (showRecordingResend) {
         val primaryZip = snapshot?.sourceZip ?: DesktopDeviceIdentity.lastBackupPath()?.let(::File)
         val fileName = recordingToResend.trim()
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { if (!storageBusy) showRecordingResend = false },
             title = { Text("Resend a cloud file") },
             text = {
@@ -1208,7 +1214,7 @@ private fun RiderNotesDesktopApp(
     }
 
     pendingCloudZip?.let { (destination, file) ->
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { pendingCloudZip = null },
             title = { Text("Existing Rider Notes backup found") },
             text = {
@@ -1241,7 +1247,7 @@ private fun RiderNotesDesktopApp(
     }
 
     if (showRestoreSourceDialog) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { showRestoreSourceDialog = false },
             title = { Text("Replace entire local copy") },
             text = { Text("Which cloud copy should replace the local Rider Notes data?") },
@@ -1270,7 +1276,7 @@ private fun RiderNotesDesktopApp(
     }
 
     pendingRestoreSource?.let { destination ->
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { pendingRestoreSource = null },
             title = { Text("Confirm full replacement") },
             text = {
@@ -1293,7 +1299,7 @@ private fun RiderNotesDesktopApp(
     }
 
     if (showOfflineEditWarning) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = {},
             title = { Text("Cloud version cannot be verified") },
             text = {
@@ -1351,7 +1357,7 @@ private fun RiderNotesDesktopApp(
                 }
             }.onSuccess { incoming = it }.onFailure { incomingError = it.message ?: "Preview unavailable." }
         }
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = {
                 if (!deferredMediaNoteRequest) {
                     revisionNotifications.acknowledge(
@@ -1395,7 +1401,7 @@ private fun RiderNotesDesktopApp(
                         Text(if (showIncoming) "Hide incoming changes" else "View incoming changes")
                     }
                     if (showIncoming) {
-                        incoming?.let { ChangeDetails(it.notes, it.topics) }
+                        incoming?.let { ChangeDetailRows(it.notes, it.topics) }
                             ?: Text(incomingError ?: "Loading change details…")
                     }
                 }
@@ -1482,7 +1488,7 @@ private fun RiderNotesDesktopApp(
     }
 
     if (showCloudSyncReminder) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { showCloudSyncReminder = false },
             title = { Text("Before opening a cloud backup") },
             text = {
@@ -1501,7 +1507,7 @@ private fun RiderNotesDesktopApp(
     }
 
     if (showSyncPrompt && dirty) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { showSyncPrompt = false },
             title = { Text("Sync these changes?") },
             text = {
@@ -1593,11 +1599,13 @@ private fun RiderNotesDesktopApp(
         )
     }
 
-    DeviceStorageDialog()
+    DeviceStorageDialog { message ->
+        DesktopScrollColumn("Storage warning scrollbar", Modifier.heightIn(max = 360.dp)) { Text(message) }
+    }
     Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
         Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
             // The title and credit are outside every tab and scrolling content area.
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            DesktopScrollRow("Window actions scrollbar", minimumWidth = 640.dp,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("Rider Notes", fontSize = 23.sp, fontWeight = FontWeight.Bold)
@@ -1623,7 +1631,8 @@ private fun RiderNotesDesktopApp(
                 }
                 Box {
                     PcAction("More ⋮", { showHeaderMenu = true })
-                    DropdownMenu(showHeaderMenu, { showHeaderMenu = false }) {
+                    DesktopOverflowMenu(showHeaderMenu, { showHeaderMenu = false },
+                        itemCount = if (WindowsStartupManager.isSupported()) 7 else 6) {
                         DropdownMenuItem(text = { Text("Add media note · " +
                             if (globalHotkeyAvailable) WindowsGlobalHotkey.DISPLAY_SHORTCUT else "Shortcut unavailable") },
                             enabled = snapshot != null, onClick = { showHeaderMenu = false; requestMediaNote() })
@@ -1650,287 +1659,287 @@ private fun RiderNotesDesktopApp(
                     }
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            if (lowDeviceStorage) DeviceStorageWarning(Modifier.padding(bottom = 6.dp))
-            lowBattery?.let { percent ->
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
-                ) {
-                    Text(
-                        "Low battery ($percent%). Connect a charger before syncing or adding media. " +
-                            "Recording and new attachments are paused. Ctrl+Alt+N still opens a text note.",
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
-            val freshPendingDevices = otherDeviceNotices.filterNot { it.isStale(deviceStatusClock) }
-            if (freshPendingDevices.isNotEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    colors = CardDefaults.cardColors(containerColor = pcStatusColor(Color(0xFFFFF3D0), Color(0xFF493A1D)), contentColor = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2)))
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(10.dp)) {
-                        Text(
-                            "Other devices: local changes reported",
-                            fontWeight = FontWeight.SemiBold,
-                            color = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2))
-                        )
-                        Text(
-                            freshPendingDevices.joinToString("\n", limit = 3, truncated = "and others") {
-                                "${it.displayName}: ${it.statusLabel(deviceStatusClock)}"
-                            } + "\nYou can continue editing.",
-                            fontSize = 12.sp,
-                            color = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2))
-                        )
-                    }
-                }
-            }
-            if (showDeviceStatuses) {
-                AlertDialog(onDismissRequest = { showDeviceStatuses = false },
-                    title = { Text("Other devices") },
-                    text = {
-                        DesktopScrollColumn(label = "Device status scrollbar", modifier = Modifier.heightIn(max = 350.dp)) {
-                            otherDeviceStatuses.forEach { notice ->
-                                Text("${notice.displayName}: ${notice.statusLabel(deviceStatusClock)}", fontSize = 12.sp)
-                            }
-                            Text("These notices are informational. You can continue editing.")
-                        }
-                    },
-                    confirmButton = { TextButton(onClick = { showDeviceStatuses = false }) { Text("Close") } })
-            }
-            if (showPendingChanges && dirty) {
-                val changes = DesktopChangeSummaryBuilder.build(baseSnapshot, snapshot)
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text("Changes waiting for synchronization", fontWeight = FontWeight.Bold)
-                        if (changes.isEmpty) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                DesktopScrollColumn("Backup and cloud scrollbar", Modifier.heightIn(max = maxHeight * .45f)) {
+                    Spacer(Modifier.height(6.dp))
+                    if (lowDeviceStorage) DeviceStorageWarning(Modifier.padding(bottom = 6.dp))
+                    lowBattery?.let { percent ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                        ) {
                             Text(
-                                if (secondaryRetryOnly) {
-                                    "No content changes — Cloud 2 mirror repair is waiting."
-                                } else {
-                                    "The local revision metadata changed; no visible Note or Topic difference was found."
-                                },
+                                "Low battery ($percent%). Connect a charger before syncing or adding media. " +
+                                    "Recording and new attachments are paused. Ctrl+Alt+N still opens a text note.",
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    val freshPendingDevices = otherDeviceNotices.filterNot { it.isStale(deviceStatusClock) }
+                    if (freshPendingDevices.isNotEmpty()) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                            colors = CardDefaults.cardColors(containerColor = pcStatusColor(Color(0xFFFFF3D0), Color(0xFF493A1D)), contentColor = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2)))
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                                Text(
+                                    "Other devices: local changes reported",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2))
+                                )
+                                Text(
+                                    freshPendingDevices.joinToString("\n", limit = 3, truncated = "and others") {
+                                        "${it.displayName}: ${it.statusLabel(deviceStatusClock)}"
+                                    } + "\nYou can continue editing.",
+                                    fontSize = 12.sp,
+                                    color = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2))
+                                )
+                            }
+                        }
+                    }
+                    if (showDeviceStatuses) {
+                        AlertDialog(onDismissRequest = { showDeviceStatuses = false },
+                            title = { Text("Other devices") },
+                            text = {
+                                DesktopScrollColumn(label = "Device status scrollbar", modifier = Modifier.heightIn(max = 350.dp)) {
+                                    otherDeviceStatuses.forEach { notice ->
+                                        Text("${notice.displayName}: ${notice.statusLabel(deviceStatusClock)}", fontSize = 12.sp)
+                                    }
+                                    Text("These notices are informational. You can continue editing.")
+                                }
+                            },
+                            confirmButton = { TextButton(onClick = { showDeviceStatuses = false }) { Text("Close") } })
+                    }
+                    if (showPendingChanges && dirty) {
+                        val changes = DesktopChangeSummaryBuilder.build(baseSnapshot, snapshot)
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("Changes waiting for synchronization", fontWeight = FontWeight.Bold)
+                                if (changes.isEmpty) {
+                                    Text(
+                                        if (secondaryRetryOnly) {
+                                            "No content changes — Cloud 2 mirror repair is waiting."
+                                        } else {
+                                            "The local revision metadata changed; no visible Note or Topic difference was found."
+                                        },
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                if (!changes.isEmpty) ChangeDetailRows(changes.notes, changes.topics)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    if (snapshot == null) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    "⚠ Cloud 1 is not configured on this PC yet. Choose the primary " +
+                                        "RiderNotes_Full_Backup.zip to begin.",
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(onClick = {
+                                    chooseBackup()?.let {
+                                        configureCloudZip(DesktopCloudDestination.PRIMARY, it)
+                                    }
+                                }) { Text("Add Cloud 1") }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Card(Modifier.fillMaxWidth()) {
+                        DesktopScrollRow(
+                            "Backup toolbar scrollbar", Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            minimumWidth = if (showSearch || searchQuery.isNotBlank()) 530.dp else 375.dp,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TextButton(onClick = { showBackupStatus = !showBackupStatus }) {
+                                Text(if (showBackupStatus) "▾ Backup & cloud" else "▸ Backup & cloud")
+                            }
+                            Text(
+                                snapshot?.let { loaded ->
+                                    loaded.syncManifest?.let { revision ->
+                                        "${loaded.sourceZip.name} · ${revision.deviceName} · ${formatTime(revision.modifiedAtEpochMs)}"
+                                    } ?: loaded.sourceZip.name
+                                } ?: "No backup selected",
+                                modifier = Modifier.weight(1f),
                                 fontSize = 12.sp
                             )
-                        }
-                        if (!changes.isEmpty) ChangeDetails(changes.notes, changes.topics)
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-            if (snapshot == null) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            "⚠ Cloud 1 is not configured on this PC yet. Choose the primary " +
-                                "RiderNotes_Full_Backup.zip to begin.",
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(onClick = {
-                            chooseBackup()?.let {
-                                configureCloudZip(DesktopCloudDestination.PRIMARY, it)
+                            if (showSearch || searchQuery.isNotBlank()) {
+                                OutlinedTextField(value = searchQuery, onValueChange = { searchQuery = it },
+                                    singleLine = true, label = { Text(if (selectedTab == 1) "Search Topics (* wildcard)" else "Search Notes (* wildcard)") },
+                                    modifier = Modifier.weight(1f))
+                                PcAction("Clear", { searchQuery = ""; showSearch = false })
+                            } else PcAction("Search", { showSearch = true })
+                            Button(onClick = {
+                                chooseBackup()?.let {
+                                    configureCloudZip(DesktopCloudDestination.PRIMARY, it)
+                                }
+                            }) {
+                                Text(if (snapshot == null) "Open ZIP" else "Change ZIP")
                             }
-                        }) { Text("Add Cloud 1") }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-            Card(Modifier.fillMaxWidth()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    TextButton(onClick = { showBackupStatus = !showBackupStatus }) {
-                        Text(if (showBackupStatus) "▾ Backup & cloud" else "▸ Backup & cloud")
-                    }
-                    Text(
-                        snapshot?.let { loaded ->
-                            loaded.syncManifest?.let { revision ->
-                                "${loaded.sourceZip.name} · ${revision.deviceName} · ${formatTime(revision.modifiedAtEpochMs)}"
-                            } ?: loaded.sourceZip.name
-                        } ?: "No backup selected",
-                        modifier = Modifier.weight(1f),
-                        fontSize = 12.sp
-                    )
-                    if (showSearch || searchQuery.isNotBlank()) {
-                        OutlinedTextField(value = searchQuery, onValueChange = { searchQuery = it },
-                            singleLine = true, label = { Text(if (selectedTab == 1) "Search Topics (* wildcard)" else "Search Notes (* wildcard)") },
-                            modifier = Modifier.weight(1f))
-                        PcAction("Clear", { searchQuery = ""; showSearch = false })
-                    } else PcAction("Search", { showSearch = true })
-                    Button(onClick = {
-                        chooseBackup()?.let {
-                            configureCloudZip(DesktopCloudDestination.PRIMARY, it)
                         }
-                    }) {
-                        Text(if (snapshot == null) "Open ZIP" else "Change ZIP")
                     }
-                }
-            }
-            if (showBackupStatus) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { showMediaStorage = true }) { Text("Media storage") }
-                    OutlinedButton(onClick = { showLastApplied = true }) { Text("Last applied cloud update") }
-                    OutlinedButton(
-                        enabled = !storageBusy && (snapshot != null || DesktopDeviceIdentity.lastBackupPath() != null),
-                        onClick = {
-                            recordingToResend = ""
-                            recordingResendStatus = null
-                            showRecordingResend = true
+                    if (showBackupStatus) {
+                        DesktopScrollRow("Backup actions scrollbar", horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { showMediaStorage = true }) { Text("Media storage") }
+                            OutlinedButton(onClick = { showLastApplied = true }) { Text("Last applied cloud update") }
+                            OutlinedButton(
+                                enabled = !storageBusy && (snapshot != null || DesktopDeviceIdentity.lastBackupPath() != null),
+                                onClick = {
+                                    recordingToResend = ""
+                                    recordingResendStatus = null
+                                    showRecordingResend = true
+                                }
+                            ) { Text("Resend cloud file…") }
                         }
-                    ) { Text("Resend cloud file…") }
-                }
-                SelectionContainer {
-                    DesktopScrollColumn(
-                        label = "Backup and cloud scrollbar",
-                        modifier = Modifier.heightIn(max = 275.dp),
-                        contentModifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text("Current ZIP: ${snapshot?.sourceZip?.absolutePath ?: "No backup ZIP selected"}", fontSize = 12.sp)
-                        Text(
-                            "Cloud 2 mirror: ${secondaryZipPath ?: "Not configured"}",
-                            fontSize = 12.sp
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Checkbox(
-                                checked = automaticCloud2MirrorEnabled,
-                                onCheckedChange = { enabled ->
-                                    automaticCloud2MirrorEnabled = enabled
-                                    DesktopDeviceIdentity.rememberAutomaticCloud2MirrorEnabled(enabled)
-                                    if (!enabled && secondaryRetryOnly) {
-                                        secondaryRetryOnly = false
-                                        dirty = false
-                                        localChangedAt = null
-                                    }
-                                    status = if (enabled) {
-                                        "PC automatic Cloud 2 mirroring enabled."
-                                    } else {
-                                        "PC automatic Cloud 2 mirroring disabled; both apps manage Cloud 2 independently."
+                        SelectionContainer {
+                            Column(Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) {
+                                Text("Current ZIP: ${snapshot?.sourceZip?.absolutePath ?: "No backup ZIP selected"}", fontSize = 12.sp)
+                                Text(
+                                    "Cloud 2 mirror: ${secondaryZipPath ?: "Not configured"}",
+                                    fontSize = 12.sp
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = automaticCloud2MirrorEnabled,
+                                        onCheckedChange = { enabled ->
+                                            automaticCloud2MirrorEnabled = enabled
+                                            DesktopDeviceIdentity.rememberAutomaticCloud2MirrorEnabled(enabled)
+                                            if (!enabled && secondaryRetryOnly) {
+                                                secondaryRetryOnly = false
+                                                dirty = false
+                                                localChangedAt = null
+                                            }
+                                            status = if (enabled) {
+                                                "PC automatic Cloud 2 mirroring enabled."
+                                            } else {
+                                                "PC automatic Cloud 2 mirroring disabled; both apps manage Cloud 2 independently."
+                                            }
+                                        }
+                                    )
+                                    Column {
+                                        Text("Automatically mirror accepted Cloud 1 revisions to Cloud 2")
+                                        Text(
+                                            "Also relays other devices' notices. Your PC always broadcasts its own status to each linked cloud. Turn off relay when mobile has direct Cloud 2 access.",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
-                            )
-                            Column {
-                                Text("Automatically mirror accepted Cloud 1 revisions to Cloud 2")
+                                DesktopCloudStatusCard("Cloud 1", primaryUploadStatus)
+                                DesktopCloudStatusCard("Cloud 2", secondaryUploadStatus)
+                                DesktopScrollRow("Cloud configuration actions scrollbar", horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = {
+                                        chooseSecondaryBackup(secondaryZipPath)?.let {
+                                            configureCloudZip(DesktopCloudDestination.SECONDARY, it)
+                                        }
+                                    }) {
+                                        Text(if (secondaryZipPath == null) "Add Cloud 2" else "Replace Cloud 2")
+                                    }
+                                    if (secondaryZipPath != null) {
+                                        OutlinedButton(onClick = {
+                                            DesktopDeviceIdentity.rememberSecondaryBackupPath(null)
+                                            DesktopDeviceIdentity.clearSecondaryCloudStatus()
+                                            secondaryZipPath = null
+                                            if (secondaryRetryOnly) {
+                                                secondaryRetryOnly = false
+                                                dirty = false
+                                                localChangedAt = null
+                                            }
+                                            secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+                                            status = "Cloud 2 mirror removed. Cloud 1 remains unchanged."
+                                        }) { Text("Remove Cloud 2") }
+                                    }
+                                    OutlinedButton(
+                                        enabled = snapshot != null || secondaryZipPath != null || DesktopDeviceIdentity.lastBackupPath() != null,
+                                        onClick = { showRestoreSourceDialog = true }
+                                    ) { Text("Replace local from cloud…") }
+                                }
                                 Text(
-                                    "Also relays other devices' notices. Your PC always broadcasts its own status to each linked cloud. Turn off relay when mobile has direct Cloud 2 access.",
+                                    "Sync writes the same backup to both configured locations. Reading, " +
+                                        "revision checks, and normal startup always use Cloud 1.",
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    "A green PC status confirms the synchronized folder was written. " +
+                                        "Google Drive or OneDrive must also report Up to date before another device edits.",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            }
-                        }
-                        DesktopCloudStatusCard("Cloud 1", primaryUploadStatus)
-                        DesktopCloudStatusCard("Cloud 2", secondaryUploadStatus)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                chooseSecondaryBackup(secondaryZipPath)?.let {
-                                    configureCloudZip(DesktopCloudDestination.SECONDARY, it)
-                                }
-                            }) {
-                                Text(if (secondaryZipPath == null) "Add Cloud 2" else "Replace Cloud 2")
-                            }
-                            if (secondaryZipPath != null) {
-                                OutlinedButton(onClick = {
-                                    DesktopDeviceIdentity.rememberSecondaryBackupPath(null)
-                                    DesktopDeviceIdentity.clearSecondaryCloudStatus()
-                                    secondaryZipPath = null
-                                    if (secondaryRetryOnly) {
-                                        secondaryRetryOnly = false
-                                        dirty = false
-                                        localChangedAt = null
+                                Text(status, color = MaterialTheme.colorScheme.primary)
+                                syncObservation?.let { observation ->
+                                    Text(
+                                        "Cloud status: ${observation.message}",
+                                        color = when (observation.health) {
+                                            DesktopSyncHealth.CURRENT -> pcStatusColor(Color(0xFF2E7D32), Color(0xFF9EE3A9))
+                                            DesktopSyncHealth.NEW_CLOUD_VERSION -> pcStatusColor(Color(0xFF1565C0), Color(0xFFA8D4FF))
+                                            else -> pcStatusColor(Color(0xFFB26A00), Color(0xFFFFD466))
+                                        },
+                                        fontSize = 12.sp
+                                    )
+                                    val openedRevision = snapshot?.syncManifest
+                                    val displayedLocalDevice = if (dirty) DesktopDeviceIdentity.name()
+                                        else openedRevision?.deviceName ?: DesktopDeviceIdentity.name()
+                                    val displayedLocalTime = localChangedAt ?: openedRevision?.modifiedAtEpochMs
+                                    Text(
+                                        "PC copy: $displayedLocalDevice · " +
+                                            (displayedLocalTime?.let(::formatTime) ?: "timestamp unavailable"),
+                                        fontSize = 12.sp
+                                    )
+                                    observation.remoteRevision?.let { remote ->
+                                        Text(
+                                            "Cloud copy: ${remote.deviceName} · ${formatTime(remote.modifiedAtEpochMs)}",
+                                            fontSize = 12.sp
+                                        )
                                     }
-                                    secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
-                                    status = "Cloud 2 mirror removed. Cloud 1 remains unchanged."
-                                }) { Text("Remove Cloud 2") }
-                            }
-                            OutlinedButton(
-                                enabled = snapshot != null || secondaryZipPath != null || DesktopDeviceIdentity.lastBackupPath() != null,
-                                onClick = { showRestoreSourceDialog = true }
-                            ) { Text("Replace local from cloud…") }
-                        }
-                        Text(
-                            "Sync writes the same backup to both configured locations. Reading, " +
-                                "revision checks, and normal startup always use Cloud 1.",
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            "A green PC status confirms the synchronized folder was written. " +
-                                "Google Drive or OneDrive must also report Up to date before another device edits.",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(status, color = MaterialTheme.colorScheme.primary)
-                        syncObservation?.let { observation ->
-                            Text(
-                                "Cloud status: ${observation.message}",
-                                color = when (observation.health) {
-                                    DesktopSyncHealth.CURRENT -> pcStatusColor(Color(0xFF2E7D32), Color(0xFF9EE3A9))
-                                    DesktopSyncHealth.NEW_CLOUD_VERSION -> pcStatusColor(Color(0xFF1565C0), Color(0xFFA8D4FF))
-                                    else -> pcStatusColor(Color(0xFFB26A00), Color(0xFFFFD466))
-                                },
-                                fontSize = 12.sp
-                            )
-                            val openedRevision = snapshot?.syncManifest
-                            val displayedLocalDevice = if (dirty) DesktopDeviceIdentity.name()
-                                else openedRevision?.deviceName ?: DesktopDeviceIdentity.name()
-                            val displayedLocalTime = localChangedAt ?: openedRevision?.modifiedAtEpochMs
-                            Text(
-                                "PC copy: $displayedLocalDevice · " +
-                                    (displayedLocalTime?.let(::formatTime) ?: "timestamp unavailable"),
-                                fontSize = 12.sp
-                            )
-                            observation.remoteRevision?.let { remote ->
-                                Text(
-                                    "Cloud copy: ${remote.deviceName} · ${formatTime(remote.modifiedAtEpochMs)}",
-                                    fontSize = 12.sp
-                                )
+                                }
                             }
                         }
                     }
-                }
-            }
-            Spacer(Modifier.height(5.dp))
+                    Spacer(Modifier.height(5.dp))
 
-            if (cloudWriteLocked) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            "Read-only: a newer Cloud 1 revision must be resolved. Reading, navigation and playback remain available.",
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedButton(onClick = { showCloudChangeDialog = true }) {
-                            Text("Review")
+                    if (cloudWriteLocked) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Read-only: a newer Cloud 1 revision must be resolved. Reading, navigation and playback remain available.",
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(onClick = { showCloudChangeDialog = true }) {
+                                    Text("Review")
+                                }
+                            }
                         }
+                        Spacer(Modifier.height(5.dp))
                     }
                 }
-                Spacer(Modifier.height(5.dp))
             }
 
             TabRow(selectedTabIndex = selectedTab, containerColor = pcCardColor()) {
@@ -2072,7 +2081,7 @@ private fun NotesScreen(
                 onDismiss = { transcriptEditNote = null }
             )
         } else {
-            AlertDialog(onDismissRequest = { transcriptEditNote = null },
+            DesktopFormDialog(onDismissRequest = { transcriptEditNote = null },
                 title = { Text("Transcript unavailable for editing") },
                 text = { Text("This recording has no transcript in its note metadata.") },
                 confirmButton = { TextButton(onClick = { transcriptEditNote = null }) { Text("Close") } })
@@ -2116,7 +2125,7 @@ private fun NotesScreen(
     }
 
     if (pendingDeleteIds.isNotEmpty()) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = {
                 pendingDeleteIds = emptySet()
                 pendingDeleteLabel = ""
@@ -2140,9 +2149,9 @@ private fun NotesScreen(
         )
     }
 
-    Row(Modifier.fillMaxSize()) {
+    DesktopSplitPane(sidebarWidth.dp) { visibleSidebarWidth ->
         if (reading.grouped) {
-        Card(Modifier.width(sidebarWidth.dp).fillMaxHeight(),
+        Card(Modifier.width(visibleSidebarWidth).fillMaxHeight(),
             colors = CardDefaults.cardColors(containerColor = pcCardColor(), contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(Modifier.fillMaxSize().padding(7.dp)) {
                 Text("Media folders", fontWeight = FontWeight.Bold)
@@ -2202,7 +2211,7 @@ private fun NotesScreen(
         )
         }
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 10.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            DesktopScrollRow("Notes toolbar scrollbar", minimumWidth = 380.dp) {
                 Text(
                     if (searching) "Search results (${visibleNotes.size})" else if (reading.grouped) folderTitle ?: "Select a media title" else "${visibleNotes.size} notes",
                     fontWeight = FontWeight.Bold,
@@ -2216,8 +2225,8 @@ private fun NotesScreen(
                 PcAction(if (showNoteTools) "Selection ▴" else "Selection ▾", { showNoteTools = !showNoteTools })
             }
             if (showNoteTools) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Selected: ${selectedNoteIds.size}", modifier = Modifier.weight(1f), fontSize = 12.sp)
+                DesktopScrollRow("Note selection scrollbar", horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Selected: ${selectedNoteIds.size}", fontSize = 12.sp)
                     OutlinedButton(
                         enabled = visibleNotes.isNotEmpty(),
                         onClick = { selectedNoteIds = selectedNoteIds + visibleNotes.map { it.id } }
@@ -2332,7 +2341,7 @@ private fun DesktopMediaActions(
 
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (cloudOnly) Text("Cloud only", style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        DesktopScrollRow("Media playback actions scrollbar", horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(enabled = !busy, onClick = {
                 if (current && activeFile != null && audioPlayer != null) audioPlayer.playOrPause(activeFile)
                 else open { if (audioPlayer != null) audioPlayer.playOrPause(it) else openFile(it) }
@@ -2438,7 +2447,7 @@ private fun NoteCard(
                 Text("Origin: ${note.originDeviceName ?: "Legacy / unknown device"}",
                     fontSize = (11f * zoom).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = (14f * zoom).sp)) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DesktopScrollRow("Note copy actions scrollbar", horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { copyText(note.title) }) { Text("Copy title") }
                     note.typedNote?.takeIf(String::isNotBlank)?.let { typed ->
                         OutlinedButton(onClick = { copyText(typed) }) { Text("Copy note") }
@@ -2480,7 +2489,7 @@ private fun NoteCard(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DesktopScrollRow("Note source actions scrollbar", horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     note.sourceUrl?.let {
                         noteBrowseUrl(note)?.let { url ->
                             OutlinedButton(onClick = { openUrl(url) }) { Text("Open source at this time") }
@@ -2539,54 +2548,57 @@ private fun TopicFolderPickerDialog(
         onDismissRequest = onDismiss,
         title = { Text(current?.let { desktopTopicPath(workingSnapshot, it) } ?: "Add note to Topics") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                current?.let { group ->
-                    Button(
-                        onClick = {
-                            onAdded(BackupEditor.addRecordingPoint(workingSnapshot, group.id, note))
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Add as the last point in this folder") }
-                }
-                if (creatingFolder) {
-                    val folderNameAvailable = BackupEditor.isGroupNameAvailable(
-                        workingSnapshot, newFolderName, current?.id
-                    )
-                    OutlinedTextField(
-                        newFolderName,
-                        { newFolderName = it },
-                        label = { Text(if (current == null) "New main folder" else "New subfolder") }
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = folderNameAvailable, onClick = {
-                            val updated = BackupEditor.createGroup(
-                                workingSnapshot,
-                                newFolderName,
-                                current?.id
+            DesktopLazyColumn(label = "Topic folder picker scrollbar", modifier = Modifier.heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        current?.let { group ->
+                            Button(
+                                onClick = {
+                                    onAdded(BackupEditor.addRecordingPoint(workingSnapshot, group.id, note))
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Add as the last point in this folder") }
+                        }
+                        if (creatingFolder) {
+                            val folderNameAvailable = BackupEditor.isGroupNameAvailable(
+                                workingSnapshot, newFolderName, current?.id
                             )
-                            workingSnapshot = updated
-                            currentGroupId = updated.groups.lastOrNull()?.id
-                            onSnapshotChanged(updated)
-                            newFolderName = ""
-                            creatingFolder = false
-                        }) { Text("Create") }
-                        TextButton(onClick = { creatingFolder = false }) { Text("Cancel") }
-                    }
-                    if (newFolderName.isNotBlank() && !folderNameAvailable) {
-                        Text("A folder with this name already exists here", color = MaterialTheme.colorScheme.error)
-                    }
-                } else {
-                    TextButton(onClick = { creatingFolder = true }) {
-                        Text(if (current == null) "+ New main folder" else "+ New subfolder")
+                            OutlinedTextField(
+                                newFolderName,
+                                { newFolderName = it },
+                                label = { Text(if (current == null) "New main folder" else "New subfolder") }
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(enabled = folderNameAvailable, onClick = {
+                                    val updated = BackupEditor.createGroup(
+                                        workingSnapshot,
+                                        newFolderName,
+                                        current?.id
+                                    )
+                                    workingSnapshot = updated
+                                    currentGroupId = updated.groups.lastOrNull()?.id
+                                    onSnapshotChanged(updated)
+                                    newFolderName = ""
+                                    creatingFolder = false
+                                }) { Text("Create") }
+                                TextButton(onClick = { creatingFolder = false }) { Text("Cancel") }
+                            }
+                            if (newFolderName.isNotBlank() && !folderNameAvailable) {
+                                Text("A folder with this name already exists here", color = MaterialTheme.colorScheme.error)
+                            }
+                        } else {
+                            TextButton(onClick = { creatingFolder = true }) {
+                                Text(if (current == null) "+ New main folder" else "+ New subfolder")
+                            }
+                        }
                     }
                 }
-                DesktopLazyColumn(label = "Topic folder picker scrollbar", modifier = Modifier.heightIn(max = 300.dp)) {
-                    items(children, key = { it.id }) { group ->
-                        TextButton(
-                            onClick = { currentGroupId = group.id },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("📁 ${group.name}") }
-                    }
+                items(children, key = { it.id }) { group ->
+                    TextButton(
+                        onClick = { currentGroupId = group.id },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("📁 ${group.name}") }
                 }
             }
         },
@@ -2725,7 +2737,7 @@ private fun TopicsScreen(
     }
 
     if (showFilterColorDialog) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { showFilterColorDialog = false },
             title = { Text("Filter Topics by colour") },
             text = {
@@ -2763,32 +2775,35 @@ private fun TopicsScreen(
             onDismissRequest = { linkPlacementId = null; linkPickerGroupId = null },
             title = { Text(selectedFolder?.let { topicGroupPath(snapshot.groups, it) } ?: "Choose destination folder") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (selectedFolder != null) {
-                        Button(
-                            enabled = !alreadyLinkedHere && sourcePlacement != null,
-                            onClick = {
-                                val updated = BackupEditor.linkPlacementToGroup(
-                                    snapshot,
-                                    linkPlacementId!!,
-                                    selectedFolder.id
-                                )
-                                onChanged(updated)
-                                linkPlacementId = null
-                                linkPickerGroupId = null
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(if (alreadyLinkedHere) "Already linked here" else "Link to this folder")
+                DesktopLazyColumn(label = "Topic link picker scrollbar", modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (selectedFolder != null) {
+                                Button(
+                                    enabled = !alreadyLinkedHere && sourcePlacement != null,
+                                    onClick = {
+                                        val updated = BackupEditor.linkPlacementToGroup(
+                                            snapshot,
+                                            linkPlacementId!!,
+                                            selectedFolder.id
+                                        )
+                                        onChanged(updated)
+                                        linkPlacementId = null
+                                        linkPickerGroupId = null
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(if (alreadyLinkedHere) "Already linked here" else "Link to this folder")
+                                }
+                            }
                         }
                     }
-                    DesktopLazyColumn(label = "Topic link picker scrollbar", modifier = Modifier.heightIn(max = 300.dp)) {
-                        items(children, key = { it.id }) { group ->
-                            TextButton(
-                                onClick = { linkPickerGroupId = group.id },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("📁 ${group.name}") }
-                        }
+                    items(children, key = { it.id }) { group ->
+                        TextButton(
+                            onClick = { linkPickerGroupId = group.id },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("📁 ${group.name}") }
                     }
                 }
             },
@@ -2804,7 +2819,7 @@ private fun TopicsScreen(
     }
 
     if (pendingPointDeleteIds.isNotEmpty()) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { pendingPointDeleteIds = emptySet() },
             title = { Text("Delete selected Topic point(s)?") },
             text = {
@@ -2838,7 +2853,7 @@ private fun TopicsScreen(
             } while (ids.size != sizeBefore)
             ids
         }
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { pendingGroupDeleteId = null },
             title = { Text("Delete Topic folder?") },
             text = {
@@ -2869,7 +2884,7 @@ private fun TopicsScreen(
 
     folderActionGroupId?.let { groupId ->
         val group = snapshot.groups.firstOrNull { it.id == groupId }
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { folderActionGroupId = null },
             title = { Text(group?.name ?: "Topic folder") },
             text = { Text("Choose a folder action") },
@@ -2900,7 +2915,7 @@ private fun TopicsScreen(
         val renameAvailable = group != null && BackupEditor.isGroupNameAvailable(
             snapshot, renameGroupName, group.parentId, groupId
         )
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { renameGroupId = null; renameGroupName = "" },
             title = { Text("Rename Topic folder") },
             text = {
@@ -2936,7 +2951,7 @@ private fun TopicsScreen(
     }
 
     if (showBulkColorDialog) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { showBulkColorDialog = false },
             title = { Text("Colour selected points") },
             text = {
@@ -2973,7 +2988,7 @@ private fun TopicsScreen(
 
     if (showGroupDialog) {
         val groupNameAvailable = BackupEditor.isGroupNameAvailable(snapshot, groupName, groupDialogParent)
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { showGroupDialog = false },
             title = { Text(if (groupDialogParent == null) "New topic folder" else "New subfolder") },
             text = { Column { OutlinedTextField(groupName, { groupName = it }, label = { Text("Folder name") }); if (groupName.isNotBlank() && !groupNameAvailable) Text("A folder with this name already exists here", color = MaterialTheme.colorScheme.error) } },
@@ -2992,7 +3007,7 @@ private fun TopicsScreen(
     }
 
     if (showAttachmentNotesDialog) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = {
                 showAttachmentNotesDialog = false
                 pendingAttachment = null
@@ -3039,7 +3054,7 @@ private fun TopicsScreen(
     }
 
     if (showLegendDialog) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { showLegendDialog = false },
             title = { Text("Topic colour legend") },
             text = {
@@ -3146,9 +3161,9 @@ private fun TopicsScreen(
         )
     }
 
-    Row(Modifier.fillMaxSize()) {
+    DesktopSplitPane(sidebarWidth.dp) { visibleSidebarWidth ->
         if (reading.topicsFolders) {
-        Card(Modifier.width(sidebarWidth.dp).fillMaxHeight(),
+        Card(Modifier.width(visibleSidebarWidth).fillMaxHeight(),
             colors = CardDefaults.cardColors(containerColor = pcCardColor(), contentColor = MaterialTheme.colorScheme.onSurface)) {
             Column(Modifier.fillMaxSize().padding(7.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3167,7 +3182,7 @@ private fun TopicsScreen(
                         val hasChildren = filteredGroups.any { it.parentId == group.id }
                         Row(
                             Modifier.fillMaxWidth()
-                                .padding(start = (depth * 9).dp, top = 1.dp, bottom = 1.dp),
+                                .padding(start = minOf((depth * 9).dp, visibleSidebarWidth * .30f), top = 1.dp, bottom = 1.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (hasChildren) {
@@ -3231,7 +3246,7 @@ private fun TopicsScreen(
             .filter { topicPlacementMatches(it, filterColor, filterStarred) }
             .sortedBy { it.order }
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 12.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            DesktopScrollRow("Topics toolbar scrollbar", minimumWidth = 380.dp) {
                 Text(
                     if (searchMode) "Search results (${placements.size})" else selected?.name ?: "Select a topic",
                     fontSize = 17.sp,
@@ -3251,151 +3266,153 @@ private fun TopicsScreen(
                     TextButton(onClick = ::saveTopicAudio) { Text("Retry saving recording") }
                 }
             }
-            if (showTopicTools && !searchMode) selected?.let { group ->
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        renameGroupId = group.id
-                        renameGroupName = group.name
-                    }) { Text("Rename folder") }
-                    TextButton(onClick = {
-                        groupDialogParent = group.id
-                        showGroupDialog = true
-                    }) { Text("+ Subfolder") }
-                    TextButton(onClick = { pointNotes = ""; pointTitle = ""; pointRichBody = TextFieldValue(""); pointDialogMode = "TEXT" }) { Text("+ Text") }
-                    TextButton(onClick = { pointNotes = ""; pointDialogMode = "LINK" }) { Text("+ Link") }
-                    TextButton(onClick = {
-                        if (DesktopBattery.lowPercent() != null) {
-                            onWarning(DesktopBattery.attachmentBlocked)
-                            return@TextButton
-                        }
-                        chooseAttachment()?.let { file ->
-                            runCatching { DeviceStorage.requireSpace(snapshot.libraryRoot, file.length()) }
-                                .onSuccess {
-                                    pendingAttachment = file
-                                    pointNotes = ""
-                                    showAttachmentNotesDialog = true
-                                }.onFailure {
-                                    DeviceStorageAlerts.report(it)
-                                    onWarning(it.message ?: "Could not add this attachment.")
+            if (showTopicTools) BoxWithConstraints(Modifier.fillMaxWidth()) {
+                DesktopScrollColumn("Topic tools scrollbar", Modifier.heightIn(max = maxHeight * .48f)) {
+                    if (!searchMode) selected?.let { group ->
+                        DesktopScrollRow("Topic folder actions scrollbar",
+                            verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = {
+                                renameGroupId = group.id
+                                renameGroupName = group.name
+                            }) { Text("Rename folder") }
+                            TextButton(onClick = {
+                                groupDialogParent = group.id
+                                showGroupDialog = true
+                            }) { Text("+ Subfolder") }
+                            TextButton(onClick = { pointNotes = ""; pointTitle = ""; pointRichBody = TextFieldValue(""); pointDialogMode = "TEXT" }) { Text("+ Text") }
+                            TextButton(onClick = { pointNotes = ""; pointDialogMode = "LINK" }) { Text("+ Link") }
+                            TextButton(onClick = {
+                                if (DesktopBattery.lowPercent() != null) {
+                                    onWarning(DesktopBattery.attachmentBlocked)
+                                    return@TextButton
                                 }
-                        }
-                    }) { Text("+ File") }
-                    if (!recording && pendingTopicAudio == null) {
-                        TextButton(onClick = {
-                            runCatching { recorder.start() }
-                                .onSuccess {
-                                    recordingGroup = group.id
-                                    recording = true
-                                }.onFailure {
-                                    DeviceStorageAlerts.report(it)
-                                    onWarning(it.message ?: "Microphone unavailable.")
+                                chooseAttachment()?.let { file ->
+                                    runCatching { DeviceStorage.requireSpace(snapshot.libraryRoot, file.length()) }
+                                        .onSuccess {
+                                            pendingAttachment = file
+                                            pointNotes = ""
+                                            showAttachmentNotesDialog = true
+                                        }.onFailure {
+                                            DeviceStorageAlerts.report(it)
+                                            onWarning(it.message ?: "Could not add this attachment.")
+                                        }
                                 }
-                        }) { Text("● Record") }
+                            }) { Text("+ File") }
+                            if (!recording && pendingTopicAudio == null) {
+                                TextButton(onClick = {
+                                    runCatching { recorder.start() }
+                                        .onSuccess {
+                                            recordingGroup = group.id
+                                            recording = true
+                                        }.onFailure {
+                                            DeviceStorageAlerts.report(it)
+                                            onWarning(it.message ?: "Microphone unavailable.")
+                                        }
+                                }) { Text("● Record") }
+                            }
+                            TextButton(onClick = { pendingGroupDeleteId = group.id }) {
+                                Text("Delete folder", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
-                    TextButton(onClick = { pendingGroupDeleteId = group.id }) {
-                        Text("Delete folder", color = MaterialTheme.colorScheme.error)
+                    DesktopScrollRow("Topic expansion tools scrollbar", verticalAlignment = Alignment.CenterVertically) {
+                        PcAction("Expand points", {
+                            val ids = placements.map { it.id }.toSet()
+                            expandedPointIds = expandedPointIds + ids
+                            collapsedDetailedPointIds = collapsedDetailedPointIds - ids
+                        })
+                        PcAction("Collapse points", {
+                            val ids = placements.map { it.id }.toSet()
+                            expandedPointIds = expandedPointIds - ids
+                            collapsedDetailedPointIds = collapsedDetailedPointIds + ids
+                        })
+                        PcAction("Expand folders", { expandedGroupIds = snapshot.groups.map { it.id }.toSet() })
+                        PcAction("Collapse folders", { expandedGroupIds = emptySet() })
+                    }
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                topicColors.joinToString(" · ") { color ->
+                                    val meaning = if (color == "WHITE") "Nothing special"
+                                    else snapshot.colorLegend[color] ?: "Not defined"
+                                    "${color.lowercase().replaceFirstChar { it.uppercase() }}: $meaning"
+                                },
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                legendColor = "RED"
+                                legendMeaning = snapshot.colorLegend["RED"].orEmpty()
+                                showLegendDialog = true
+                            }) { Text("Edit legend") }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    DesktopScrollRow("Topic filter actions scrollbar", horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = { showFilterColorDialog = true }) {
+                            Text(filterColor?.let { "🎨 ${it.lowercase().replaceFirstChar { value -> value.uppercase() }}" } ?: "🎨 Filter by colour")
+                        }
+                        OutlinedButton(onClick = {
+                            filterStarred = !filterStarred
+                        }) { Text(if (filterStarred) "★ Starred only" else "☆ Filter by star") }
+                        if (filtering) {
+                            TextButton(onClick = {
+                                filterColor = null
+                                filterStarred = false
+                                if (searchMode) onSearchQueryChange("")
+                            }) { Text(if (searchMode) "Clear search / filters" else "Clear filters") }
+                            Text("Edits update this filtered list immediately.", fontSize = 12.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    DesktopScrollRow(
+                        "Topic selection actions scrollbar",
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("Selected points: ${selectedPlacementIds.size}", fontSize = 12.sp)
+                        OutlinedButton(
+                            enabled = placements.isNotEmpty() && selectedPlacementIds.size != placements.size,
+                            onClick = { selectedPlacementIds = placements.mapTo(mutableSetOf()) { it.id } },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                        ) { Text("Select all", fontSize = 12.sp) }
+                        OutlinedButton(
+                            enabled = selectedPlacementIds.isNotEmpty(),
+                            onClick = { selectedPlacementIds = emptySet() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                        ) { Text("Clear", fontSize = 12.sp) }
+                        OutlinedButton(
+                            enabled = selectedPlacementIds.isNotEmpty(),
+                            onClick = {
+                                onChanged(BackupEditor.updatePlacements(snapshot, selectedPlacementIds, important = true))
+                                selectedPlacementIds = emptySet()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                        ) { Text("★ Star", fontSize = 12.sp) }
+                        OutlinedButton(
+                            enabled = selectedPlacementIds.isNotEmpty(),
+                            onClick = {
+                                onChanged(BackupEditor.updatePlacements(snapshot, selectedPlacementIds, important = false))
+                                selectedPlacementIds = emptySet()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                        ) { Text("Unstar", fontSize = 12.sp) }
+                        OutlinedButton(
+                            enabled = selectedPlacementIds.isNotEmpty(),
+                            onClick = { showBulkColorDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                        ) { Text("Color", fontSize = 12.sp) }
+                        Button(
+                            enabled = selectedPlacementIds.isNotEmpty(),
+                            onClick = { pendingPointDeleteIds = selectedPlacementIds },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                        ) { Text("🗑 Delete", fontSize = 12.sp) }
                     }
                 }
-            }
-            if (showTopicTools) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                PcAction("Expand points", {
-                    val ids = placements.map { it.id }.toSet()
-                    expandedPointIds = expandedPointIds + ids
-                    collapsedDetailedPointIds = collapsedDetailedPointIds - ids
-                })
-                PcAction("Collapse points", {
-                    val ids = placements.map { it.id }.toSet()
-                    expandedPointIds = expandedPointIds - ids
-                    collapsedDetailedPointIds = collapsedDetailedPointIds + ids
-                })
-                PcAction("Expand folders", { expandedGroupIds = snapshot.groups.map { it.id }.toSet() })
-                PcAction("Collapse folders", { expandedGroupIds = emptySet() })
-            }
-            Card(Modifier.fillMaxWidth()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        topicColors.joinToString(" · ") { color ->
-                            val meaning = if (color == "WHITE") "Nothing special"
-                            else snapshot.colorLegend[color] ?: "Not defined"
-                            "${color.lowercase().replaceFirstChar { it.uppercase() }}: $meaning"
-                        },
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = {
-                        legendColor = "RED"
-                        legendMeaning = snapshot.colorLegend["RED"].orEmpty()
-                        showLegendDialog = true
-                    }) { Text("Edit legend") }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { showFilterColorDialog = true }) {
-                    Text(filterColor?.let { "🎨 ${it.lowercase().replaceFirstChar { value -> value.uppercase() }}" } ?: "🎨 Filter by colour")
-                }
-                OutlinedButton(onClick = {
-                    filterStarred = !filterStarred
-                }) { Text(if (filterStarred) "★ Starred only" else "☆ Filter by star") }
-                if (filtering) {
-                    TextButton(onClick = {
-                        filterColor = null
-                        filterStarred = false
-                        if (searchMode) onSearchQueryChange("")
-                    }) { Text(if (searchMode) "Clear search / filters" else "Clear filters") }
-                    Text("Edits update this filtered list immediately.", fontSize = 12.sp)
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("Selected points: ${selectedPlacementIds.size}", fontSize = 12.sp)
-                OutlinedButton(
-                    enabled = placements.isNotEmpty() && selectedPlacementIds.size != placements.size,
-                    onClick = { selectedPlacementIds = placements.mapTo(mutableSetOf()) { it.id } },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-                ) { Text("Select all", fontSize = 12.sp) }
-                OutlinedButton(
-                    enabled = selectedPlacementIds.isNotEmpty(),
-                    onClick = { selectedPlacementIds = emptySet() },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-                ) { Text("Clear", fontSize = 12.sp) }
-                OutlinedButton(
-                    enabled = selectedPlacementIds.isNotEmpty(),
-                    onClick = {
-                        onChanged(BackupEditor.updatePlacements(snapshot, selectedPlacementIds, important = true))
-                        selectedPlacementIds = emptySet()
-                    },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-                ) { Text("★ Star", fontSize = 12.sp) }
-                OutlinedButton(
-                    enabled = selectedPlacementIds.isNotEmpty(),
-                    onClick = {
-                        onChanged(BackupEditor.updatePlacements(snapshot, selectedPlacementIds, important = false))
-                        selectedPlacementIds = emptySet()
-                    },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-                ) { Text("Unstar", fontSize = 12.sp) }
-                OutlinedButton(
-                    enabled = selectedPlacementIds.isNotEmpty(),
-                    onClick = { showBulkColorDialog = true },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-                ) { Text("Color", fontSize = 12.sp) }
-                Button(
-                    enabled = selectedPlacementIds.isNotEmpty(),
-                    onClick = { pendingPointDeleteIds = selectedPlacementIds },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-                ) { Text("🗑 Delete", fontSize = 12.sp) }
-            }
             }
             Spacer(Modifier.height(6.dp))
             DesktopLazyColumn(
@@ -3524,7 +3541,7 @@ private fun DesktopRichTextField(
             cursorColor = Color(0xFF28536B), unfocusedLabelColor = Color(0xFF425668))
     )
     Text("Select text, then apply formatting:", fontSize = 12.sp)
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    DesktopScrollRow("Topic text formatting scrollbar", horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         TextButton(onClick = {
             val target = formattingValue()
             val enabled = if (target.selection.collapsed) !bold else !TopicRichText.selectionIsBold(target)
@@ -3554,7 +3571,7 @@ private fun DesktopRichTextField(
             if (bullets) onValueChange(TopicRichText.bullets(formattingValue()))
         }) { Text(if (bullets) "✓ • List" else "• List") }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    DesktopScrollRow("Topic font choices scrollbar", horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         TextButton(onClick = {
             font = FontFamily.Serif
             onValueChange(TopicRichText.apply(formattingValue(), SpanStyle(fontFamily = font)))
@@ -3568,7 +3585,7 @@ private fun DesktopRichTextField(
             onValueChange(TopicRichText.apply(formattingValue(), SpanStyle(fontFamily = font)))
         }) { Text(if (font == FontFamily.Cursive) "✓ Script" else "Script") }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    DesktopScrollRow("Topic text colours scrollbar", horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf(
             "Black" to Color.Black,
             "Red" to Color(0xFFC62828),
@@ -3639,7 +3656,7 @@ private fun TopicPointCard(
             it.isFile || DesktopMediaStorage.isCloudOnly(snapshot, it)
         } != true)
     if (showColorDialog) {
-        AlertDialog(
+        DesktopFormDialog(
             onDismissRequest = { showColorDialog = false },
             title = { Text("Choose point colour") },
             text = {
@@ -3686,7 +3703,7 @@ private fun TopicPointCard(
                         OutlinedTextField(editUrl, { editUrl = it }, label = { Text("Link URL") }, modifier = Modifier.fillMaxWidth())
                     }
                     Text("Select text, then apply formatting:", fontSize = 12.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DesktopScrollRow("Point text formatting scrollbar", horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = {
                             val target = formattingValue()
                             val enabled = if (target.selection.collapsed) !editBold
@@ -3720,12 +3737,12 @@ private fun TopicPointCard(
                             if (editBullets) editBody = TopicRichText.bullets(editBody)
                         }) { Text(if (editBullets) "✓ • List" else "• List") }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DesktopScrollRow("Point font choices scrollbar", horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = { editFont = FontFamily.Serif; editBody = TopicRichText.apply(formattingValue(), SpanStyle(fontFamily = editFont)) }) { Text(if (editFont == FontFamily.Serif) "✓ Serif" else "Serif") }
                         TextButton(onClick = { editFont = FontFamily.Monospace; editBody = TopicRichText.apply(formattingValue(), SpanStyle(fontFamily = editFont)) }) { Text(if (editFont == FontFamily.Monospace) "✓ Mono" else "Mono") }
                         TextButton(onClick = { editFont = FontFamily.Cursive; editBody = TopicRichText.apply(formattingValue(), SpanStyle(fontFamily = editFont)) }) { Text(if (editFont == FontFamily.Cursive) "✓ Script" else "Script") }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DesktopScrollRow("Point text colours scrollbar", horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(
                             "Black" to Color.Black,
                             "Red" to Color(0xFFC62828),
@@ -3851,7 +3868,7 @@ private fun TopicPointCard(
             if (expanded) {
                 ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp)) {
                 val pointBody = if (item.type == "TEXT") item.text else item.additionalNotes ?: item.text
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DesktopScrollRow("Point copy actions scrollbar", horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { copyText(item.title) }) { Text("Copy title") }
                     pointBody?.takeIf(String::isNotBlank)?.let { pointText ->
                         OutlinedButton(onClick = { copyText(pointText) }) { Text("Copy text") }
@@ -3938,7 +3955,7 @@ private fun TopicPointCard(
                     }) { Text("Open link") }
                     if (linkUnavailable) Text(TopicLink.unavailable, color = MaterialTheme.colorScheme.error)
                 }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DesktopScrollRow("Point actions scrollbar", horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
                         onChanged(BackupEditor.updatePlacement(snapshot, placement.id, important = !placement.important))
                     }) { Text(if (placement.important) "Unstar" else "Star") }

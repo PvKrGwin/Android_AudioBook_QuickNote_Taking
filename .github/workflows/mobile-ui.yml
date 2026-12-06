@@ -139,7 +139,7 @@ jobs:
             throw "Windows startup smoke test failed: $($process.ExitCode)"
           }
           Stop-Process -Id $process.Id -Force
-      - name: Verify Windows illustrations match Android assets
+      - name: Verify artwork in the packaged Windows app
         shell: bash
         run: |
           python - <<'PY'
@@ -152,19 +152,31 @@ jobs:
               path = desktop / (entry["id"] + ".png")
               assert hashlib.sha256(path.read_bytes()).hexdigest() == entry["sha256"], path
           import zipfile
-          scene_sources = Path("desktopApp/src/main/resources/theme-scenes")
-          scenes = {p.name: p.read_bytes() for p in scene_sources.glob("*.jpg")}
-          assert len(scenes) == 40
-          processed = Path("desktopApp/build/resources/main/theme-scenes")
-          assert all((processed / name).read_bytes() == data for name, data in scenes.items())
+          desktop_resources = Path("desktopApp/src/main/resources")
+          portraits = Path("app/src/main/assets/theme-environments")
+          landscape = desktop_resources / "theme-environments-wide"
+          assert {p.name for p in portraits.glob("*.webp")} == {p.name for p in landscape.glob("*.webp")}
+          expected = {}
+          for folder, pattern, count in [
+              (desktop_resources / "theme-scenes", "*.jpg", 40),
+              (portraits, "*.webp", 13),
+              (landscape, "*.webp", 13)
+          ]:
+              images = list(folder.glob(pattern))
+              assert len(images) == count, folder
+              for image in images:
+                  entry = folder.name + "/" + image.name
+                  expected[entry] = hashlib.sha256(image.read_bytes()).digest()
+                  processed = Path("desktopApp/build/resources/main") / entry
+                  assert hashlib.sha256(processed.read_bytes()).digest() == expected[entry], entry
           packaged = Path("desktopApp/build/compose/binaries/main/app/RiderNotesPC/app")
           verified = set()
           for jar in packaged.glob("*.jar"):
               with zipfile.ZipFile(jar) as z:
-                  for name, data in scenes.items():
-                      entry = "theme-scenes/" + name
-                      if entry in z.namelist() and z.read(entry) == data: verified.add(name)
-          assert verified == scenes.keys(), "Missing or mismatched Windows character scenes"
+                  for entry in expected.keys() & set(z.namelist()):
+                      assert hashlib.sha256(z.read(entry)).digest() == expected[entry], entry
+                      verified.add(entry)
+          assert verified == expected.keys(), f"Missing Windows artwork: {expected.keys() - verified}"
           print("Verified matching Windows illustration resources:", len(entries))
           PY
       - name: Create portable Windows ZIP

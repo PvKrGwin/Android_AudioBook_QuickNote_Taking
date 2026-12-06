@@ -1,11 +1,8 @@
 package com.praveen.ridernotes.common
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -95,8 +92,9 @@ fun TranscriptEditor(
         onDismissRequest = onDismiss,
         title = { Text(if (showOriginal) "Original transcript" else "Edit transcript") },
         text = {
-            Column(
-                Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+            DialogScrollColumn(
+                label = "Transcript editor scrollbar",
+                modifier = Modifier.heightIn(max = 440.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Correct the words in each segment. Playback timestamps stay the same.",

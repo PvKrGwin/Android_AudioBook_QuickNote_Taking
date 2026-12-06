@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -62,7 +60,8 @@ fun MediaStorageDialog(
     onRun: () -> Unit,
     onDownloadAll: () -> Unit,
     onDismiss: () -> Unit,
-    onVerifyCloudDownload: (() -> Unit)? = null
+    onVerifyCloudDownload: (() -> Unit)? = null,
+    scrollSecondaryActions: Boolean = false
 ) {
     var draft by remember(settings) { mutableStateOf(settings) }
     val timeFormat = remember { DateTimeFormatter.ofPattern("HH:mm") }
@@ -71,72 +70,83 @@ fun MediaStorageDialog(
         time.takeIf { it.matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d")) }
             ?.let { LocalTime.parse(it) }
     }
+    val retentionControls: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Free up space on this device")
+                Text("Notes, transcripts and Topic links stay visible.", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = draft.enabled, onCheckedChange = { draft = draft.copy(enabled = it) })
+        }
+        if (draft.enabled) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Keep media for", Modifier.weight(1f))
+                OutlinedButton(enabled = draft.days > 1, onClick = { draft = draft.copy(days = draft.days - 1) }) { Text("−") }
+                Text("${draft.days} ${if (draft.days == 1) "day" else "days"}")
+                OutlinedButton(enabled = draft.days < 7, onClick = { draft = draft.copy(days = draft.days + 1) }) { Text("+") }
+            }
+            Text(
+                "Eligible media was saved before ${draft.cutoffDate().format(DateTimeFormatter.ofPattern("d MMM yyyy"))}.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+    val storageDetails: @Composable () -> Unit = {
+        if (draft.enabled) {
+            Text("Pending changes sync before cleanup.", style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(time, { time = it }, singleLine = true,
+                label = { Text("Daily cleanup time (24-hour)") },
+                supportingText = { Text("00:00 is midnight.") },
+                isError = parsed == null)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (draft.unmeteredOnly) unmeteredLabel else anyNetworkLabel, Modifier.weight(1f))
+                Switch(checked = draft.unmeteredOnly, onCheckedChange = { draft = draft.copy(unmeteredOnly = it) })
+            }
+        }
+        statistics.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+        Text(status)
+    }
+    val secondaryActions: @Composable () -> Unit = {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            OutlinedButton(onClick = onRun, enabled = settings.enabled && !busy) {
+                Text("Check and free space now")
+            }
+            if (onVerifyCloudDownload != null) {
+                OutlinedButton(onClick = onVerifyCloudDownload, enabled = !busy) {
+                    Text("Verify Cloud 1 download…")
+                }
+            }
+            OutlinedButton(onClick = onDownloadAll, enabled = !busy) {
+                Text("Download all media")
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Media storage") },
         text = {
-            Column(
-                Modifier.heightIn(max = 490.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Free up space on this device")
-                        Text("Notes, transcripts and Topic links stay visible.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(checked = draft.enabled, onCheckedChange = { draft = draft.copy(enabled = it) })
+            if (scrollSecondaryActions) {
+                DialogScrollColumn("Media storage scrollbar", Modifier.heightIn(max = 490.dp), Arrangement.spacedBy(10.dp)) {
+                    retentionControls()
+                    storageDetails()
+                    secondaryActions()
                 }
-                if (draft.enabled) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Keep media for", Modifier.weight(1f))
-                        OutlinedButton(enabled = draft.days > 1, onClick = { draft = draft.copy(days = draft.days - 1) }) { Text("−") }
-                        Text("${draft.days} ${if (draft.days == 1) "day" else "days"}")
-                        OutlinedButton(enabled = draft.days < 7, onClick = { draft = draft.copy(days = draft.days + 1) }) { Text("+") }
+            } else {
+                Column(Modifier.heightIn(max = 490.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    retentionControls()
+                    DialogScrollColumn("Media storage scrollbar", Modifier.weight(1f, fill = false), Arrangement.spacedBy(10.dp)) {
+                        storageDetails()
                     }
-                    Text(
-                        "Eligible media was saved before ${draft.cutoffDate().format(DateTimeFormatter.ofPattern("d MMM yyyy"))}.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                Column(
-                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (draft.enabled) {
-                        Text("Pending changes sync before cleanup.", style = MaterialTheme.typography.bodySmall)
-                        OutlinedTextField(time, { time = it }, singleLine = true,
-                            label = { Text("Daily cleanup time (24-hour)") },
-                            supportingText = { Text("00:00 is midnight.") },
-                            isError = parsed == null)
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (draft.unmeteredOnly) unmeteredLabel else anyNetworkLabel, Modifier.weight(1f))
-                            Switch(checked = draft.unmeteredOnly, onCheckedChange = { draft = draft.copy(unmeteredOnly = it) })
-                        }
-                    }
-                    statistics.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    Text(status)
                 }
             }
         },
         confirmButton = {
             Column(Modifier.fillMaxWidth()) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    OutlinedButton(onClick = onRun, enabled = settings.enabled && !busy) {
-                        Text("Check and free space now")
-                    }
-                    if (onVerifyCloudDownload != null) {
-                        OutlinedButton(onClick = onVerifyCloudDownload, enabled = !busy) {
-                            Text("Verify Cloud 1 download…")
-                        }
-                    }
-                    OutlinedButton(onClick = onDownloadAll, enabled = !busy) {
-                        Text("Download all media")
-                    }
-                }
+                if (!scrollSecondaryActions) secondaryActions()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text("Close") }
                     TextButton(enabled = !draft.enabled || parsed != null, onClick = {

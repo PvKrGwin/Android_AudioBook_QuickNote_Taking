@@ -30,6 +30,7 @@ dependencies {
 
 tasks.named<org.gradle.language.jvm.tasks.ProcessResources>("processResources") {
     from(rootProject.file("app/src/main/assets/theme-illustrations")) { into("theme-illustrations") }
+    from(rootProject.file("app/src/main/assets/theme-environments")) { into("theme-environments") }
 }
 
 compose.desktop {

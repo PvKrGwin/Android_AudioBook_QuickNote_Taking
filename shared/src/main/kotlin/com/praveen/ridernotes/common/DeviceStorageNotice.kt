@@ -25,13 +25,13 @@ fun DeviceStorageWarning(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun DeviceStorageDialog() {
+fun DeviceStorageDialog(body: @Composable (String) -> Unit = { Text(it) }) {
     val message by DeviceStorageAlerts.message.collectAsState()
     message?.let {
         AlertDialog(
             onDismissRequest = DeviceStorageAlerts::clear,
             title = { Text("Device storage") },
-            text = { Text(it) },
+            text = { body(it) },
             confirmButton = { TextButton(onClick = DeviceStorageAlerts::clear) { Text("OK") } }
         )
     }

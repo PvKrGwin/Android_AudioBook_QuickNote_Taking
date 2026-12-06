@@ -4,12 +4,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +26,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -187,6 +187,10 @@ internal fun DesktopAppearance(content:@Composable ()->Unit) {
 
 @Composable
 private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:Long,preview:Boolean=false) {
+    if (theme.category == ThemeCatalog.SPACE || theme.motif == ArtMotif.INDIAN_ARCHITECTURE) {
+        DesktopEnvironmentArtwork(theme, strength, modifier, preview)
+        return
+    }
     val measurer=rememberTextMeasurer()
     val loaded=key(theme.id,revision) {
         produceState<Pair<ImageBitmap?,Boolean>?>(null,theme.id,revision) {
@@ -240,16 +244,20 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
                     }
                 }
             }
-            if(!preview) {
-                val alpha=if(fullScene) CharacterScenes.scrimAlpha(strength) else ThemeCatalog.scrimAlpha(strength)
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=alpha)))
-                if(fullScene) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha=.46f),
-                    .38f to Color.Black.copy(alpha=.18f),
-                    .68f to Color.Transparent,1f to Color.Transparent)))
-            }
+            if (!preview) PcArtworkScrim(strength, fullScene)
         }
     }
+}
+
+@Composable
+internal fun PcArtworkScrim(strength: Float, fullScene: Boolean) {
+    val alpha = if (fullScene) CharacterScenes.scrimAlpha(strength) else ThemeCatalog.scrimAlpha(strength)
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = alpha)))
+    if (fullScene) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+        0f to Color.Black.copy(alpha = .46f),
+        .38f to Color.Black.copy(alpha = .18f),
+        .68f to Color.Transparent, 1f to Color.Transparent
+    )))
 }
 
 @Composable internal fun pcCardColor():Color =
@@ -269,7 +277,11 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
     val n=prefs.settings
     AlertDialog(onDismissRequest=onDismiss,title={Text(if(notes)"Notes display"else "Topics display")},
         text={
-            Column(Modifier.fillMaxWidth().heightIn(max=450.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+            DesktopScrollColumn(
+                label = if (notes) "Notes display options scrollbar" else "Topics display options scrollbar",
+                modifier = Modifier.fillMaxWidth().heightIn(max = 450.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
                 Text("View mode",fontWeight=FontWeight.Bold)
                 PcReadingMode.entries.forEach { option ->
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -320,61 +332,28 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
     val revision=LocalPcArtworkRevision.current
     val scope=rememberCoroutineScope()
     var category by remember { mutableStateOf(ThemeCatalog.find(n.themeId).category) }
-    var menu by remember { mutableStateOf(false) }
     var credits by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
     val installedArt=remember(revision.longValue){StoryArtPack.installedCount(storyArtRoot())}
     AlertDialog(onDismissRequest={if(!importing)onDismiss()},title={Text(if(credits)"Artwork credits"else "Appearance")},
         text={
-            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(7.dp)) {
-                if(credits) {
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max=450.dp)) {
-                        item { Text("Reference photos are not displayed directly. Default portraits are painterly studies. Imported AI illustrations are artistic interpretations, not verified historical likenesses.",fontSize=12.sp) }
-                        items(PortraitCatalog.sources,key={it.themeId}) { source ->
-                            Text(ThemeCatalog.find(source.themeId).name,fontWeight=FontWeight.Bold)
-                            Text(source.kind+" · "+source.creator+" · "+source.license,fontSize=12.sp)
-                            Row {
-                                PcAction("Original",{runCatching { Desktop.getDesktop().browse(URI(source.sourceUrl)) }})
-                                PcAction("Rights",{runCatching { Desktop.getDesktop().browse(URI(source.licenseUrl)) }})
-                            }
-                            HorizontalDivider()
+            if (credits) {
+                DesktopLazyColumn("Artwork credits scrollbar", Modifier.fillMaxWidth().heightIn(max = 450.dp)) {
+                    item { Text("Reference photos are not displayed directly. Default portraits are painterly studies. Imported AI illustrations are artistic interpretations, not verified historical likenesses.",fontSize=12.sp) }
+                    items(PortraitCatalog.sources,key={it.themeId}) { source ->
+                        Text(ThemeCatalog.find(source.themeId).name,fontWeight=FontWeight.Bold)
+                        Text(source.kind+" · "+source.creator+" · "+source.license,fontSize=12.sp)
+                        Row {
+                            PcAction("Original",{runCatching { Desktop.getDesktop().browse(URI(source.sourceUrl)) }})
+                            PcAction("Rights",{runCatching { Desktop.getDesktop().browse(URI(source.licenseUrl)) }})
                         }
+                        HorizontalDivider()
                     }
-                } else {
-                    Box {
-                        OutlinedButton(onClick={menu=true},modifier=Modifier.fillMaxWidth()){Text(category+" ▾")}
-                        DropdownMenu(menu,{menu=false}) {
-                            ThemeCatalog.categories.forEach { c->DropdownMenuItem(text={Text(c)},onClick={category=c;menu=false}) }
-                        }
-                    }
-                    Text("Selected: "+ThemeCatalog.find(n.themeId).name,fontSize=12.sp)
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max=300.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                        items(ThemeCatalog.themes.filter { it.category==category },key={it.id}) { theme->
-                            Card(onClick={prefs.update { it.copy(themeId=theme.id) }},modifier=Modifier.fillMaxWidth(),
-                                border=BorderStroke(if(theme.id==n.themeId)2.dp else 1.dp,MaterialTheme.colorScheme.outlineVariant)) {
-                                Row(Modifier.fillMaxWidth().padding(6.dp),verticalAlignment=Alignment.CenterVertically,
-                                    horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                                    PcArtwork(theme,1f,Modifier.size(92.dp,80.dp),revision.longValue,true)
-                                    Column(Modifier.weight(1f)) {
-                                        Text(theme.name,fontWeight=FontWeight.Bold)
-                                        Text(theme.detail,fontSize=12.sp)
-                                        ThemeStories.chapter(theme.id)?.let { Text(it.heading,fontSize=11.sp) }
-                                        if(theme.id in CharacterScenes.ids || theme.id in StoryArtPack.allowedIds) {
-                                            val native=remember(theme.id){CharacterScenes.asset(theme.id)?.let { CharacterScenes::class.java.getResource("/"+it)!=null }==true}
-                                            val imported=remember(theme.id,revision.longValue){StoryArtPack.asset(storyArtRoot(),theme.id)!=null}
-                                            Text(when {
-                                                native -> "Built-in AI character scene"
-                                                imported -> "Generated AI illustration"
-                                                portraitAvailable(theme.id) -> "Illustrated study"
-                                                else -> "Original symbolic artwork"
-                                            },fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                }
+            } else {
+                PcThemeGallery(category, n.themeId, revision.longValue,
+                    onCategory = { category = it }, onSelect = { id -> prefs.update { it.copy(themeId = id) } }) {
                     Text("Artwork visibility",fontWeight=FontWeight.Bold)
                     Slider(n.artworkStrength,{v->prefs.update { it.copy(artworkStrength=v) }},
                         enabled=ThemeCatalog.find(n.themeId).hasArtwork)
@@ -410,6 +389,97 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
                 }
             }
         },confirmButton={TextButton(enabled=!importing,onClick={if(credits)credits=false else onDismiss()}){Text(if(credits)"Back"else "Done")}})
+}
+
+@Composable
+private fun PcThemeGallery(
+    category: String, selectedId: String, revision: Long,
+    onCategory: (String) -> Unit, onSelect: (String) -> Unit, controls: @Composable () -> Unit
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 640.dp)) {
+        val bodyHeight = maxHeight
+        val menuHeight = minOf(300.dp, bodyHeight)
+        val selected = "Selected: " + ThemeCatalog.find(selectedId).name
+        val themes = ThemeCatalog.themes.filter { it.category == category }
+        val cards: LazyListScope.() -> Unit = {
+            items(themes, key = { it.id }) { theme->
+                Card(onClick={onSelect(theme.id)},modifier=Modifier.fillMaxWidth(),
+                    border=BorderStroke(if(theme.id == selectedId)2.dp else 1.dp,MaterialTheme.colorScheme.outlineVariant)) {
+                    Row(Modifier.fillMaxWidth().padding(6.dp),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                        PcArtwork(theme,1f,Modifier.size(92.dp,80.dp),revision,true)
+                        Column(Modifier.weight(1f)) {
+                            Text(theme.name,fontWeight=FontWeight.Bold)
+                            Text(theme.detail,fontSize=12.sp)
+                            ThemeStories.chapter(theme.id)?.let { Text(it.heading,fontSize=11.sp) }
+                            if(theme.id in CharacterScenes.ids || theme.id in StoryArtPack.allowedIds) {
+                                val native=remember(theme.id){CharacterScenes.asset(theme.id)?.let { CharacterScenes::class.java.getResource("/"+it)!=null }==true}
+                                val imported=remember(theme.id,revision){StoryArtPack.asset(storyArtRoot(),theme.id)!=null}
+                                Text(when {
+                                    native -> "Built-in AI character scene"
+                                    imported -> "Generated AI illustration"
+                                    portraitAvailable(theme.id) -> "Illustrated study"
+                                    else -> "Original symbolic artwork"
+                                },fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        key(category) {
+            val selectedIndex = remember { themes.indexOfFirst { it.id == selectedId }.coerceAtLeast(0) }
+            if (bodyHeight < 440.dp) {
+                // Keep a single scroll target on short windows so every import and visibility control is reachable.
+                DesktopLazyColumn("Theme gallery scrollbar", Modifier.fillMaxWidth(),
+                    // The category picker and selected-theme label precede the cards in this layout.
+                    state = rememberLazyListState(if (selectedIndex == 0) 0 else selectedIndex + 2),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    item(key = "category") { PcThemeCategory(category, menuHeight, onCategory) }
+                    item(key = "selection") { Text(selected, fontSize = 12.sp) }
+                    cards()
+                    item(key = "artwork-options") {
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) { controls() }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    PcThemeCategory(category, menuHeight, onCategory)
+                    Text(selected, fontSize = 12.sp)
+                    DesktopLazyColumn("Theme gallery scrollbar",
+                        Modifier.fillMaxWidth().heightIn(max = minOf(300.dp, bodyHeight * .46f)),
+                        state = rememberLazyListState(selectedIndex),
+                        verticalArrangement = Arrangement.spacedBy(5.dp), content = cards)
+                    DesktopScrollColumn("Artwork options scrollbar", Modifier.fillMaxWidth().weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)) { controls() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PcThemeCategory(category: String, menuHeight: Dp, onCategory: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val menuWidth = maxWidth
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("$category ▾")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            // Material menus measure their intrinsic width. Give the scrollbar a finite height in that pass.
+            DesktopScrollColumn("Theme categories scrollbar", Modifier.width(menuWidth)
+                .height(minOf(menuHeight, 48.dp * ThemeCatalog.categories.size))) {
+                ThemeCatalog.categories.forEach { option ->
+                    DropdownMenuItem(text = { Text(option) }, onClick = {
+                        open = false
+                        onCategory(option)
+                    })
+                }
+            }
+        }
+    }
 }
 
 /** Adjust contrast only when drawing; never rewrite the saved rich-text spans. */
