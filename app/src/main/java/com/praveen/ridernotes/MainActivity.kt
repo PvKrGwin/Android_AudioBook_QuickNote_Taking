@@ -2272,12 +2272,13 @@ private fun DetectorScreen(
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Rider Notes",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(Modifier.weight(1f)) {
+                    Text("Rider Notes", style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold)
+                    Text("Designed by Praveen Kumar V (praveengwin@gmail.com)",
+                        fontSize = 10.sp, lineHeight = 12.sp,
+                        color = MaterialTheme.colorScheme.onBackground)
+                }
                 if (otherDeviceStatuses.isNotEmpty()) ReadingAction("Devices", onClick = { showDeviceStatuses = true })
                 ReadingAction("Themes", onClick = { showAppearance = true })
                 if (selectedTab.value == 0) ReadingAction("Demo", onClick = {
