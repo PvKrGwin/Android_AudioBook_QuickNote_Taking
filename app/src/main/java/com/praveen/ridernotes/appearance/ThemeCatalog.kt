@@ -5,7 +5,7 @@ enum class ArtMotif {
     NONE, NEBULA, STARS, PLANET, SOLAR, SKY, SPECTRUM, STAR_CORE, DNA, RIBOSOME,
     RADIO, QUANTUM, ATOM, ORBIT, ROCKET, NUMBER, GEOMETRY, BLUEPRINT, GRAVITY,
     WAVE, COIL, RELATIVITY, MANDALA, LOTUS, CONCH, FLUTE, BOW, LION, COSMIC_FORM,
-    ELEPHANT, TEMPLE, MANUSCRIPT, MEDITATION, CUSTOM
+    ELEPHANT, TEMPLE, MANUSCRIPT, MEDITATION, DEVOTIONAL_READING, INDIAN_ARCHITECTURE, CUSTOM
 }
 
 data class ArtTheme(
@@ -24,6 +24,7 @@ object ThemeCatalog {
     private const val WORLD = "Global science & mathematics"
     private const val DIVINE = "Divine & meditation"
     private const val GURUS = "Indian philosophers & gurus"
+    private const val TEMPLES = "Indian temple architecture"
     private const val PERSONAL = "Personal artwork"
 
     private fun t(id: String, name: String, category: String, motif: ArtMotif, base: Long,
@@ -71,10 +72,23 @@ object ThemeCatalog {
         t("rama", "Rama · forest & bow", DIVINE, ArtMotif.BOW, 0xFF15372FL, 0xFF8ED3A5L, 0xFFEAC88AL, "Dharma · bow"),
         t("narasimha", "Narasimha · golden protection", DIVINE, ArtMotif.LION, 0xFF3B2028L, 0xFFFFA457L, 0xFFFFE1A3L, "Courage · protection"),
         t("meditation", "Meditation · quiet lotus", DIVINE, ArtMotif.MEDITATION, 0xFF172B3DL, 0xFF97CEC5L, 0xFFE4CF9AL, "Quiet contemplation"),
+        t("krishna-reading", "Little Krishna · reading by the lotus pond", DIVINE, ArtMotif.DEVOTIONAL_READING, 0xFF102E40L, 0xFF69C7C4L, 0xFFFFDA92L, "Peacock feather · open scripture · gentle moonlight"),
+        t("saraswati-reading", "Saraswathi · veena & sacred knowledge", DIVINE, ArtMotif.DEVOTIONAL_READING, 0xFF302A42L, 0xFFC1B6F3L, 0xFFFFE6B7L, "Lotus · veena · manuscript"),
+        t("ganesha-reading", "Little Ganapathi · the scholar", DIVINE, ArtMotif.DEVOTIONAL_READING, 0xFF392537L, 0xFFFFB993L, 0xFFFFDB93L, "A cheerful seated Ganesha with an open book"),
+        t("vishnu-elegant", "Vishnu · serene cosmic wisdom", DIVINE, ArtMotif.DEVOTIONAL_READING, 0xFF142C49L, 0xFF83C8F6L, 0xFFFFDE97L, "Lotus throne · conch · chakra · scripture"),
+        t("vishwaroopa-elegant", "Vishwaroopa · radiant universal form", DIVINE, ArtMotif.DEVOTIONAL_READING, 0xFF321A48L, 0xFFBB94F1L, 0xFFFFD394L, "Majestic many-formed artistic interpretation"),
+        t("rama-reading", "Rama · forest manuscript", DIVINE, ArtMotif.DEVOTIONAL_READING, 0xFF17392FL, 0xFF8FD2B1L, 0xFFF9D691L, "Peaceful reading pose · bow · woodland"),
         t("shankara", "Adi Shankaracharya", GURUS, ArtMotif.MANUSCRIPT, 0xFF342B38L, 0xFFF0BD83L, 0xFFE9DBB8L, "Advaita · knowledge"),
         t("ramanuja", "Ramanujacharya", GURUS, ArtMotif.TEMPLE, 0xFF25334BL, 0xFFDDB9A2L, 0xFFFFD991L, "Viśiṣṭādvaita · devotion"),
         t("madhva", "Madhvacharya", GURUS, ArtMotif.TEMPLE, 0xFF1C3944L, 0xFF87C7DBL, 0xFFF4CF91L, "Dvaita · devotion"),
         t("vyasa", "Veda Vyasa", GURUS, ArtMotif.MANUSCRIPT, 0xFF35283BL, 0xFFE1B88DL, 0xFFF6E0ACL, "Manuscript · wisdom"),
+        t("temple-hoysala", "Hoysala · carved soapstone sanctuary", TEMPLES, ArtMotif.INDIAN_ARCHITECTURE, 0xFF26353CL, 0xFF8DAFB3L, 0xFFF0D19DL, "Star-shaped platform · layered sculptural friezes"),
+        t("temple-dravida", "Dravidian · towering vimana", TEMPLES, ArtMotif.INDIAN_ARCHITECTURE, 0xFF382922L, 0xFFCDA775L, 0xFFFFDE9AL, "Stepped sanctuary tower · sculpted tiers"),
+        t("temple-gopuram", "Tamil gopuram · twilight gateway", TEMPLES, ArtMotif.INDIAN_ARCHITECTURE, 0xFF203040L, 0xFF85BAC5L, 0xFFFFCB93L, "Multi-tier gateway · intricate miniature niches"),
+        t("temple-nagara", "Nagara · soaring shikhara", TEMPLES, ArtMotif.INDIAN_ARCHITECTURE, 0xFF362C38L, 0xFFC5A3D2L, 0xFFF0D09CL, "Curving spire · amalaka crown"),
+        t("temple-mandapa", "Mandapa · carved pillars", TEMPLES, ArtMotif.INDIAN_ARCHITECTURE, 0xFF262F38L, 0xFFA0B6BBL, 0xFFE9C489L, "Symmetric colonnade · sculpted ceilings"),
+        t("temple-lamps", "Temple corridor · deepa lamps", TEMPLES, ArtMotif.INDIAN_ARCHITECTURE, 0xFF30251FL, 0xFFC3A07CL, 0xFFFFBC61L, "Quiet lamplit stone passage"),
+        t("temple-sanctum", "Sanctum · golden dawn", TEMPLES, ArtMotif.INDIAN_ARCHITECTURE, 0xFF362C36L, 0xFFD9B49CL, 0xFFFFE0A1L, "Carved doorway · morning light · lotus relief"),
         t("custom", "My painting / artwork", PERSONAL, ArtMotif.CUSTOM, 0xFF142334L, 0xFFABD4E9L, 0xFFF4D4A2L, "Choose an image from this device")
     )
 
