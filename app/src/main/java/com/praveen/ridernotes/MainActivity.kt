@@ -197,6 +197,7 @@ class MainActivity : ComponentActivity() {
         }
     private val cloudNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            PendingDeviceSignals.requestExchange(this@MainActivity)
             runOnUiThread { cloudSyncStatus.value = CloudSyncManager.status(this@MainActivity) }
         }
 
