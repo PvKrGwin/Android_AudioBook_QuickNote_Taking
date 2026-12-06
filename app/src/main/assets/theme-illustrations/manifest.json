@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "name": "M17 illustrated reference studies",
+  "kind": "painterly-reference",
+  "assets": [
+    {
+      "id": "tesla",
+      "sha256": "4dcfb4c92a508afa53dbb5d167915cb3110e6239a33d0b0679b91b3f5fd79adf",
+      "referenceSha256": "5969989f7a465aba5a492b518153a582966bb6d2ed12fdf140fed63ec4b03259"
+    },
+    {
+      "id": "einstein",
+      "sha256": "28a469734164b7a49c1393dff4822dab30f0e2b2b2fe41ea27fe8b001c520527",
+      "referenceSha256": "6186d2628f9ebadd3b56413cf6135fe9befbb5db13a76d69623899f61a7dc897"
+    },
+    {
+      "id": "raman",
+      "sha256": "5d84c03e8bbaa81590af2471ffe4e5d69d9aef52389f3093820290208627da31",
+      "referenceSha256": "0afda56a66ccfee39600df3c0838baec9c33dd2c6470f73602032cd4969a3c61"
+    },
+    {
+      "id": "chandrasekhar",
+      "sha256": "30a32bc90d2e15ac06cb795140806024ae65c754dda01f2c42117a02446845bd",
+      "referenceSha256": "eca65574c3137bbb825839ce113f21d16d62842a3fea3029a61a45c736bc1009"
+    },
+    {
+      "id": "khorana",
+      "sha256": "d70d8308347312cb3da745a1406e051ead2b55920b72c0a16253498e5474d79d",
+      "referenceSha256": "898303c0c7c27acebf2b4b3d421be4a05ce9a46df77e18d45676d6f7b6dd4a3d"
+    },
+    {
+      "id": "ramakrishnan",
+      "sha256": "457929c7b88d8d516f296efa921febf6918fb4150206c1d836299f8e572de1bb",
+      "referenceSha256": "65682c8a08c397e1ab98a1f0d9b6a1dc749d4b0821197fb9d56697a9d7cc175e"
+    },
+    {
+      "id": "jc-bose",
+      "sha256": "5c5e1dd6075b68809e75c31c7b38928f10734799cd06487bd4bc1e85fd48b66c",
+      "referenceSha256": "330775c4a492dd5b3ecb24481d72edcdc308131b35581e07377b9b1b318dd886"
+    },
+    {
+      "id": "sn-bose",
+      "sha256": "00abbe2cd52718288e2aa0ca035f0d66367cad7d29ee999b2ba43dfa7c7988ed",
+      "referenceSha256": "1586fa84334fc26ec6091c4aaec5985d99ccb940a81a81ee6509c828dd15d681"
+    },
+    {
+      "id": "bhabha",
+      "sha256": "4b902a960ee70f6fe0577a7e5596dce510d2819a2a8b589bd2b6c32d0ceeca68",
+      "referenceSha256": "e6b20f0e35ed0d2de32c01010b67315f391c8452ac26f97fe667ddb1148c892d"
+    },
+    {
+      "id": "sarabhai",
+      "sha256": "9296c997e990ffea989046007f3a85325f92e645c939743cd1123d2994c6657b",
+      "referenceSha256": "37ab45c4f435ad3040e085a89517c2638ee36086c7faaa89379b3562b87e8c1a"
+    },
+    {
+      "id": "kalam",
+      "sha256": "58962fbb960e0fc66bdcec03364c1971287f1f3e2ba766f6bf9ecc7bf15ddd65",
+      "referenceSha256": "480ccbbc51524ad403d6a0a9e603994a7c8ec6b7d7106a14a1d4d6587cb87c79"
+    },
+    {
+      "id": "ramanujan",
+      "sha256": "5aba3db1a79533c53c3f954f603e4a90a935b6894cfece2e4c70f5df75fb887b",
+      "referenceSha256": "3609cb749bc44374701336dcf564f0773fc5ccb68e0ae768fc942da6f61b5300"
+    },
+    {
+      "id": "aryabhata",
+      "sha256": "bd2296e0f2e2a75167b1cc84979bfab38ea18978b52b4925a8b00630728fa6eb",
+      "referenceSha256": "6a850dc9b2dc91b9af9b6c6b43477484f383d0c24390ed897c2c5a187f1cf5eb"
+    },
+    {
+      "id": "brahmagupta",
+      "sha256": "e6ce09dae067c838fb99f02e448dce36a052751bac5f74cac2d56b5738866adc",
+      "referenceSha256": "e86a2eb3b3dee6bd7fb962831a2a240edbc59dfbda1839740cda5bf2cc61c090"
+    },
+    {
+      "id": "da-vinci",
+      "sha256": "1b3c292eef49fe31ef04f6cbade82b63226a0d6cdf384e776d7ed53a95bcf82c",
+      "referenceSha256": "9286dc9ed521ed4ad2630210b2b8d71be400cd810fd2a6a379bb0c4ef6c66c89"
+    },
+    {
+      "id": "newton",
+      "sha256": "3cbc2468ba8f41ded58f693cd19e2a9ebb30a1dddd4f2059ae26a6f4c76965d7",
+      "referenceSha256": "c8aa7dff92953c0119eafada0fc8f787b4a1ae7ca5ce2736a551b44ddb6eafb0"
+    },
+    {
+      "id": "schrodinger",
+      "sha256": "b1fdbcc1d6f6f9483dac442dc2b78e0a897978133312277636ff74b0e09d70d7",
+      "referenceSha256": "a8a1e84e7a13c891713d5302c4487b9bae3fc5b952386c08e57e3def62dcfd53"
+    },
+    {
+      "id": "bohr",
+      "sha256": "19960d94b4c22cdbabdaf8ac64dfdc2de2b87dbfc371a5b28650a96e558cbc90",
+      "referenceSha256": "5e8638b4c14b7e1b53dfadffc803e4b245289ff8248ee39a79e40606acc513c7"
+    },
+    {
+      "id": "noether",
+      "sha256": "d9fd29ca3d356f096a7af1647ff2fd4df712387f5fc4ddb59225c94347b1909f",
+      "referenceSha256": "e412ea9e07b6c8e95e99ddc50fda9f6c3c5f3caba622ba21401fdff4ca964dcb"
+    },
+    {
+      "id": "euler",
+      "sha256": "b5e7c079ca4f217851131d5cbe1921b6b284873b35217616a35ceff602b75bc3",
+      "referenceSha256": "7f93f86a133209fab3e24a52049f97fb3b3e9dee3a5b1b4654e059c74fd36cc9"
+    },
+    {
+      "id": "gauss",
+      "sha256": "40ba9a48d9ebb7e05a19eeb9174adda782cfeed03f25378da63d9d04710307ab",
+      "referenceSha256": "e8ebaaf3117d6c3d2f221bfd8f2f842d8fba5d08491f3124c7ba92ab8e6a0c39"
+    },
+    {
+      "id": "shankara",
+      "sha256": "9e077f432610333cf0f1539ada5a4b186f51f0566cbc716cbea765e2f2c9d633",
+      "referenceSha256": "5d12fefa3bced395a0e92a5b6d663e5ecd7e2bc4b51fa0d151fd3ff42703b021"
+    },
+    {
+      "id": "ramanuja",
+      "sha256": "c5d618820c4317b243619de47033aee4a364079b07560f49c11a12ee97b3920b",
+      "referenceSha256": "97d2cf930da0b954bc709d9c5ae5ea370fe6705c62215c7ce14394a3e7d3fb8c"
+    },
+    {
+      "id": "madhva",
+      "sha256": "d9b9d3ee3966f3fd4bf637aef3907bc045a6bde7f00a5a893b136c612a66d139",
+      "referenceSha256": "ab2582422555538e2c431450183bb6d60ed02f8ac6699b71655f8d71143b2803"
+    },
+    {
+      "id": "vyasa",
+      "sha256": "2bc86856f72e868fa5c526d361cac6fedd0a81196932a27b0011cec4d4e7ba49",
+      "referenceSha256": "3bf9771306f7c75b8b37aa8e57af5fa399995e605c5ea0ac99289a0a297ed099"
+    }
+  ]
+}
