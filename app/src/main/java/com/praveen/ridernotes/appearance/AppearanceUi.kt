@@ -216,6 +216,24 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
             }.onFailure { message = it.message ?: "Artwork could not be opened." }
         }
     }
+    val packPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri != null && !importing) scope.launch {
+            importing = true
+            message = null
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = requireNotNull(context.contentResolver.openInputStream(uri)) { "Could not open the artwork ZIP." }
+                    stream.use { StoryArtPack.install(storyArtRoot(context),it) }
+                }
+            }
+            importing = false
+            result.onSuccess { count ->
+                revision.longValue++
+                message = "$count AI illustrations activated on this device. Your notes are unchanged."
+            }.onFailure { message = it.message ?: "Artwork pack could not be installed." }
+        }
+    }
+    val installedArt = remember(revision.longValue) { StoryArtPack.installedCount(storyArtRoot(context)) }
     if (showArtworkCredits) {
         val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
         AlertDialog(
@@ -225,7 +243,7 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 430.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     item {
-                        Text("Historical photographs and artistic depictions are blended into original RiderNotes wallpaper illustrations. Imported files are resized with feathered edges; Creative Commons licenses apply to the adapted portrait assets. The other divine and temple themes are original stylized artwork.")
+                        Text("Historical photos, paintings and sculptures are likeness references only. The default portraits are painterly adaptations; the optional AI artwork pack contains generated illustrations, not authenticated historical likenesses. Source credits and rights are retained for the reference material. Divine and temple art is illustrative.")
                     }
                     items(PortraitCatalog.sources, key = { it.themeId }) { credit ->
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -248,7 +266,8 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
         onDismissRequest = { if (!importing) onDismiss() },
         title = { Text("Appearance") },
         text = {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Column(Modifier.fillMaxWidth().heightIn(max=550.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box {
                     OutlinedButton(onClick = { chooseCategory = true }, modifier = Modifier.fillMaxWidth()) {
                         Text(category + " ▾")
@@ -260,7 +279,7 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                     }
                 }
                 Text("Selected: ${selectedTheme.name}", style = MaterialTheme.typography.bodySmall)
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp),
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 238.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(ThemeCatalog.themes.filter { it.category == category }, key = { it.id }) { theme ->
                         Card(onClick = {
@@ -277,11 +296,24 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                                 Column(Modifier.weight(1f)) {
                                     Text(theme.name, fontWeight = FontWeight.SemiBold)
                                     if (theme.detail.isNotBlank()) Text(theme.detail, style = MaterialTheme.typography.bodySmall)
-                                    PortraitCatalog.find(theme.id)?.let { source ->
-                                        val available = remember(theme.id) { runCatching { context.assets.open(source.asset).close() }.isSuccess }
-                                        Text(if (available) source.kind else "Portrait not bundled yet · symbolic background",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    ThemeStories.chapter(theme.id)?.let { story ->
+                                        Text(story.heading,style=MaterialTheme.typography.labelSmall)
+                                    }
+                                    if (theme.id in StoryArtPack.allowedIds) {
+                                        val imported=remember(theme.id,revision.longValue) {
+                                            StoryArtPack.asset(storyArtRoot(context),theme.id)!=null
+                                        }
+                                        val available=remember(theme.id) {
+                                            StoryArtPack.bundledAsset(theme.id)?.let { path ->
+                                                runCatching {context.assets.open(path).close()}.isSuccess
+                                            }==true
+                                        }
+                                        Text(when {
+                                            imported -> "Generated AI illustration"
+                                            available -> "Illustrated study"
+                                            else -> "Original symbolic artwork"
+                                        },style=MaterialTheme.typography.labelSmall,
+                                            color=MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     if (theme.id == "bhaskara" || theme.id == "madhava") {
                                         Text("Imagined scholar illustration · not a verified likeness",
@@ -302,6 +334,11 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(enabled = !importing, onClick = { picker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (importing) "Importing…" else "Use my painting / image")
+                }
+                OutlinedButton(enabled = !importing, onClick = {
+                    packPicker.launch(arrayOf("application/zip","application/x-zip-compressed","application/octet-stream"))
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if(installedArt>0) "Replace AI artwork pack ($installedArt images)" else "Import AI artwork pack (ZIP)")
                 }
                 ReadingAction("Artwork credits", onClick = { showArtworkCredits = true }, enabled = !importing)
                 message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
