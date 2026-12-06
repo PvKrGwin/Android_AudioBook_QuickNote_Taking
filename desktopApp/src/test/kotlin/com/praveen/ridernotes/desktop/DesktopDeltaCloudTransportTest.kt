@@ -421,6 +421,91 @@ class DesktopDeltaCloudTransportTest {
         )
     }
 
+    @Test
+    fun distinctPeerRequestsInBothCloudsRestoreExactObjectsWithoutChangingRevisions() {
+        val temp = createTempDirectory("rider-two-cloud-repair-").toFile()
+        try {
+            val primary = File(temp, "primary").apply { mkdirs() }
+            val secondary = File(temp, "secondary").apply { mkdirs() }
+            val zip = emptyCheckpoint(primary)
+            val secondaryZip = File(secondary, zip.name)
+            val typed = BackupEditor.addTypedMediaNote(
+                BackupImporter.import(zip), CapturedMedia("Standalone", null, "Repair", null, null), "Repair metadata"
+            )
+            val entries = DesktopDeltaJournal.reconcile(typed)
+            val head = SyncManifestCodec.next(typed.syncManifest)
+            assertTrue(DesktopDeltaCloudTransport.publish(
+                typed, entries, head, secondaryZip, providerInSync = { true }
+            ).secondaryMirrored)
+            val audio = requireNotNull(typed.notes.single().audioFile)
+            val metadata = File(audio.parentFile, "${audio.nameWithoutExtension}.json")
+            val transcript = File(audio.parentFile, "${audio.nameWithoutExtension}.txt")
+            val requester = "10000000-0000-0000-0000-000000000002"
+            val responder = "10000000-0000-0000-0000-000000000001"
+            val before = listOf(primary, secondary).flatMap { folder ->
+                listOf(DesktopDeltaCloudTransport.INDEX_FILE, SyncManifestCodec.SIBLING_FILE_NAME).map { File(folder, it) }
+            }.associateWith { it.readText() }
+
+            val a = com.praveen.ridernotes.common.CloudRepairRequest.create(
+                requester, head.revisionId, "recordings/${metadata.name}", sha256(metadata), metadata.length()
+            )
+            val b = com.praveen.ridernotes.common.CloudRepairRequest.create(
+                requester, head.revisionId, "recordings/${transcript.name}", sha256(transcript), transcript.length()
+            )
+            assertTrue(a.fileName != b.fileName)
+            File(primary, a.fileName).writeText(a.encode())
+            File(secondary, b.fileName).writeText(b.encode())
+            assertTrue(cloudObject(primary, metadata).delete())
+            assertTrue(cloudObject(secondary, transcript).delete())
+            val messages = DesktopDeltaCloudTransport.processRepairRequests(
+                zip, secondaryZip, sequenceOf(typed.extractedRoot), responder
+            )
+            assertEquals(2, messages.size)
+            assertEquals(sha256(metadata), sha256(cloudObject(primary, metadata)))
+            assertEquals(sha256(transcript), sha256(cloudObject(secondary, transcript)))
+            assertTrue(a.acknowledged(File(primary, a.responseName).readText()))
+            assertTrue(b.acknowledged(File(secondary, b.responseName).readText()))
+            assertTrue(DesktopDeltaCloudTransport.processRepairRequests(
+                zip, secondaryZip, sequenceOf(typed.extractedRoot), responder
+            ).isEmpty())
+            before.forEach { (file, contents) -> assertEquals(contents, file.readText()) }
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun alternateCloudBytesMustMatchPublishedChecksumAndSize() {
+        val temp = createTempDirectory("rider-exact-fallback-").toFile()
+        try {
+            val primary = File(temp, "primary").apply { mkdirs() }
+            val secondary = File(temp, "secondary").apply { mkdirs() }
+            val zip = emptyCheckpoint(primary)
+            val secondaryZip = File(secondary, zip.name)
+            val typed = BackupEditor.addTypedMediaNote(
+                BackupImporter.import(zip), CapturedMedia("Standalone", null, "Fallback", null, null), "Exact bytes"
+            )
+            val entries = DesktopDeltaJournal.reconcile(typed)
+            assertTrue(DesktopDeltaCloudTransport.publish(
+                typed, entries, SyncManifestCodec.next(typed.syncManifest), secondaryZip, providerInSync = { true }
+            ).secondaryMirrored)
+            val audio = requireNotNull(typed.notes.single().audioFile)
+            val metadata = File(audio.parentFile, "${audio.nameWithoutExtension}.json")
+            val revision = entries.single { it.revision.relativePath == "recordings/${metadata.name}" }.revision
+            val target = File(temp, "staged.json").apply { writeText("old") }
+            assertTrue(cloudObject(primary, metadata).delete())
+            assertFalse(DesktopDeltaCloudTransport.copyVerifiedFromCloud(zip, revision, target))
+            assertEquals("old", target.readText())
+            assertTrue(DesktopDeltaCloudTransport.copyVerifiedFromCloud(secondaryZip, revision, target))
+            assertEquals(sha256(metadata), sha256(target))
+            cloudObject(secondary, metadata).writeBytes(ByteArray(metadata.length().toInt()))
+            assertFalse(DesktopDeltaCloudTransport.copyVerifiedFromCloud(secondaryZip, revision, target))
+            assertEquals(sha256(metadata), sha256(target))
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
     private fun sha256(file: File): String = MessageDigest.getInstance("SHA-256")
         .digest(file.readBytes())
         .joinToString("") { "%02x".format(it) }
