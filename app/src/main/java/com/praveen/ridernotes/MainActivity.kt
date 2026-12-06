@@ -1,6 +1,7 @@
 package com.praveen.ridernotes
 
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.appearance.*
 import com.praveen.ridernotes.common.DeviceStorageDialog
 import com.praveen.ridernotes.common.DeviceStorageWarning
 import com.praveen.ridernotes.recording.PhoneStorageFeedback
@@ -46,6 +47,10 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,6 +66,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -94,6 +101,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
 import com.praveen.ridernotes.input.BleButtonAccessibilityService
 import com.praveen.ridernotes.cloud.CloudSyncManager
 import com.praveen.ridernotes.cloud.PendingDeviceSignals
@@ -1717,9 +1726,23 @@ private fun DetectorScreen(
     onAddQuickTile: () -> Unit
 ) {
     val events = ButtonEventStore.events.collectAsState()
-    val selectedTab = remember { mutableStateOf(0) }
-    val expandedSources = remember { mutableStateOf<Set<String>>(emptySet()) }
-    val expandedTitles = remember { mutableStateOf<Set<String>>(emptySet()) }
+    val readingPreferences = LocalReadingPreferences.current
+    val readingSettings = readingPreferences.settings
+    val selectedTab = remember { mutableStateOf(readingSettings.startTab) }
+    val expandedSources = remember { mutableStateOf(readingPreferences.expandedNoteSources()) }
+    val expandedTitles = remember { mutableStateOf(readingPreferences.expandedNoteTitles()) }
+    var showAppearance by remember { mutableStateOf(false) }
+    var showNotesDisplay by remember { mutableStateOf(false) }
+    var showNoteSearch by remember { mutableStateOf(false) }
+    var showNotesMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedTab.value) {
+        readingPreferences.update { it.copy(startTab = selectedTab.value) }
+    }
+    LaunchedEffect(expandedSources.value, expandedTitles.value) {
+        readingPreferences.saveNoteGroups(expandedSources.value, expandedTitles.value)
+    }
+    if (showAppearance) AppearanceDialog { showAppearance = false }
+    if (showNotesDisplay) ReadingOptionsDialog(notes = true) { showNotesDisplay = false }
     val selectedNotePaths = remember { mutableStateOf<Set<String>>(emptySet()) }
     val requestedOriginalNotePath = remember { mutableStateOf<String?>(null) }
     val highlightedOriginalNotePath = remember { mutableStateOf<String?>(null) }
@@ -1984,6 +2007,7 @@ private fun DetectorScreen(
     val noteCard: @Composable (SavedVoiceNote) -> Unit = { note ->
         SavedNoteCard(
             note = note,
+            displaySettings = readingSettings,
             isPlaying = playingFileName.value == note.audioFile.name,
             isSelected = note.audioFile.absolutePath in selectedNotePaths.value,
             isHighlighted = note.audioFile.absolutePath == highlightedOriginalNotePath.value,
@@ -2228,30 +2252,26 @@ private fun DetectorScreen(
     }
 
     DeviceStorageDialog()
-    Scaffold { innerPadding ->
+    Scaffold(containerColor = Color.Transparent) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 18.dp, vertical = 14.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "Rider Notes",
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedButton(onClick = {
+                ReadingAction("Themes", onClick = { showAppearance = true })
+                if (selectedTab.value == 0) ReadingAction("Demo", onClick = {
                     setupGuideIsDemo.value = true
                     setupGuideStep.intValue = 0
-                }) { Text("Show demo") }
+                })
             }
-            Text(
-                text = "Bluetooth media controls and voice notes",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
 
             lowBattery?.let { percent ->
                 Card(
@@ -2441,37 +2461,16 @@ private fun DetectorScreen(
                 Text(message, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Spacer(Modifier.height(12.dp))
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                if (selectedTab.value == 0) {
-                    Button(onClick = { selectedTab.value = 0 }) { Text("Home") }
-                } else {
-                    OutlinedButton(onClick = { selectedTab.value = 0 }) { Text("Home") }
-                }
-                if (selectedTab.value == 1) {
-                    Button(onClick = { selectedTab.value = 1 }) {
-                        Text("Notes (${savedNotes.value.size})")
-                    }
-                } else {
-                    OutlinedButton(onClick = { selectedTab.value = 1 }) {
-                        Text("Notes (${savedNotes.value.size})")
-                    }
-                }
-                if (selectedTab.value == 3) {
-                    Button(onClick = { selectedTab.value = 3 }) { Text("Topics") }
-                } else {
-                    OutlinedButton(onClick = { selectedTab.value = 3 }) { Text("Topics") }
-                }
-                if (selectedTab.value == 2) {
-                    Button(onClick = { selectedTab.value = 2 }) { Text("Log") }
-                } else {
-                    OutlinedButton(onClick = { selectedTab.value = 2 }) { Text("Log") }
+                listOf(1 to "Notes", 3 to "Topics", 0 to "Home", 2 to "Log").forEach { (tab, label) ->
+                    ReadingAction(label, onClick = { selectedTab.value = tab },
+                        modifier = Modifier.weight(1f), selected = selectedTab.value == tab)
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(2.dp))
 
             when (selectedTab.value) {
                 0 -> {
@@ -2985,9 +2984,15 @@ private fun DetectorScreen(
 
                 1 -> {
                     val notesSearchActive = notesSearchQuery.value.isNotBlank()
-                    val notesBySource = savedNotes.value
-                        .filter { !notesSearchActive || savedNoteSearchMatches(it, notesSearchQuery.value) }
-                        .groupBy { it.sourceApp }
+                    val filteredNotes = savedNotes.value.filter {
+                        !notesSearchActive || savedNoteSearchMatches(it, notesSearchQuery.value)
+                    }
+                    val sortedNotes = when (readingSettings.noteOrder) {
+                        NoteOrder.NEWEST -> filteredNotes.sortedByDescending { it.recordedAtEpochMs }
+                        NoteOrder.OLDEST -> filteredNotes.sortedBy { it.recordedAtEpochMs }
+                        NoteOrder.TITLE -> filteredNotes.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+                    }
+                    val notesBySource = sortedNotes.groupBy { it.sourceApp }
                         .toSortedMap(String.CASE_INSENSITIVE_ORDER)
 
                     LaunchedEffect(
@@ -2995,16 +3000,21 @@ private fun DetectorScreen(
                         selectedTab.value,
                         notesBySource,
                         expandedSources.value,
-                        expandedTitles.value
+                        expandedTitles.value,
+                        readingSettings.notesGrouped,
+                        sortedNotes
                     ) {
                         val requestedPath = requestedOriginalNotePath.value
                         if (selectedTab.value != 1 || requestedPath == null) return@LaunchedEffect
                         var targetIndex: Int? = null
+                        if (!readingSettings.notesGrouped) {
+                            targetIndex = sortedNotes.indexOfFirst { it.audioFile.absolutePath == requestedPath }
+                                .takeIf { it >= 0 }
+                        }
                         var index = 0
-                        notesBySource.forEach { (source, sourceNotes) ->
+                        if (readingSettings.notesGrouped) notesBySource.forEach { (source, sourceNotes) ->
                             index += 1 // source heading
                             if (source in expandedSources.value || notesSearchActive) {
-                                index += 1 // select-all row
                                 if (supportsTitleGrouping(source)) {
                                     val notesByTitle = sourceNotes
                                         .groupBy { titleGroupKey(source, it) }
@@ -3013,7 +3023,7 @@ private fun DetectorScreen(
                                         index += 1 // title heading
                                         val titleKey = "$source::$groupKey"
                                         if (titleKey in expandedTitles.value || notesSearchActive) {
-                                            titleNotes.sortedByDescending { it.recordedAtEpochMs }.forEach { note ->
+                                            titleNotes.forEach { note ->
                                                 if (note.audioFile.absolutePath == requestedPath) {
                                                     targetIndex = index
                                                 }
@@ -3022,7 +3032,7 @@ private fun DetectorScreen(
                                         }
                                     }
                                 } else {
-                                    sourceNotes.sortedByDescending { it.recordedAtEpochMs }.forEach { note ->
+                                    sourceNotes.forEach { note ->
                                         if (note.audioFile.absolutePath == requestedPath) {
                                             targetIndex = index
                                         }
@@ -3048,97 +3058,61 @@ private fun DetectorScreen(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = notesSearchQuery.value,
-                        onValueChange = { notesSearchQuery.value = it },
-                        label = { Text("Search Notes (* wildcard)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (notesSearchActive) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            "${notesBySource.values.sumOf { it.size }} matching note(s). Search is not case-sensitive.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            if (selectedNotes.isNotEmpty()) "${selectedNotes.size} selected" else "${filteredNotes.size} notes",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
                         )
-                    }
-                    Spacer(Modifier.height(6.dp))
-
-                    if (sharedLinkStatus.value.isNotBlank()) {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    "Temporary media link",
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    compactSharedLinkStatus(sharedLinkStatus.value),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                TextButton(onClick = { showSharedLinkDetails.value = true }) {
-                                    Text("View full link")
+                        ReadingAction(if (showNoteSearch) "Hide search" else "Search", onClick = {
+                            showNoteSearch = !showNoteSearch
+                            if (!showNoteSearch) notesSearchQuery.value = ""
+                        })
+                        ReadingAction("View", onClick = { showNotesDisplay = true })
+                        Box {
+                            ReadingAction("More ⋮", onClick = { showNotesMenu = true })
+                            DropdownMenu(expanded = showNotesMenu, onDismissRequest = { showNotesMenu = false }) {
+                                DropdownMenuItem(text = { Text("Refresh notes") }, onClick = {
+                                    showNotesMenu = false; selectedNotePaths.value = emptySet(); onRefreshNotes()
+                                })
+                                DropdownMenuItem(text = { Text("Import backup") }, enabled = !cloudWriteLocked,
+                                    onClick = { showNotesMenu = false; onImportBackup() })
+                                DropdownMenuItem(text = { Text("Export selected (${selectedNotes.size})") },
+                                    enabled = !cloudWriteLocked && selectedNotes.isNotEmpty(),
+                                    onClick = { showNotesMenu = false; onExportNotes(selectedNotes) })
+                                DropdownMenuItem(text = { Text("Delete selected (${selectedNotes.size})") },
+                                    enabled = !cloudWriteLocked && selectedNotes.isNotEmpty(),
+                                    onClick = { showNotesMenu = false; showDeleteConfirmation.value = true })
+                                DropdownMenuItem(text = { Text("Select all visible notes") }, onClick = {
+                                    selectedNotePaths.value = selectedNotePaths.value + sortedNotes.map { it.audioFile.absolutePath }
+                                    showNotesMenu = false
+                                })
+                                DropdownMenuItem(text = { Text("Clear selection") }, enabled = selectedNotes.isNotEmpty(),
+                                    onClick = { selectedNotePaths.value = emptySet(); showNotesMenu = false })
+                                if (sharedLinkStatus.value.isNotBlank()) {
+                                    DropdownMenuItem(text = { Text("Temporary media link") }, onClick = {
+                                        showSharedLinkDetails.value = true; showNotesMenu = false
+                                    })
                                 }
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-
-                    Text(
-                        "Saved notes",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(onClick = {
-                                selectedNotePaths.value = emptySet()
-                                onRefreshNotes()
-                            }) { Text("Refresh") }
-                            OutlinedButton(enabled = !cloudWriteLocked, onClick = onImportBackup) {
-                                Text("Import backup")
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Button(
-                                onClick = { onExportNotes(selectedNotes) },
-                                enabled = !cloudWriteLocked && selectedNotes.isNotEmpty()
-                            ) {
-                                Text("Export (${selectedNotes.size})")
-                            }
-                            Button(
-                                onClick = { showDeleteConfirmation.value = true },
-                                enabled = selectedNotes.isNotEmpty()
-                            ) {
-                                Text("Delete (${selectedNotes.size})")
+                                DropdownMenuItem(text = { Text("Display settings") },
+                                    onClick = { showNotesDisplay = true; showNotesMenu = false })
                             }
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    if (backupStatus.value.isNotBlank()) {
-                        Text(
-                            backupStatus.value,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                    if (showNoteSearch || notesSearchActive) {
+                        OutlinedTextField(
+                            value = notesSearchQuery.value, onValueChange = { notesSearchQuery.value = it },
+                            label = { Text("Search notes (* wildcard)") }, singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(Modifier.height(4.dp))
+                    }
+                    if (backupStatus.value.isNotBlank()) {
+                        Text(backupStatus.value, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
 
                     if (savedNotes.value.isEmpty()) {
@@ -3154,44 +3128,31 @@ private fun DetectorScreen(
                     } else {
                         LazyColumn(
                             state = notesListState,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(readingSettings.notesMode.gap.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            notesBySource.forEach { (source, sourceNotes) ->
+                            if (!readingSettings.notesGrouped) {
+                                items(sortedNotes, key = { it.audioFile.absolutePath }) { note -> noteCard(note) }
+                            } else notesBySource.forEach { (source, sourceNotes) ->
                                 item(key = "heading-$source") {
-                                    val expanded = source in expandedSources.value
-                                    OutlinedButton(
-                                        onClick = {
-                                            expandedSources.value =
-                                                if (expanded) {
-                                                    expandedSources.value - source
-                                                } else {
-                                                    expandedSources.value + source
-                                                }
+                                    val expanded = source in expandedSources.value || notesSearchActive
+                                    val paths = sourceNotes.mapTo(mutableSetOf()) { it.audioFile.absolutePath }
+                                    val allSelected = paths.all { it in selectedNotePaths.value }
+                                    NoteGroupHeader(
+                                        label = "$source (${sourceNotes.size})", expanded = expanded,
+                                        selected = allSelected, zoom = readingSettings.notesZoom.factor,
+                                        onExpand = {
+                                            expandedSources.value = if (expanded) expandedSources.value - source
+                                            else expandedSources.value + source
                                         },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = if (expanded) {
-                                                "▼  $source (${sourceNotes.size})"
-                                            } else {
-                                                "▶  $source (${sourceNotes.size})"
-                                            },
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
+                                        onSelect = {
+                                            selectedNotePaths.value = if (allSelected) selectedNotePaths.value - paths
+                                            else selectedNotePaths.value + paths
+                                        }
+                                    )
                                 }
 
                                 if (source in expandedSources.value || notesSearchActive) {
-                                    item(key = "select-source-$source") {
-                                        val paths = sourceNotes.mapTo(mutableSetOf()) { it.audioFile.absolutePath }
-                                        val allSelected = paths.all { it in selectedNotePaths.value }
-                                        TextButton(onClick = {
-                                            selectedNotePaths.value = if (allSelected) {
-                                                selectedNotePaths.value - paths
-                                            } else selectedNotePaths.value + paths
-                                        }) { Text(if (allSelected) "Clear this media selection" else "Select all in $source") }
-                                    }
                                     if (supportsTitleGrouping(source)) {
                                         val notesByTitle = sourceNotes
                                             .groupBy { titleGroupKey(source, it) }
@@ -3200,70 +3161,39 @@ private fun DetectorScreen(
                                             val title = titleGroupLabel(source, groupKey)
                                             val titleKey = "$source::$groupKey"
                                             item(key = "title-$titleKey") {
-                                                val expanded = titleKey in expandedTitles.value
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 12.dp)
-                                                ) {
-                                                    OutlinedButton(
-                                                        onClick = {
-                                                            expandedTitles.value = if (expanded) {
-                                                                expandedTitles.value - titleKey
-                                                            } else {
-                                                                expandedTitles.value + titleKey
-                                                            }
-                                                        },
-                                                        modifier = Modifier.fillMaxWidth()
-                                                    ) {
-                                                        Text(
-                                                            if (expanded) {
-                                                                "▼  $title (${titleNotes.size})"
-                                                            } else {
-                                                                "▶  $title (${titleNotes.size})"
-                                                            },
-                                                            fontWeight = FontWeight.SemiBold
-                                                        )
+                                                val expanded = titleKey in expandedTitles.value || notesSearchActive
+                                                val paths = titleNotes.mapTo(mutableSetOf()) { it.audioFile.absolutePath }
+                                                val allSelected = paths.all { it in selectedNotePaths.value }
+                                                val linkAction: (() -> Unit)? = if (!cloudWriteLocked &&
+                                                    YouTubeSourceLink.isSupportedSourceApp(source)) ({
+                                                    manualLinkTarget.value = titleNotes.first()
+                                                    manualLinkText.value = titleNotes.asSequence().mapNotNull { it.sourceUrl }.firstOrNull().orEmpty()
+                                                }) else null
+                                                NoteGroupHeader(
+                                                    label = "$title (${titleNotes.size})",
+                                                    expanded = expanded, selected = allSelected,
+                                                    zoom = readingSettings.notesZoom.factor,
+                                                    indent = true, onLink = linkAction,
+                                                    onExpand = {
+                                                        expandedTitles.value = if (expanded) expandedTitles.value - titleKey
+                                                        else expandedTitles.value + titleKey
+                                                    },
+                                                    onSelect = {
+                                                        selectedNotePaths.value = if (allSelected) selectedNotePaths.value - paths
+                                                        else selectedNotePaths.value + paths
                                                     }
-                                                    if (YouTubeSourceLink.isSupportedSourceApp(source)) {
-                                                        TextButton(
-                                                            enabled = !cloudWriteLocked,
-                                                            onClick = {
-                                                                val target = titleNotes.first()
-                                                                manualLinkTarget.value = target
-                                                                manualLinkText.value = titleNotes
-                                                                    .asSequence()
-                                                                    .mapNotNull { it.sourceUrl }
-                                                                    .firstOrNull()
-                                                                    .orEmpty()
-                                                            }
-                                                        ) {
-                                                            Text("🔗 Add or edit link for this title")
-                                                        }
-                                                    }
-                                                    val titlePaths = titleNotes.mapTo(mutableSetOf()) { it.audioFile.absolutePath }
-                                                    val allTitleSelected = titlePaths.all { it in selectedNotePaths.value }
-                                                    TextButton(onClick = {
-                                                        selectedNotePaths.value = if (allTitleSelected) {
-                                                            selectedNotePaths.value - titlePaths
-                                                        } else selectedNotePaths.value + titlePaths
-                                                    }) { Text(if (allTitleSelected) "Clear this title selection" else "Select all in this title") }
-                                                }
+                                                )
                                             }
                                             if (titleKey in expandedTitles.value || notesSearchActive) {
                                                 items(
-                                                    items = titleNotes.sortedByDescending {
-                                                        it.recordedAtEpochMs
-                                                    },
+                                                    items = titleNotes,
                                                     key = { it.audioFile.absolutePath }
                                                 ) { note -> noteCard(note) }
                                             }
                                         }
                                     } else {
                                         items(
-                                            items = sourceNotes.sortedByDescending {
-                                                it.recordedAtEpochMs
-                                            },
+                                            items = sourceNotes,
                                             key = { it.audioFile.absolutePath }
                                         ) { note -> noteCard(note) }
                                     }
@@ -3829,14 +3759,5 @@ private fun EventCard(event: ButtonEvent) {
 
 @Composable
 private fun RiderNotesTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Color(0xFF28536B),
-            secondary = Color(0xFF5B7C8D),
-            background = Color(0xFFF6F8FA),
-            surface = Color.White,
-            surfaceVariant = Color(0xFFEAF0F3)
-        ),
-        content = { Surface(modifier = Modifier.fillMaxSize(), content = content) }
-    )
+    MobileAppearance(content)
 }
