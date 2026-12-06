@@ -887,7 +887,8 @@ class MainActivity : ComponentActivity() {
             contentResolver.takePersistableUriPermission(destination, flags)
             CloudSyncManager.setDestination(this, destination, cloud)
             if (previous != null && previous != destination) {
-                runCatching { contentResolver.releasePersistableUriPermission(previous, flags) }
+                val app = applicationContext
+                Thread { PendingDeviceSignals.retireAndRelease(app, previous, flags) }.start()
             }
             cloudSyncStatus.value = CloudSyncManager.status(this)
             offerExistingCloudBackup(cloud)
@@ -986,7 +987,8 @@ class MainActivity : ComponentActivity() {
         if (uri != null) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching { contentResolver.releasePersistableUriPermission(uri, flags) }
+            val app = applicationContext
+            Thread { PendingDeviceSignals.retireAndRelease(app, uri, flags) }.start()
         }
         cloudSyncStatus.value = CloudSyncManager.status(this)
         backupStatus.value = "${cloud.label} removed; local notes were kept"
@@ -1738,6 +1740,15 @@ private fun DetectorScreen(
     val notesSearchQuery = remember { mutableStateOf("") }
     val context = LocalContext.current
     val otherDeviceNotices by PendingDeviceSignals.notices.collectAsState()
+    val otherDeviceStatuses by PendingDeviceSignals.deviceStatuses.collectAsState()
+    var showDeviceStatuses by remember { mutableStateOf(false) }
+    var deviceStatusClock by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(context) {
+        while (true) {
+            delay(60_000L)
+            deviceStatusClock = System.currentTimeMillis()
+        }
+    }
     var lowBattery by remember(context) { mutableStateOf(PhoneBattery.lowPercent(context)) }
     fun storageIsLow() = DeviceStorage.almostFull(context.filesDir) || DeviceStorage.almostFull(context.cacheDir)
     var lowDeviceStorage by remember(context) { mutableStateOf(storageIsLow()) }
@@ -2279,7 +2290,8 @@ private fun DetectorScreen(
                 }
             }
 
-            if (otherDeviceNotices.isNotEmpty()) {
+            val freshPendingDevices = otherDeviceNotices.filterNot { it.isStale(deviceStatusClock) }
+            if (freshPendingDevices.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3D0))
@@ -2291,11 +2303,28 @@ private fun DetectorScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            otherDeviceNotices.joinToString(", ", limit = 3, truncated = "and others") { it.displayName } +
-                                " · waiting for sync. You can continue editing.",
+                            freshPendingDevices.joinToString("\n", limit = 3, truncated = "and others") {
+                                "${it.displayName}: ${it.statusLabel(deviceStatusClock)}"
+                            } + "\nYou can continue editing.",
                             color = Color(0xFF795300),
                             style = MaterialTheme.typography.bodySmall
                         )
+                    }
+                }
+            }
+
+            if (otherDeviceStatuses.isNotEmpty()) {
+                TextButton(onClick = { showDeviceStatuses = !showDeviceStatuses }) {
+                    Text("Other devices (${otherDeviceStatuses.size}) " + if (showDeviceStatuses) "▴" else "▾")
+                }
+                if (showDeviceStatuses) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                            otherDeviceStatuses.forEach { notice ->
+                                Text("${notice.displayName}: ${notice.statusLabel(deviceStatusClock)}",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             }
