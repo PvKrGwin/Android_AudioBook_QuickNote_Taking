@@ -17,6 +17,8 @@ import java.util.zip.ZipFile
 object DesktopDeltaCloudTransport {
     const val INDEX_FILE = "RiderNotes_Delta_Index.json"
     const val OBJECT_DIRECTORY = "RiderNotes_Delta_Objects"
+    internal const val REPAIR_REQUEST_FILE = "RiderNotes_Repair_Request.json"
+    internal const val REPAIR_RESPONSE_FILE = "RiderNotes_Repair_Response.json"
 
     data class Result(
         val uploadedObjects: Int,
@@ -103,22 +105,78 @@ object DesktopDeltaCloudTransport {
         localRoots: Sequence<File>
     ): String = resendPublishedObject(primaryZip, secondaryZip, fileName, localRoots)
 
+    /**
+     * Process an Android repair request once. Requests are only hints: the actual path and
+     * checksum must match the current published index, never an arbitrary local file.
+     * The response acknowledges a local re-stage, not a confirmed remote upload.
+     */
+    internal fun processRepairRequest(
+        primaryZip: File,
+        secondaryZip: File?,
+        localRoots: Sequence<File>
+    ): String? {
+        val root = requireNotNull(primaryZip.absoluteFile.parentFile)
+        val requestFile = File(root, REPAIR_REQUEST_FILE)
+        val responseFile = File(root, REPAIR_RESPONSE_FILE)
+        fun readSmallJson(file: File): JSONObject? = runCatching {
+            if (!file.isFile || file.length() !in 1L..16_384L) null else JSONObject(file.readText())
+        }.getOrNull()
+        val request = readSmallJson(requestFile) ?: return null
+        if (request.optInt("schemaVersion") != 1) return null
+        val id = request.optString("requestId")
+        if (!id.matches(Regex("[0-9a-fA-F-]{36}"))) return null
+        if (readSmallJson(responseFile)?.optString("requestId") == id) return null
+        val manifest = BackupPublisher.remoteManifestFor(primaryZip) ?: return null
+        if (manifest.revisionId != request.optString("revisionId")) return null
+        val relativePath = request.optString("relativePath")
+        val hash = request.optString("sha256")
+        if (!hash.matches(Regex("[0-9a-f]{64}"))) return null
+        val entry = publishedEntries(root, manifest).singleOrNull { (revision) ->
+            revision.operation == DeltaOperation.UPSERT &&
+                revision.relativePath == relativePath &&
+                revision.sha256 == hash
+        } ?: return null
+        val result = runCatching {
+            resendPublishedObject(
+                primaryZip, secondaryZip, relativePath, localRoots,
+                expectedRevisionId = manifest.revisionId, expectedHash = entry.revision.sha256
+            )
+        }
+        val message = result.getOrElse { CloudStorageFailure.message(it) }
+        val response = JSONObject()
+            .put("schemaVersion", 1)
+            .put("requestId", id)
+            .put("revisionId", manifest.revisionId)
+            .put("relativePath", relativePath)
+            .put("sha256", hash)
+            .put("status", if (result.isSuccess) "STAGED" else "FAILED")
+        val bytes = response.toString().toByteArray(Charsets.UTF_8)
+        DeviceStorage.writeAtomically(responseFile, bytes.size.toLong()) { it.write(bytes) }
+        return message
+    }
+
     /** Repair any published file object using an exact matching local copy. No new revision is made. */
     fun resendPublishedObject(
         primaryZip: File,
         secondaryZip: File?,
         fileName: String,
-        localRoots: Sequence<File>
+        localRoots: Sequence<File>,
+        expectedRevisionId: String? = null,
+        expectedHash: String? = null
     ): String {
         val primaryRoot = requireNotNull(primaryZip.absoluteFile.parentFile)
         val primaryManifest = requireNotNull(BackupPublisher.remoteManifestFor(primaryZip)) {
             "Cloud 1 has no published revision. Sync the PC copy first."
+        }
+        check(expectedRevisionId == null || primaryManifest.revisionId == expectedRevisionId) {
+            "The requested cloud revision changed. Retry from the latest phone version."
         }
         val revisions = publishedEntries(primaryRoot, primaryManifest)
         val requested = fileName.trim()
         val matches = revisions.filter { (revision) ->
             revision.operation == DeltaOperation.UPSERT &&
                 revision.sha256 != null &&
+                (expectedHash == null || revision.sha256 == expectedHash) &&
                 revision.relativePath?.let { it == requested || it.substringAfterLast('/') == requested } == true
         }
         check(matches.size == 1) {
@@ -130,10 +188,42 @@ object DesktopDeltaCloudTransport {
         val source = localRoots.mapNotNull { root ->
             val file = File(root, archivePath(relativePath)).canonicalFile
             file.takeIf { it.toPath().startsWith(root.canonicalFile.toPath()) && objectMatches(it, revision) }
-        }.firstOrNull() ?: error("No matching PC copy of $fileName was found. Keep the existing copies and check the file on the PC.")
+        }.firstOrNull()
+        // The PC's working copy may have been offloaded. A verified cached cloud object
+        // is also a valid recovery source, but must be staged outside the sync folder
+        // before replacing the content-addressed object in place.
+        val cached = if (source == null) sequenceOf(
+            File(File(primaryRoot, OBJECT_DIRECTORY), objectName(revision)),
+            secondaryZip?.absoluteFile?.parentFile?.let { File(File(it, OBJECT_DIRECTORY), objectName(revision)) }
+        ).filterNotNull().firstOrNull { objectMatches(it, revision) } else null
+        val temporary = if (cached != null) File.createTempFile("rider-repair-", ".tmp") else null
+        try {
+            if (cached != null && temporary != null) {
+                DeviceStorage.copy(cached, temporary)
+                check(objectMatches(temporary, revision)) { "Cached file changed during repair." }
+            }
+            val verifiedSource = source ?: temporary
+                ?: error("No matching PC copy of $fileName was found. Keep the existing copies and check the file on the PC.")
 
+            check(BackupPublisher.remoteManifestFor(primaryZip) == primaryManifest) {
+                "Cloud 1 changed during the check. Wait for Drive to finish, then retry."
+            }
+            return resendVerifiedObject(primaryZip, secondaryZip, primaryRoot, primaryManifest, revision, verifiedSource)
+        } finally {
+            temporary?.delete()
+        }
+    }
+
+    private fun resendVerifiedObject(
+        primaryZip: File,
+        secondaryZip: File?,
+        primaryRoot: File,
+        primaryManifest: SyncManifest,
+        revision: DeltaEntityRevision,
+        source: File
+    ): String {
         check(BackupPublisher.remoteManifestFor(primaryZip) == primaryManifest) {
-            "Cloud 1 changed during the check. Wait for Drive to finish, then retry."
+            "Cloud 1 changed during the check. Retry after Drive finishes."
         }
         writeCloudObject(source, File(primaryRoot, OBJECT_DIRECTORY), revision)
         val primaryMessage = "File resent to the Cloud 1 folder."
