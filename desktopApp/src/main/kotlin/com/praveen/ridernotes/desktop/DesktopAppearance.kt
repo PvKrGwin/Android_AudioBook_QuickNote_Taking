@@ -1,0 +1,332 @@
+package com.praveen.ridernotes.desktop
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.praveen.ridernotes.appearance.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.awt.Desktop
+import java.awt.image.BufferedImage
+import java.io.File
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.prefs.Preferences
+import javax.imageio.ImageIO
+import javax.swing.JFileChooser
+import javax.swing.filechooser.FileNameExtensionFilter
+import kotlin.math.max
+import kotlin.math.min
+
+internal enum class PcReadingMode(val label: String, val padding: Int, val gap: Int) {
+    COMPACT("Compact list", 5, 3), COMFORT("Comfort list", 9, 5), DETAILED("Detailed cards", 12, 8)
+}
+internal enum class PcZoom(val label: String, val factor: Float) {
+    SMALL("Small", .88f), MEDIUM("Medium", 1f), LARGE("Large", 1.18f), EXTRA_LARGE("Extra large", 1.38f)
+}
+internal enum class PcNoteOrder(val label: String) {
+    NEWEST("Newest first"), OLDEST("Oldest first"), TITLE("Title A–Z")
+}
+
+internal data class PcReadingSettings(
+    val themeId: String = "soft-dark", val artworkStrength: Float = .60f,
+    val notesMode: PcReadingMode = PcReadingMode.COMFORT, val topicsMode: PcReadingMode = PcReadingMode.COMFORT,
+    val notesZoom: PcZoom = PcZoom.MEDIUM, val topicsZoom: PcZoom = PcZoom.MEDIUM,
+    val grouped: Boolean = false, val noteOrder: PcNoteOrder = PcNoteOrder.NEWEST,
+    val preview: Boolean = true, val source: Boolean = true, val timestamp: Boolean = true,
+    val notesSidebar: Float = 250f, val topicsSidebar: Float = 250f, val topicsFolders: Boolean = true
+) {
+    fun sanitized() = copy(themeId = ThemeCatalog.find(themeId).id,
+        artworkStrength = artworkStrength.takeIf { it.isFinite() }?.coerceIn(0f,1f) ?: .60f,
+        notesSidebar = notesSidebar.takeIf { it.isFinite() }?.coerceIn(165f,520f) ?: 250f,
+        topicsSidebar = topicsSidebar.takeIf { it.isFinite() }?.coerceIn(165f,520f) ?: 250f)
+}
+internal class PcReadingPreferences {
+    private val prefs = Preferences.userRoot().node("com/praveen/ridernotes/desktop/appearance-m17")
+    private inline fun <reified T: Enum<T>> value(key:String, fallback:T):T =
+        runCatching { enumValueOf<T>(prefs.get(key,fallback.name)) }.getOrDefault(fallback)
+    var settings by mutableStateOf(PcReadingSettings(
+        themeId=prefs.get("theme","soft-dark"), artworkStrength=prefs.getFloat("artwork",.60f),
+        notesMode=value("notesMode",PcReadingMode.COMFORT), topicsMode=value("topicsMode",PcReadingMode.COMFORT),
+        notesZoom=value("notesZoom",PcZoom.MEDIUM), topicsZoom=value("topicsZoom",PcZoom.MEDIUM),
+        grouped=prefs.getBoolean("grouped",false), noteOrder=value("order",PcNoteOrder.NEWEST),
+        preview=prefs.getBoolean("preview",true), source=prefs.getBoolean("source",true), timestamp=prefs.getBoolean("timestamp",true),
+        notesSidebar=prefs.getFloat("notesSidebar",250f), topicsSidebar=prefs.getFloat("topicsSidebar",250f),
+        topicsFolders=prefs.getBoolean("topicsFolders",true)
+    ).sanitized())
+        private set
+    fun update(transform:(PcReadingSettings)->PcReadingSettings) {
+        val n=transform(settings).sanitized()
+        settings=n
+        prefs.put("theme",n.themeId); prefs.putFloat("artwork",n.artworkStrength)
+        prefs.put("notesMode",n.notesMode.name);prefs.put("topicsMode",n.topicsMode.name)
+        prefs.put("notesZoom",n.notesZoom.name);prefs.put("topicsZoom",n.topicsZoom.name)
+        prefs.putBoolean("grouped",n.grouped);prefs.put("order",n.noteOrder.name)
+        prefs.putBoolean("preview",n.preview);prefs.putBoolean("source",n.source);prefs.putBoolean("timestamp",n.timestamp)
+        prefs.putFloat("notesSidebar",n.notesSidebar);prefs.putFloat("topicsSidebar",n.topicsSidebar)
+        prefs.putBoolean("topicsFolders",n.topicsFolders)
+    }
+    fun expansion(key:String, fallback:Set<String> = emptySet()):Set<String> =
+        prefs.get("expand:$key",null)?.split("\u001F")?.filter { it.isNotEmpty() }?.toSet() ?: fallback
+    fun saveExpansion(key:String, ids:Set<String>) {
+        val encoded=ids.joinToString("\u001F")
+        if(encoded.length <= Preferences.MAX_VALUE_LENGTH) prefs.put("expand:$key",encoded)
+    }
+}
+internal val LocalPcReading = staticCompositionLocalOf<PcReadingPreferences> { error("PC appearance required") }
+private val LocalPcArtworkActive = staticCompositionLocalOf { false }
+private val LocalPcArtworkRevision = compositionLocalOf { mutableLongStateOf(0L) }
+private fun personalFile() = File(System.getProperty("user.home"),"RiderNotesPC/appearance/personal.png")
+
+private fun chooseArtwork(): File? {
+    val chooser=JFileChooser().apply {
+        dialogTitle="Choose personal theme artwork"
+        fileFilter=FileNameExtensionFilter("Image files","png","jpg","jpeg","bmp","gif")
+    }
+    return if(chooser.showOpenDialog(null)==JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+}
+private fun importArtwork(source:File) {
+    require(source.isFile && source.length() in 1..(40L*1024L*1024L)) { "Choose an image smaller than 40 MB." }
+    val image = ImageIO.createImageInputStream(source).use { stream ->
+        requireNotNull(stream)
+        val readers=ImageIO.getImageReaders(stream)
+        require(readers.hasNext()) { "Unsupported image." }
+        val reader=readers.next()
+        try {
+            reader.input=stream
+            val w=reader.getWidth(0); val h=reader.getHeight(0)
+            require(w>0 && h>0 && w.toLong()*h <= 80_000_000L) { "Image dimensions are too large." }
+            val step=max(1,(max(w,h)+1799)/1800)
+            val param=reader.defaultReadParam
+            param.setSourceSubsampling(step,step,0,0)
+            reader.read(0,param)
+        } finally {reader.dispose()}
+    }
+    val target=personalFile()
+    target.parentFile.mkdirs()
+    val tmp=File.createTempFile("personal-",".png",target.parentFile)
+    try {
+        require(ImageIO.write(image,"png",tmp))
+        try { Files.move(tmp.toPath(),target.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE) }
+        catch (_:java.nio.file.AtomicMoveNotSupportedException) { Files.move(tmp.toPath(),target.toPath(),StandardCopyOption.REPLACE_EXISTING) }
+    } finally {tmp.delete()}
+}
+private fun portraitAvailable(id:String): Boolean = PortraitCatalog.find(id)?.let {
+    object {}.javaClass.getResource("/"+it.asset) != null
+} ?: false
+
+@Composable
+internal fun DesktopAppearance(content:@Composable ()->Unit) {
+    val prefs=remember { PcReadingPreferences() }
+    val settings=prefs.settings
+    val theme=ThemeCatalog.find(settings.themeId)
+    val revision=remember { mutableLongStateOf(0L) }
+    val colors=if(theme.light) lightColorScheme(
+        primary=Color(0xFF28536B),onPrimary=Color.White,background=Color(0xFFF6F8FA),onBackground=Color(0xFF182A36),
+        surface=Color.White,onSurface=Color(0xFF182A36),surfaceVariant=Color(0xFFEAF0F3),onSurfaceVariant=Color(0xFF334F5F),
+        outline=Color(0xFF647F90),surfaceContainer=Color(0xFFF0F4F7),surfaceContainerHigh=Color(0xFFEAF0F3),
+        surfaceContainerHighest=Color(0xFFE1E9EF),scrim=Color.Black
+    ) else darkColorScheme(
+        primary=Color(0xFFB8DBFF),onPrimary=Color(0xFF112B45),primaryContainer=Color(0xFF243E58),onPrimaryContainer=Color(0xFFE8F4FF),
+        secondary=Color(0xFFB0E4D9),onSecondary=Color(0xFF103A34),
+        background=if(theme.id=="amoled")Color.Black else Color(0xFF0D1522),onBackground=Color(0xFFF2F6FC),
+        surface=if(theme.id=="amoled")Color(0xFF101010)else Color(0xFF192435),onSurface=Color(0xFFF2F6FC),
+        surfaceVariant=Color(0xFF27354A),onSurfaceVariant=Color(0xFFDAE4F0),outline=Color(0xFF91A9C0),
+        outlineVariant=Color(0xFF667C92),error=Color(0xFFFFB4AB),errorContainer=Color(0xFF5C2227),onErrorContainer=Color(0xFFFFDAD6),
+        surfaceContainer=Color(0xFF202C3D),surfaceContainerHigh=Color(0xFF27354A),surfaceContainerHighest=Color(0xFF304158),scrim=Color.Black
+    )
+    CompositionLocalProvider(LocalPcReading provides prefs,LocalPcArtworkActive provides theme.hasArtwork,
+        LocalPcArtworkRevision provides revision) {
+        MaterialTheme(colorScheme=colors) {
+            Box(Modifier.fillMaxSize().background(colors.background).clipToBounds()) {
+                if(theme.hasArtwork) PcArtwork(theme,settings.artworkStrength,Modifier.matchParentSize().zIndex(-1f),revision.longValue)
+                Box(Modifier.fillMaxSize().zIndex(1f)) {
+                    CompositionLocalProvider(LocalContentColor provides colors.onBackground) {content()}
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:Long,preview:Boolean=false) {
+    val bitmap=key(theme.id,revision) {
+        produceState<ImageBitmap?>(null,theme.id,revision) {
+            value=withContext(Dispatchers.IO) {
+                runCatching {
+                    val image:BufferedImage?=if(theme.motif==ArtMotif.CUSTOM) personalFile().takeIf { it.isFile }?.let(ImageIO::read)
+                    else PortraitCatalog.find(theme.id)?.let { source ->
+                        object {}.javaClass.getResourceAsStream("/"+source.asset)?.use { ImageIO.read(it) }
+                    }
+                    image?.toComposeImageBitmap()
+                }.getOrNull()
+            }
+        }.value
+    }
+    Box(modifier.background(Color(theme.base))) {
+        if(theme.hasArtwork) {
+            if(theme.motif==ArtMotif.CUSTOM && bitmap!=null) {
+                Image(bitmap,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+            } else {
+                Canvas(Modifier.fillMaxSize()) {
+                    paintTheme(theme)
+                    if(theme.id=="bhaskara"||theme.id=="madhava") drawAncientScholar(theme)
+                }
+                if(bitmap!=null) {
+                    val tesla=theme.id=="tesla"
+                    Image(bitmap,null,Modifier.align(if(tesla) Alignment.TopStart else Alignment.TopCenter)
+                        .fillMaxWidth(if(tesla).49f else .62f).fillMaxHeight(if(tesla).52f else .70f),
+                        contentScale=ContentScale.Fit,alpha=if(preview)1f else .94f)
+                }
+            }
+            if(!preview) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=ThemeCatalog.scrimAlpha(strength))))
+        }
+    }
+}
+
+@Composable internal fun pcCardColor():Color =
+    MaterialTheme.colorScheme.surface.copy(alpha=if(LocalPcArtworkActive.current).84f else 1f)
+@Composable internal fun pcStatusColor(light:Color,dark:Color):Color =
+    if(MaterialTheme.colorScheme.surface.luminance()<.4f)dark else light
+@Composable internal fun pcReadingBorder(mode:PcReadingMode):BorderStroke? =
+    if(mode==PcReadingMode.COMPACT)null else BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant.copy(alpha=.65f))
+@Composable internal fun PcAction(label:String,onClick:()->Unit,modifier:Modifier=Modifier,enabled:Boolean=true) {
+    TextButton(onClick=onClick,modifier=modifier,enabled=enabled,contentPadding=PaddingValues(horizontal=7.dp,vertical=2.dp)) {
+        Text(label,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+    }
+}
+
+@Composable internal fun PcReadingDialog(notes:Boolean,onDismiss:()->Unit) {
+    val prefs=LocalPcReading.current
+    val n=prefs.settings
+    AlertDialog(onDismissRequest=onDismiss,title={Text(if(notes)"Notes display"else "Topics display")},
+        text={
+            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Text("View mode",fontWeight=FontWeight.Bold)
+                PcReadingMode.entries.forEach { option ->
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        RadioButton(option==(if(notes)n.notesMode else n.topicsMode),onClick={
+                            prefs.update { if(notes)it.copy(notesMode=option) else it.copy(topicsMode=option) }
+                        });Text(option.label)
+                    }
+                }
+                Text("Text zoom",fontWeight=FontWeight.Bold)
+                PcZoom.entries.forEach { option ->
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        RadioButton(option==(if(notes)n.notesZoom else n.topicsZoom),onClick={
+                            prefs.update { if(notes)it.copy(notesZoom=option) else it.copy(topicsZoom=option) }
+                        });Text(option.label)
+                    }
+                }
+                if(notes) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Checkbox(n.grouped,{v->prefs.update { it.copy(grouped=v) }});Text("Group notes by source/title")
+                    }
+                    PcNoteOrder.entries.forEach { option ->
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            RadioButton(n.noteOrder==option,{prefs.update { it.copy(noteOrder=option) }});Text(option.label)
+                        }
+                    }
+                    Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(n.preview,{v->prefs.update { it.copy(preview=v) }});Text("Show preview")}
+                    Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(n.source,{v->prefs.update { it.copy(source=v) }});Text("Show source")}
+                    Row(verticalAlignment=Alignment.CenterVertically) {Checkbox(n.timestamp,{v->prefs.update { it.copy(timestamp=v) }});Text("Show date")}
+                } else Row(verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(n.topicsFolders,{v->prefs.update { it.copy(topicsFolders=v) }});Text("Show folder sidebar")
+                }
+            }
+        },confirmButton={TextButton(onClick=onDismiss){Text("Done")}})
+}
+
+@Composable internal fun PcAppearanceDialog(onDismiss:()->Unit) {
+    val prefs=LocalPcReading.current
+    val n=prefs.settings
+    val revision=LocalPcArtworkRevision.current
+    val scope=rememberCoroutineScope()
+    var category by remember { mutableStateOf(ThemeCatalog.find(n.themeId).category) }
+    var menu by remember { mutableStateOf(false) }
+    var credits by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest={if(!importing)onDismiss()},title={Text(if(credits)"Artwork credits"else "Appearance")},
+        text={
+            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                if(credits) {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max=450.dp)) {
+                        items(PortraitCatalog.sources,key={it.themeId}) { source ->
+                            Text(ThemeCatalog.find(source.themeId).name,fontWeight=FontWeight.Bold)
+                            Text(source.kind+" · "+source.creator+" · "+source.license,fontSize=12.sp)
+                            Row {
+                                PcAction("Original",{runCatching { Desktop.getDesktop().browse(URI(source.sourceUrl)) }})
+                                PcAction("Rights",{runCatching { Desktop.getDesktop().browse(URI(source.licenseUrl)) }})
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                } else {
+                    Box {
+                        OutlinedButton(onClick={menu=true},modifier=Modifier.fillMaxWidth()){Text(category+" ▾")}
+                        DropdownMenu(menu,{menu=false}) {
+                            ThemeCatalog.categories.forEach { c->DropdownMenuItem(text={Text(c)},onClick={category=c;menu=false}) }
+                        }
+                    }
+                    Text("Selected: "+ThemeCatalog.find(n.themeId).name,fontSize=12.sp)
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max=380.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                        items(ThemeCatalog.themes.filter { it.category==category },key={it.id}) { theme->
+                            Card(onClick={prefs.update { it.copy(themeId=theme.id) }},modifier=Modifier.fillMaxWidth(),
+                                border=BorderStroke(if(theme.id==n.themeId)2.dp else 1.dp,MaterialTheme.colorScheme.outlineVariant)) {
+                                Row(Modifier.fillMaxWidth().padding(6.dp),verticalAlignment=Alignment.CenterVertically,
+                                    horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                                    PcArtwork(theme,1f,Modifier.size(92.dp,80.dp),revision.longValue,true)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(theme.name,fontWeight=FontWeight.Bold)
+                                        Text(theme.detail,fontSize=12.sp)
+                                        PortraitCatalog.find(theme.id)?.let { source ->
+                                            Text(if(portraitAvailable(theme.id))source.kind else "Portrait not bundled yet · symbolic background",
+                                                fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text("Artwork visibility",fontWeight=FontWeight.Bold)
+                    Slider(n.artworkStrength,{v->prefs.update { it.copy(artworkStrength=v) }},
+                        enabled=ThemeCatalog.find(n.themeId).hasArtwork)
+                    OutlinedButton(enabled=!importing,onClick={
+                        chooseArtwork()?.let { file ->
+                            importing=true
+                            scope.launch {
+                                val result=withContext(Dispatchers.IO){runCatching {importArtwork(file)}}
+                                importing=false
+                                result.onSuccess {revision.longValue++;prefs.update {it.copy(themeId="custom")};message="Artwork saved locally."}
+                                    .onFailure {message=it.message?:"Could not import artwork"}
+                            }
+                        }
+                    }){Text(if(importing)"Importing…"else "Use my painting / image")}
+                    message?.let {Text(it,fontSize=12.sp)}
+                    PcAction("Artwork credits",{credits=true})
+                }
+            }
+        },confirmButton={TextButton(enabled=!importing,onClick={if(credits)credits=false else onDismiss()}){Text(if(credits)"Back"else "Done")}})
+}
