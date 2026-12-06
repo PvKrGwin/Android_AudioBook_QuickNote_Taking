@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.topics
 
 import com.praveen.ridernotes.recording.PhoneStorageFeedback
+import com.praveen.ridernotes.appearance.*
 
 import com.praveen.ridernotes.common.TopicLink
 import com.praveen.ridernotes.recording.PhoneBattery
@@ -14,6 +15,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,6 +38,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -63,6 +66,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -93,6 +97,15 @@ fun TopicLibraryScreen(
     readOnly: Boolean = false
 ) {
     val context = LocalContext.current
+    val readingPreferences = LocalReadingPreferences.current
+    val readingSettings = readingPreferences.settings
+    val mode = readingSettings.topicsMode
+    val zoom = readingSettings.topicsZoom.factor
+    val folderFont = (if (mode == ReadingMode.COMPACT) 14f * zoom else 16f * zoom).sp
+    val itemFont = (14f * zoom).sp
+    val bodyFont = (14f * zoom).sp
+    var showTopicsDisplay by remember { mutableStateOf(false) }
+    if (showTopicsDisplay) ReadingOptionsDialog(notes = false) { showTopicsDisplay = false }
     val mediaScope = rememberCoroutineScope()
     var mediaMessage by remember { mutableStateOf<String?>(null) }
     var pinVersion by remember { mutableIntStateOf(0) }
@@ -117,7 +130,10 @@ fun TopicLibraryScreen(
     var groupActionTarget by remember { mutableStateOf<TopicGroup?>(null) }
     var renameGroupTarget by remember { mutableStateOf<TopicGroup?>(null) }
     var renameGroupName by remember { mutableStateOf("") }
-    var expandedPlacements by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedPlacements by remember { mutableStateOf(readingPreferences.expandedTopicIds()) }
+    LaunchedEffect(expandedPlacements) {
+        readingPreferences.saveExpandedTopics(expandedPlacements)
+    }
     var colorPlacement by remember { mutableStateOf<TopicPlacement?>(null) }
     var legendExpanded by remember { mutableStateOf(false) }
     var legendColor by remember { mutableStateOf<String?>(null) }
@@ -691,7 +707,7 @@ fun TopicLibraryScreen(
         )
     }
 
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(mode.gap.dp)) {
         if (readOnly) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE5E5))) {
                 Text(
@@ -701,37 +717,27 @@ fun TopicLibraryScreen(
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (currentGroup != null) OutlinedButton(onClick = { currentGroupId = currentGroup.parentId }) { Text("← Back", fontSize = 11.sp) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (currentGroup != null) ReadingAction("←", onClick = { currentGroupId = currentGroup.parentId })
             Text(
                 currentGroup?.let { groupPath(library, it) } ?: "Topic groups",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
+                fontSize = folderFont, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis
             )
+            ReadingAction("View", onClick = { showTopicsDisplay = true })
+            ReadingAction(if (toolsExpanded) "Tools ▴" else "Tools ▾", onClick = { toolsExpanded = !toolsExpanded })
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedButton(onClick = { toolsExpanded = !toolsExpanded }) {
-                Text(if (toolsExpanded) "Hide topic tools ▲" else "Topic tools ▼", fontSize = 11.sp)
-            }
-            if (!toolsExpanded && selectedPlacementIds.isNotEmpty()) {
-                Text(
-                    "${selectedPlacementIds.size} selected",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            if (!toolsExpanded && filtering) {
-                Text(
-                    "Filter active",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+        if (!toolsExpanded && (selectedPlacementIds.isNotEmpty() || filtering || searchQuery.isNotBlank())) {
+            Text(
+                listOfNotNull(
+                    "${selectedPlacementIds.size} selected".takeIf { selectedPlacementIds.isNotEmpty() },
+                    "Filter active".takeIf { filtering },
+                    "Search active".takeIf { searchQuery.isNotBlank() }
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
         }
         if (toolsExpanded) {
             Card(
@@ -742,6 +748,14 @@ fun TopicLibraryScreen(
                     modifier = Modifier.fillMaxWidth().padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        ReadingAction("Expand all", onClick = {
+                            expandedPlacements = expandedPlacements + placements.map { it.id }
+                        })
+                        ReadingAction("Collapse all", onClick = {
+                            expandedPlacements = expandedPlacements - placements.map { it.id }.toSet()
+                        })
+                    }
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -858,11 +872,22 @@ fun TopicLibraryScreen(
             }
         }
         restoreStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(mode.gap.dp), modifier = Modifier.fillMaxSize()) {
             mediaMessage?.let { message -> item { Text(message, style = MaterialTheme.typography.bodySmall) } }
             items(childGroups, key = { "group-${it.id}" }) { group ->
-                Card(Modifier.fillMaxWidth().combinedClickable(onClick = { currentGroupId = group.id }, onLongClick = { if (!readOnly) groupActionTarget = group })) {
-                    Text("📁 ${group.name}", fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth().combinedClickable(
+                        onClick = { currentGroupId = group.id }, onLongClick = { if (!readOnly) groupActionTarget = group }),
+                    colors = CardDefaults.cardColors(containerColor = readingCardColor(), contentColor = MaterialTheme.colorScheme.onSurface),
+                    border = if (mode == ReadingMode.COMPACT) null else readingBorder()
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = mode.padding.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("📁  ${group.name}", fontWeight = FontWeight.Bold, fontSize = folderFont,
+                            modifier = Modifier.weight(1f).padding(vertical = 10.dp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        if (!readOnly) ReadingAction("⋮", onClick = { groupActionTarget = group })
+                        else Text("›", fontSize = 18.sp)
+                    }
                 }
             }
             items(placements, key = { it.id }) { placement ->
@@ -878,7 +903,8 @@ fun TopicLibraryScreen(
                     TopicLibraryRepository.TYPE_ATTACHMENT -> attachment?.isFile != true && !cloudOnly
                     else -> false
                 }
-                val expanded = placement.id in expandedPlacements
+                val expanded = placement.id in expandedPlacements ||
+                    (playingFileName != null && note?.audioFile?.name == playingFileName)
                 if (searchQuery.isNotBlank()) {
                     val group = library.groups.firstOrNull { it.id == placement.groupId }
                     TextButton(onClick = {
@@ -891,13 +917,15 @@ fun TopicLibraryScreen(
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = topicCardColor(placement.color),
-                        contentColor = if (placement.color == "WHITE") MaterialTheme.colorScheme.onSurface else Color(0xFF1B1B1B)
+                        contentColor = MaterialTheme.colorScheme.onSurface
                     ),
+                    border = if (mode == ReadingMode.COMPACT) null else readingBorder(),
                     modifier = Modifier.fillMaxWidth().combinedClickable(
                     onClick = { expandedPlacements = if (expanded) expandedPlacements - placement.id else expandedPlacements + placement.id },
                     onLongClick = { if (!readOnly) actionPlacement = placement }
                 )) {
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(Modifier.padding(horizontal = mode.padding.dp, vertical = (mode.padding / 2).dp),
+                        verticalArrangement = Arrangement.spacedBy(mode.gap.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
                                 checked = placement.id in selectedPlacementIds,
@@ -913,12 +941,28 @@ fun TopicLibraryScreen(
                                 Text(
                                     "${placement.order + 1}. ${item.title}",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
+                                    fontSize = itemFont,
+                                    maxLines = if (expanded) Int.MAX_VALUE else if (mode == ReadingMode.COMPACT) 2 else 4,
+                                    overflow = TextOverflow.Ellipsis,
                                     textDecoration = if (originalMissing) TextDecoration.LineThrough else TextDecoration.None,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                            if (placement.important) Text("★", color = Color(0xFFFFB300), fontWeight = FontWeight.Bold)
+                            if (placement.important) Text("★", color = adaptiveStatusColor(Color(0xFF8A6100), Color(0xFFFFD466)), fontWeight = FontWeight.Bold)
+                            ReadingAction(if (expanded) "▴" else "▾", onClick = {
+                                expandedPlacements = if (expanded) expandedPlacements - placement.id else expandedPlacements + placement.id
+                            })
+                            if (!readOnly) ReadingAction("⋮", onClick = { actionPlacement = placement })
+                        }
+                        if (!expanded && mode != ReadingMode.COMPACT && item.type == TopicLibraryRepository.TYPE_TEXT) {
+                            item.text?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, fontSize = bodyFont,
+                                    maxLines = if (mode == ReadingMode.DETAILED) 5 else 2,
+                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                        if (!expanded && note != null && !originalMissing && !note.textOnly) {
+                            ReadingAction("▶ Play recording", onClick = { onPlayRecording(note) })
                         }
                         if (originalMissing) Text("Original content is missing — restore it from backup to reactivate this point.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                         if (expanded) {
@@ -926,7 +970,7 @@ fun TopicLibraryScreen(
                                 playingFileName != null && note?.audioFile?.name == playingFileName
                             val displayBody = if (item.type == TopicLibraryRepository.TYPE_TEXT) item.text
                             else item.additionalNotes ?: item.text
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 OutlinedButton(onClick = {
                                     context.getSystemService(android.content.ClipboardManager::class.java)
                                         .setPrimaryClip(android.content.ClipData.newPlainText("Topic heading", item.title))
@@ -941,10 +985,10 @@ fun TopicLibraryScreen(
                             Text(item.type.lowercase().replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelSmall)
                             displayBody?.takeIf(String::isNotBlank)?.let { body ->
                                 if (item.type != TopicLibraryRepository.TYPE_TEXT) {
-                                Text("Additional notes", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                Text("Additional notes", fontWeight = FontWeight.SemiBold, fontSize = bodyFont)
                                 }
                                 SelectionContainer {
-                                    Text(TopicRichText.decode(body, item.richText).annotatedString, fontSize = 12.sp)
+                                    Text(TopicRichText.decode(body, item.richText).annotatedString, fontSize = bodyFont)
                                 }
                             }
                             item.target?.takeIf { item.type == TopicLibraryRepository.TYPE_LINK }?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
@@ -961,19 +1005,19 @@ fun TopicLibraryScreen(
                                 }
                             }
                             note?.let {
-                                Text("Source: ${it.sourceApp}", fontSize = 12.sp)
-                                it.module?.let { value -> Text("Module: $value", fontSize = 12.sp) }
-                                it.chapter?.let { value -> Text("Chapter: $value", fontSize = 12.sp) }
-                                it.author?.let { value -> Text("Author / creator: $value", fontSize = 12.sp) }
-                                it.playbackPositionLabel?.let { value -> Text("Media time: $value", fontSize = 12.sp) }
-                                Text("Recorded: ${it.recordedAtLabel}", fontSize = 12.sp)
+                                Text("Source: ${it.sourceApp}", fontSize = bodyFont)
+                                it.module?.let { value -> Text("Module: $value", fontSize = bodyFont) }
+                                it.chapter?.let { value -> Text("Chapter: $value", fontSize = bodyFont) }
+                                it.author?.let { value -> Text("Author / creator: $value", fontSize = bodyFont) }
+                                it.playbackPositionLabel?.let { value -> Text("Media time: $value", fontSize = bodyFont) }
+                                Text("Recorded: ${it.recordedAtLabel}", fontSize = bodyFont)
                                 PlaybackHighlightedTranscript(
                                     transcript = it.transcript ?: "Transcript not available",
                                     segments = it.transcriptSegments,
                                     positionMs = playbackPositionMs.takeIf {
                                         isPlaying && playbackDurationMs > 0L
                                     },
-                                    fontSize = 12.sp
+                                    fontSize = bodyFont
                                 )
                             }
                             if (cloudOnly) Text("Cloud only", style = MaterialTheme.typography.labelSmall)
@@ -997,7 +1041,7 @@ fun TopicLibraryScreen(
                             }
                             when (item.type) {
                                 TopicLibraryRepository.TYPE_RECORDING -> {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Button(enabled = note != null && !originalMissing, onClick = { note?.let(onPlayRecording) }) {
                                             Text(if (!isPlaying) "Play recording" else if (playbackPaused) "Resume" else "Pause")
                                         }
@@ -1045,7 +1089,10 @@ fun TopicLibraryScreen(
                                 }) { Text("Open file") }
                             }
                         }
-                        Text(if (expanded) "Tap to collapse · Long-press for options" else "Tap to expand · Long-press for options", style = MaterialTheme.typography.labelSmall)
+                        if (mode == ReadingMode.DETAILED || expanded) {
+                            Text(if (expanded) "Tap to collapse · Long-press for options" else "Tap to expand · Long-press for options",
+                                style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
             }
@@ -1104,12 +1151,12 @@ private val topicColors = listOf("WHITE", "RED", "YELLOW", "GREEN", "BLUE", "PUR
 
 @Composable
 private fun topicCardColor(color: String): Color = when (color) {
-    "RED" -> Color(0xFFFFE5E5)
-    "YELLOW" -> Color(0xFFFFF6CC)
-    "GREEN" -> Color(0xFFE2F4E5)
-    "BLUE" -> Color(0xFFE2EEFF)
-    "PURPLE" -> Color(0xFFF0E5FF)
-    else -> MaterialTheme.colorScheme.surface
+    "RED" -> adaptiveStatusColor(Color(0xFFFFE5E5), Color(0xFF542C32))
+    "YELLOW" -> adaptiveStatusColor(Color(0xFFFFF6CC), Color(0xFF4A3F22))
+    "GREEN" -> adaptiveStatusColor(Color(0xFFE2F4E5), Color(0xFF244637))
+    "BLUE" -> adaptiveStatusColor(Color(0xFFE2EEFF), Color(0xFF273D5E))
+    "PURPLE" -> adaptiveStatusColor(Color(0xFFF0E5FF), Color(0xFF47355D))
+    else -> readingCardColor()
 }
 
 
