@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,6 +17,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -175,7 +179,7 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
         produceState<ImageBitmap?>(null,theme.id,revision) {
             value=withContext(Dispatchers.IO) {
                 runCatching {
-                    val image:BufferedImage?=if(theme.motif==ArtMotif.CUSTOM) personalFile().takeIf { it.isFile }?.let(ImageIO::read)
+                    val image:BufferedImage?=if(theme.motif==ArtMotif.CUSTOM) personalFile().takeIf { it.isFile }?.let { ImageIO.read(it) }
                     else PortraitCatalog.find(theme.id)?.let { source ->
                         object {}.javaClass.getResourceAsStream("/"+source.asset)?.use { ImageIO.read(it) }
                     }
@@ -222,7 +226,7 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
     val n=prefs.settings
     AlertDialog(onDismissRequest=onDismiss,title={Text(if(notes)"Notes display"else "Topics display")},
         text={
-            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+            Column(Modifier.fillMaxWidth().heightIn(max=450.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                 Text("View mode",fontWeight=FontWeight.Bold)
                 PcReadingMode.entries.forEach { option ->
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -329,4 +333,28 @@ private fun PcArtwork(theme:ArtTheme,strength:Float,modifier:Modifier,revision:L
                 }
             }
         },confirmButton={TextButton(enabled=!importing,onClick={if(credits)credits=false else onDismiss()}){Text(if(credits)"Back"else "Done")}})
+}
+
+/** Adjust contrast only when drawing; never rewrite the saved rich-text spans. */
+internal fun pcReadableRichText(text: AnnotatedString, background: Color, fallback: Color): AnnotatedString {
+    val builder = AnnotatedString.Builder(text.text)
+    val bg = background.copy(alpha = 1f).luminance()
+    fun ratio(c: Color): Float {
+        val lum = c.copy(alpha = 1f).luminance()
+        return (maxOf(lum,bg)+.05f)/(minOf(lum,bg)+.05f)
+    }
+    text.spanStyles.forEach { range ->
+        val original=range.item.color
+        var color=original
+        if(original != Color.Unspecified) {
+            color=original.copy(alpha=1f)
+            for(step in 1..10) {
+                if(ratio(color)>=4.5f) break
+                color=lerp(original.copy(alpha=1f),fallback,step/10f)
+            }
+        }
+        builder.addStyle(range.item.copy(color=color),range.start,range.end)
+    }
+    text.paragraphStyles.forEach { builder.addStyle(it.item,it.start,it.end) }
+    return builder.toAnnotatedString()
 }
