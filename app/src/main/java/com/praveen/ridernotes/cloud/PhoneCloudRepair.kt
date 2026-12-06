@@ -15,7 +15,7 @@ import java.io.OutputStream
 internal object PhoneCloudRepair {
     private fun readText(context: Context, file: DocumentFile?): String? = runCatching {
         if (file == null) return null
-        context.contentResolver.openInputStream(file.uri)?.use(PendingDeviceNotice::readBounded)
+        context.contentResolver.openInputStream(file.uri)?.use { PendingDeviceNotice.readBounded(it) }
     }.getOrNull()
 
     private fun manifest(context: Context, root: DocumentFile): CloudRevision? =
@@ -34,10 +34,11 @@ internal object PhoneCloudRepair {
     }
 
     private fun processFolder(context: Context, root: DocumentFile, roots: List<DocumentFile>, self: String) {
+        val requestFiles = root.listFiles().filter { CloudRepairRequest.isRequest(it.name.orEmpty()) }
+        if (requestFiles.isEmpty()) return
         val head = manifest(context, root) ?: return
         if (head.deltaIndexSha256 == null) return
-        val entries = DeltaCloudTransport.readPublishedIndex(context, root, head) ?: return
-        val requests = root.listFiles().mapNotNull { file ->
+        val requests = requestFiles.mapNotNull { file ->
             val name = file.name ?: return@mapNotNull null
             if (!CloudRepairRequest.isRequest(name)) return@mapNotNull null
             val request = readText(context, file)?.let { CloudRepairRequest.decode(it, name) }
@@ -46,6 +47,8 @@ internal object PhoneCloudRepair {
                 !it.acknowledged(readText(context, root.findFile(it.responseName))) }
         }.sortedByDescending { it.createdAt }
 
+        if (requests.isEmpty()) return
+        val entries = DeltaCloudTransport.readPublishedIndex(context, root, head) ?: return
         // Bound each pass. Failed sources leave the request available for other devices.
         var attempted = 0
         for (request in requests) {
