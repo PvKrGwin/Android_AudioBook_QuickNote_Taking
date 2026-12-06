@@ -60,7 +60,7 @@ object ThemeCatalog {
         t("schrodinger", "Erwin Schrödinger", WORLD, ArtMotif.WAVE, 0xFF21193DL, 0xFFAD98F4L, 0xFF79DCE8L, "Quantum wave mechanics"),
         t("bohr", "Niels Bohr", WORLD, ArtMotif.ATOM, 0xFF122C40L, 0xFF83C7FFL, 0xFFFFD49DL, "Atomic structure"),
         t("einstein", "Albert Einstein", WORLD, ArtMotif.RELATIVITY, 0xFF15213DL, 0xFF93B8FFL, 0xFFF0BDDDL, "Space-time · relativity"),
-        t("tesla", "Nikola Tesla", WORLD, ArtMotif.COIL, 0xFF171D3EL, 0xFF91BDFFL, 0xFFBE99FFL, "Electromagnetism · alternating current"),
+        t("tesla", "Nikola Tesla", WORLD, ArtMotif.COIL, 0xFF171D3EL, 0xFF91BDFFL, 0xFFBE99FFL, "Wardenclyffe Tower · lightning · alternating current"),
         t("noether", "Emmy Noether", WORLD, ArtMotif.GEOMETRY, 0xFF222A42L, 0xFFD0B1FFL, 0xFF91DFD4L, "Symmetry · conservation"),
         t("euler", "Leonhard Euler", WORLD, ArtMotif.NUMBER, 0xFF2B293BL, 0xFFEBD09CL, 0xFF92CFE6L, "Euler’s identity · analysis"),
         t("gauss", "Carl Friedrich Gauss", WORLD, ArtMotif.WAVE, 0xFF1B3342L, 0xFF99DDD0L, 0xFFF4D3A3L, "Number theory · geometry"),
