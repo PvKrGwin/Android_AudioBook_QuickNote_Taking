@@ -18,10 +18,12 @@ internal class DesktopPendingDeviceSignals(
 ) {
     data class Observation(
         val notices: List<PendingDeviceNotice>,
-        val newEpisodes: List<PendingDeviceNotice>
+        val newEpisodes: List<PendingDeviceNotice>,
+        val devices: List<PendingDeviceNotice> = notices
     )
 
     private val knownByFolder = mutableMapOf<String, List<PendingDeviceNotice>>()
+    private var linkedRoots: List<File> = emptyList()
 
     private fun cacheFile(folder: String): File =
         File(cacheDirectory, "${DeltaContentHash.sha256(folder)}.json")
@@ -89,21 +91,34 @@ internal class DesktopPendingDeviceSignals(
         writeNotice(root, notice)
     }.getOrDefault(false)
 
+    private fun retireRoot(root: File) {
+        val known = PendingDeviceNotice.mergeKnown(cached(root), readFolder(root))
+        val previous = known.firstOrNull { it.deviceId == selfId } ?: return
+        val retired = PendingDeviceNotice.retire(previous)
+        if (publish(root, retired, own = true)) {
+            remember(root, PendingDeviceNotice.mergeKnown(known, listOf(retired)))
+        }
+    }
+
     @Synchronized
     fun exchange(
         primaryZip: File,
         localPending: Boolean,
         secondaryZip: File? = null,
-        mirrorEnabled: Boolean = false
+        mirrorEnabled: Boolean = false,
+        localState: String? = null
     ): Observation {
         val primary = primaryZip.absoluteFile.parentFile ?: return Observation(emptyList(), emptyList())
         val secondary = secondaryZip?.absoluteFile?.parentFile?.takeUnless {
             runCatching { it.canonicalFile == primary.canonicalFile }.getOrDefault(it == primary)
         }
         val roots = listOfNotNull(primary, secondary)
-        val before = roots.fold(emptyList<PendingDeviceNotice>()) { acc, root ->
-            PendingDeviceNotice.mergeKnown(acc, cached(root))
-        }
+        // Retire only our own marker when a previously linked folder is removed.
+        // Failure is advisory; the old report becomes stale rather than falsely synced.
+        val keys = roots.map(::folderKey).toSet()
+        linkedRoots.filter { folderKey(it) !in keys }.forEach { runCatching { retireRoot(it) } }
+        linkedRoots = roots
+        val before = PendingDeviceNotice.mergeDestinations(roots.map(::cached))
         val oldOthers = PendingDeviceNotice.pendingOthers(before, selfId)
         val observed = roots.associateWith { root ->
             PendingDeviceNotice.mergeKnown(cached(root), readFolder(root))
@@ -117,9 +132,14 @@ internal class DesktopPendingDeviceSignals(
         val awaitingProvider = !localPending && previous?.pending == true &&
             runCatching { providerInSync(File(primary, SyncManifestCodec.SIBLING_FILE_NAME)) == false }
                 .getOrDefault(false)
-        val desired = PendingDeviceNotice.desiredOwnStatus(
-            combined, selfId, selfName, "WINDOWS_PC", localPending || awaitingProvider
-        )
+        val desired = if (localState == null) {
+            PendingDeviceNotice.desiredOwnStatus(
+                combined, selfId, selfName, "WINDOWS_PC", localPending || awaitingProvider
+            )
+        } else {
+            val state = if (awaitingProvider && localState == "SYNCED") "UPLOADING" else localState
+            PendingDeviceNotice.detailedStatus(combined, selfId, selfName, "WINDOWS_PC", state)
+        }
 
         // Stage the exact same own notice in both clouds, even if relay is disabled
         // or one destination is unavailable. Cache desired state for later retries.
@@ -143,11 +163,9 @@ internal class DesktopPendingDeviceSignals(
                 }
             }
         }
-        val next = PendingDeviceNotice.pendingOthers(
-            roots.fold(emptyList<PendingDeviceNotice>()) { acc, root ->
-                PendingDeviceNotice.mergeKnown(acc, cached(root))
-            }, selfId
-        )
-        return Observation(next, PendingDeviceNotice.newEpisodes(oldOthers, next))
+        val known = PendingDeviceNotice.mergeDestinations(roots.map(::cached))
+        val next = PendingDeviceNotice.pendingOthers(known, selfId)
+        return Observation(next, PendingDeviceNotice.newEpisodes(oldOthers, next),
+            PendingDeviceNotice.visibleOthers(known, selfId))
     }
 }
