@@ -96,5 +96,10 @@ object ThemeCatalog {
     fun find(id: String): ArtTheme = themes.firstOrNull { it.id == id } ?: themes.first { it.id == "soft-dark" }
 
     /** At maximum artwork strength, white pixels are still covered by at least 64% black. */
-    fun scrimAlpha(strength: Float): Float = .94f - .30f * strength.coerceIn(0f, 1f)
+    fun scrimAlpha(strength: Float): Float {
+        // More artwork is visible at ordinary slider settings, but the original
+        // maximum-white contrast floor and both endpoints stay unchanged.
+        val normalized = strength.takeIf { it.isFinite() }?.coerceIn(0f,1f) ?: .60f
+        return .94f - .30f * kotlin.math.sqrt(normalized)
+    }
 }
