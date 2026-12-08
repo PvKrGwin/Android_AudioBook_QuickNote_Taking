@@ -24,7 +24,7 @@ class RiderRecordTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val now = SystemClock.elapsedRealtime()
-        if (lastHandledClickElapsedMs != 0L &&
+        if (!RecordingController.isMicrophoneRecording && lastHandledClickElapsedMs != 0L &&
             now - lastHandledClickElapsedMs < DUPLICATE_CLICK_GUARD_MS
         ) {
             ButtonEventStore.record(
@@ -79,12 +79,13 @@ class RiderRecordTileService : TileService() {
 
     private fun updateTile() {
         qsTile?.apply {
-            state = if (RecordingController.isRecordingOrStarting) {
-                Tile.STATE_ACTIVE
-            } else {
-                Tile.STATE_INACTIVE
+            state = when {
+                RecordingController.isFinishingRecording -> Tile.STATE_UNAVAILABLE
+                RecordingController.isRecordingOrStarting -> Tile.STATE_ACTIVE
+                else -> Tile.STATE_INACTIVE
             }
             label = when {
+                RecordingController.isFinishingRecording -> "Finishing Rider Note"
                 RecordingController.isExtensionWindowOpen -> "Extend Rider Note"
                 RecordingController.isRecordingOrStarting -> "Stop Rider Note"
                 else -> "Start Rider Note"

@@ -129,9 +129,9 @@ fun TopicLibraryScreen(
     var currentGroupId by remember { mutableStateOf<String?>(null) }
     fun currentFolderId(): String? =
         currentGroupId?.takeIf { id -> library.groups.any { it.id == id } }
-    fun isCurrentChild(group: TopicGroup): Boolean {
+    fun currentChild(groupId: String): TopicGroup? {
         val parentId = currentFolderId()
-        return library.groups.any { it.id == group.id && it.parentId == parentId }
+        return library.groups.firstOrNull { it.id == groupId && it.parentId == parentId }
     }
     var dialog by remember { mutableStateOf<String?>(null) }
     var inputTitle by remember { mutableStateOf("") }
@@ -542,16 +542,27 @@ fun TopicLibraryScreen(
     }
     actionPlacement?.let { placement ->
         val selection = rememberTopicSelection()
-        fun selectOption(action: () -> Unit = {}): () -> Unit = {
+        val shownFolderId = currentGroup?.id
+        val actionItem = itemById[placement.itemId]
+        fun selectOption(action: (() -> Unit)? = null): () -> Unit = {
             selection.afterFeedback {
-                if (!cloudReadOnly && actionPlacement?.id == placement.id) {
+                if (actionPlacement?.id == placement.id) {
                     actionPlacement = null
-                    action()
+                    if (!cloudReadOnly && action != null) {
+                        refresh()
+                        // A sync or recording can update the folder while feedback is playing.
+                        if (currentFolderId() == shownFolderId && actionItem != null &&
+                            library.placements.any { it == placement } &&
+                            library.items.any { it == actionItem } &&
+                            library.groups.any { it.id == placement.groupId }
+                        ) {
+                            action()
+                        }
+                    }
                 }
             }
         }
         val pointIndex = allCurrentPlacements.indexOfFirst { it.id == placement.id }
-        val actionItem = itemById[placement.itemId]
         val originalNote = actionItem?.target?.let { target ->
             savedNotes.firstOrNull { it.audioFile.name == target && !it.topicOnly }
         }
@@ -678,11 +689,14 @@ fun TopicLibraryScreen(
     }
     groupActionTarget?.let { group ->
         val selection = rememberTopicSelection()
-        fun selectOption(action: () -> Unit = {}): () -> Unit = {
+        fun selectOption(action: ((TopicGroup) -> Unit)? = null): () -> Unit = {
             selection.afterFeedback {
-                if (!cloudReadOnly && groupActionTarget?.id == group.id) {
+                if (groupActionTarget?.id == group.id) {
                     groupActionTarget = null
-                    action()
+                    if (!cloudReadOnly && action != null) {
+                        refresh()
+                        currentChild(group.id)?.takeIf { it.parentId == group.parentId }?.let(action)
+                    }
                 }
             }
         }
@@ -694,16 +708,16 @@ fun TopicLibraryScreen(
             title = { Text(group.name) },
             text = { Text("Choose a folder action") },
             confirmButton = {
-                TextButton(onClick = selectOption {
-                    renameGroupTarget = group
-                    renameGroupName = group.name
+                TextButton(onClick = selectOption { liveGroup ->
+                    renameGroupTarget = liveGroup
+                    renameGroupName = liveGroup.name
                 }) { Text("Rename") }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = selectOption {
-                        deleteGroupTarget = group
-                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = selectOption { deleteGroupTarget = it }) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
                     TextButton(onClick = selectOption()) { Text("Cancel") }
                 }
             }
@@ -788,7 +802,9 @@ fun TopicLibraryScreen(
             verticalAlignment = Alignment.CenterVertically) {
             if (currentGroup != null) ReadingAction("←", onClick = {
                 folderSelection.afterFeedback {
-                    if (currentGroupId == currentGroup.id) currentGroupId = currentGroup.parentId
+                    if (currentGroupId == currentGroup.id) {
+                        currentGroupId = library.groups.firstOrNull { it.id == currentGroup.id }?.parentId
+                    }
                 }
             }, description = "Back to parent folder")
             Text(
@@ -816,11 +832,13 @@ fun TopicLibraryScreen(
         }
         if (toolsExpanded) {
             val selection = rememberTopicSelection()
+            val shownFolderId = currentGroup?.id
             fun selectTool(requiresWrite: Boolean = false, action: () -> Unit = {}): () -> Unit = {
                 selection.afterFeedback {
                     if (toolsExpanded && (!requiresWrite || !cloudReadOnly)) {
                         toolsExpanded = false
-                        action()
+                        if (requiresWrite) refresh()
+                        if (!requiresWrite || currentFolderId() == shownFolderId) action()
                     }
                 }
             }
@@ -879,9 +897,9 @@ fun TopicLibraryScreen(
                     }
                     if (currentGroup != null) {
                         OutlinedButton(enabled = !readOnly, onClick = selectTool(requiresWrite = true) {
-                            if (currentFolderId() == currentGroup.id) {
-                                renameGroupTarget = currentGroup
-                                renameGroupName = currentGroup.name
+                            library.groups.firstOrNull { it.id == currentGroup.id }?.let { liveGroup ->
+                                renameGroupTarget = liveGroup
+                                renameGroupName = liveGroup.name
                             }
                         }) {
                             Text("Rename folder", fontSize = 11.sp)
@@ -918,6 +936,8 @@ fun TopicLibraryScreen(
                         )
                     }
                     if (currentGroup != null) {
+                        val selectedIds = selectedPlacementIds
+                        val shownSelections = library.placements.filter { it.id in selectedIds }.toSet()
                         Text(
                             "Selected: ${selectedPlacementIds.size}",
                             style = MaterialTheme.typography.labelMedium
@@ -937,7 +957,13 @@ fun TopicLibraryScreen(
                             ) { Text("Clear", fontSize = 11.sp) }
                             Button(
                                 enabled = !readOnly && selectedPlacementIds.isNotEmpty(),
-                                onClick = selectTool(requiresWrite = true) { pendingPointDeleteIds = selectedPlacementIds }
+                                onClick = selectTool(requiresWrite = true) {
+                                    if (shownSelections.size == selectedIds.size && shownSelections.isNotEmpty() &&
+                                        library.placements.filter { it.id in selectedIds }.toSet() == shownSelections
+                                    ) {
+                                        pendingPointDeleteIds = selectedIds
+                                    }
+                                }
                             ) { Text("Delete selected", fontSize = 11.sp) }
                         }
                     }
@@ -980,7 +1006,7 @@ fun TopicLibraryScreen(
                 val feedback = rememberTactileFeedback()
                 val openFolderOptions = {
                     folderSelection.afterFeedback {
-                        if (!cloudReadOnly && isCurrentChild(group)) groupActionTarget = group
+                        if (!cloudReadOnly) groupActionTarget = currentChild(group.id)
                     }
                 }
                 Card(
@@ -991,13 +1017,13 @@ fun TopicLibraryScreen(
                             onClick = {
                                 if (!folderSelection.isPending) feedback.activate {
                                     folderSelection.afterFeedback {
-                                        if (isCurrentChild(group)) currentGroupId = group.id
+                                        if (currentChild(group.id) != null) currentGroupId = group.id
                                     }
                                 }
                             },
-                            onLongClick = if (readOnly) null else ({
-                                if (!folderSelection.isPending) feedback.activate(openFolderOptions)
-                            }),
+                            onLongClick = {
+                                if (!cloudReadOnly && !folderSelection.isPending) feedback.activate(openFolderOptions)
+                            },
                             hapticFeedbackEnabled = false
                         )
                         .then(feedback.motion(cardShape, pressedScale = .985f)),
@@ -1034,8 +1060,12 @@ fun TopicLibraryScreen(
                     val group = library.groups.firstOrNull { it.id == placement.groupId }
                     TextButton(onClick = {
                         folderSelection.afterFeedback {
-                            currentGroupId = placement.groupId
-                            searchQuery = ""
+                            if (library.groups.any { it.id == placement.groupId } &&
+                                library.placements.any { it.id == placement.id && it.groupId == placement.groupId }
+                            ) {
+                                currentGroupId = placement.groupId
+                                searchQuery = ""
+                            }
                         }
                     }) {
                         Text("Go to folder: ${group?.let { groupPath(library, it) }.orEmpty()}", fontSize = 11.sp)
@@ -1044,8 +1074,10 @@ fun TopicLibraryScreen(
                 val feedback = rememberTactileFeedback()
                 val openPointOptions = {
                     folderSelection.afterFeedback {
-                        if (!cloudReadOnly && library.placements.any { it.id == placement.id }) {
-                            actionPlacement = placement
+                        if (!cloudReadOnly) {
+                            actionPlacement = library.placements.firstOrNull {
+                                it.id == placement.id && it.groupId == placement.groupId && it.itemId == placement.itemId
+                            }
                         }
                     }
                 }
@@ -1061,9 +1093,9 @@ fun TopicLibraryScreen(
                             indication = LocalIndication.current,
                             interactionSource = feedback.interactionSource,
                             onClick = { feedback.activate { toggleExpanded(placement.id, expanded) } },
-                            onLongClick = if (readOnly) null else ({
-                                if (!folderSelection.isPending) feedback.activate(openPointOptions)
-                            }),
+                            onLongClick = {
+                                if (!cloudReadOnly && !folderSelection.isPending) feedback.activate(openPointOptions)
+                            },
                             hapticFeedbackEnabled = false
                         )
                         .then(feedback.motion(cardShape, pressedScale = .985f))

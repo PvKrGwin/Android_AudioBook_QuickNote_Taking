@@ -35,10 +35,11 @@ import java.util.Locale
 
 class VoiceRecordingService : Service() {
     private val handler = Handler(Looper.getMainLooper())
+    private val stopHandler = Handler(Looper.getMainLooper())
     private var recorder: MediaRecorder? = null
     private var outputFile: File? = null
     private var recordingStarted = false
-    private var pauseCheckAttempts = 0
+    private var pauseRetryDeadlineElapsedMs = 0L
     private var recordingInputLabel = "Phone microphone"
     private var recordingWakeLock: PowerManager.WakeLock? = null
     private var communicationRouteRequested = false
@@ -46,6 +47,7 @@ class VoiceRecordingService : Service() {
     private var stopping = false
     private lateinit var announcement: RecordingAnnouncement
     private var startTone: ToneGenerator? = null
+    private var stopTone: ToneGenerator? = null
     private var warningBeepCount = 0
     private var autoStopAtElapsedMs = 0L
     private var deferResumeUntilCallEnds = false
@@ -104,9 +106,9 @@ class VoiceRecordingService : Service() {
             ACTION_STOP -> {
                 val sinceStart = SystemClock.elapsedRealtime() -
                     recordingFlowRequestedAtElapsedMs
-                if (!recordingStarted &&
-                    recordingFlowRequestedAtElapsedMs != 0L &&
-                    sinceStart < STARTUP_STOP_GUARD_MS
+                if (RecordingController.shouldIgnoreStartupStop(
+                        recordingStarted, recordingFlowRequestedAtElapsedMs, sinceStart
+                    )
                 ) {
                     ButtonEventStore.record(
                         ButtonEvent.recordingResult(
@@ -131,9 +133,13 @@ class VoiceRecordingService : Service() {
         if (recordingFlowRequestedAtElapsedMs != 0L || stopping) return
         topicOnly = topic
         recordingFlowRequestedAtElapsedMs = SystemClock.elapsedRealtime()
-        pauseCheckAttempts = 0
         acquireRecordingWakeLock()
-        startForeground(NOTIFICATION_ID, buildNotification("Preparing microphone…"))
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification("Preparing microphone…"))
+        } catch (error: RuntimeException) {
+            failRecordingStart("Recording could not start: ${error.javaClass.simpleName}")
+            return
+        }
         val cue = when {
             topicOnly -> RecordingAnnouncement.Cue.TOPIC
             MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false ->
@@ -146,43 +152,22 @@ class VoiceRecordingService : Service() {
     @Suppress("DEPRECATION")
     private fun beginRecording() {
         if (PhoneBattery.rejectRecording(this) || PhoneStorageFeedback.rejectRecording(this)) {
-            RecordingController.isRecordingOrStarting = false
-            RecordingController.markStopped()
-            RiderRecordTileService.refresh(this)
-            if (topicOnly) {
-                TopicLibraryRepository.clearPendingRecordingGroup(this)
-                RecordingController.topicRecordingStartedAtElapsedMs = null
-                sendBroadcast(Intent(ACTION_TOPIC_RECORDING_FINISHED).setPackage(packageName))
-            } else {
-                MediaControlGateway.finishVoiceNote(this, delayMs = 0L)
-            }
-            releaseBluetoothRoute()
-            releaseRecordingWakeLock()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            failRecordingStart()
             return
         }
         if (!topicOnly && !MediaControlGateway.ensureVoiceNoteMediaPaused(this)) {
-            pauseCheckAttempts += 1
-            if (pauseCheckAttempts <= MAX_PAUSE_ATTEMPTS) {
+            val now = SystemClock.elapsedRealtime()
+            if (pauseRetryDeadlineElapsedMs == 0L) {
+                pauseRetryDeadlineElapsedMs = now + MEDIA_PAUSE_WAIT_MS
+            }
+            val remaining = pauseRetryDeadlineElapsedMs - now
+            if (remaining > 0) {
                 updateNotification("Waiting for media to pause…")
-                handler.postDelayed(beginAfterBeep, PAUSE_RETRY_MS)
+                handler.postDelayed(beginAfterBeep, minOf(PAUSE_RETRY_MS, remaining))
                 return
             }
 
-            RecordingController.isRecordingOrStarting = false
-            RecordingController.markStopped()
-            ButtonEventStore.record(
-                ButtonEvent.recordingResult(
-                    "Recording cancelled because the media app did not pause",
-                    false
-                )
-            )
-            MediaControlGateway.finishVoiceNote(this, delayMs = 0L)
-            releaseBluetoothRoute()
-            releaseRecordingWakeLock()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            failRecordingStart("Recording cancelled because the media app did not pause")
             return
         }
 
@@ -259,6 +244,7 @@ class VoiceRecordingService : Service() {
             outputFile = file
             recorder = mediaRecorder
             recordingStarted = true
+            RecordingController.markMicrophoneStarted()
             if (topicOnly) {
                 val startedAt = SystemClock.elapsedRealtime()
                 RecordingController.topicRecordingStartedAtElapsedMs = startedAt
@@ -282,33 +268,37 @@ class VoiceRecordingService : Service() {
             if (DeviceStorage.isFull(error) || DeviceStorage.recordingMustStop(filesDir)) {
                 PhoneStorageFeedback.show(this, recording = true)
             }
-            outputFile?.delete()
-            outputFile = null
-            recorder?.release()
-            recorder = null
-            recordingStarted = false
-            RecordingController.isRecordingOrStarting = false
-            RecordingController.markStopped()
-            if (topicOnly) {
-                RecordingController.topicRecordingStartedAtElapsedMs = null
-                sendBroadcast(Intent(ACTION_TOPIC_RECORDING_FINISHED).setPackage(packageName))
-            }
-            if (!topicOnly) MediaControlGateway.finishVoiceNote(this)
-            ButtonEventStore.record(
-                ButtonEvent.recordingResult(
-                    "Recording failed at $recorderStage: ${error.javaClass.simpleName}: ${error.message?.take(160)}",
-                    false
-                )
+            failRecordingStart(
+                "Recording failed at $recorderStage: ${error.javaClass.simpleName}: ${error.message?.take(160)}",
+                mediaResumeDelayMs = RESUME_DELAY_MS
             )
-            releaseRecordingWakeLock()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
         }
+    }
+
+    private fun failRecordingStart(message: String? = null, mediaResumeDelayMs: Long = 0L) {
+        stopping = true
+        RecordingController.markFinishing(this)
+        recorder?.release()
+        recorder = null
+        outputFile?.delete()
+        outputFile = null
+        recordingStarted = false
+        if (topicOnly) {
+            TopicLibraryRepository.clearPendingRecordingGroup(this)
+            RecordingController.topicRecordingStartedAtElapsedMs = null
+            sendBroadcast(Intent(ACTION_TOPIC_RECORDING_FINISHED).setPackage(packageName))
+        } else {
+            MediaControlGateway.finishVoiceNote(this, delayMs = mediaResumeDelayMs)
+        }
+        message?.let { ButtonEventStore.record(ButtonEvent.recordingResult(it, false)) }
+        releaseBluetoothRoute()
+        completeStop()
     }
 
     private fun stopAndSave(reason: String, deferMediaResume: Boolean = false) {
         if (stopping) return
         stopping = true
+        RecordingController.markFinishing(this)
         handler.removeCallbacks(beginAfterBeep)
         releaseStartTone()
         handler.removeCallbacks(callSafetyCheck)
@@ -333,9 +323,6 @@ class VoiceRecordingService : Service() {
         recorder = null
         recordingStarted = false
         outputFile = null
-        RecordingController.isRecordingOrStarting = false
-        RecordingController.isExtensionWindowOpen = false
-        RecordingController.markStopped()
         val storageStopped = reason == "low device storage" || DeviceStorage.recordingMustStop(filesDir)
         val mediaContext = if (topicOnly) null else MediaControlGateway.currentVoiceNoteContext()
         if (saved && file != null) {
@@ -489,7 +476,7 @@ class VoiceRecordingService : Service() {
         val count = if (autoStopped) 6 else 1
         // Keep the foreground service and wake lock alive until every beep
         // finishes, including when the screen is off.
-        handler.postDelayed({
+        stopHandler.postDelayed({
             val tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }
                 .getOrNull()
             if (tone == null) {
@@ -497,8 +484,9 @@ class VoiceRecordingService : Service() {
                 announceRecordEndedAndComplete()
                 return@postDelayed
             }
+            stopTone = tone
             repeat(count) { index ->
-                handler.postDelayed({
+                stopHandler.postDelayed({
                     val started = runCatching {
                         tone.startTone(ToneGenerator.TONE_PROP_BEEP, END_BEEP_MS)
                     }.getOrDefault(false)
@@ -510,11 +498,16 @@ class VoiceRecordingService : Service() {
                     )
                 }, index * END_BEEP_STEP_MS)
             }
-            handler.postDelayed({
-                tone.release()
+            stopHandler.postDelayed({
+                releaseStopTone()
                 announceRecordEndedAndComplete()
             }, (count - 1) * END_BEEP_STEP_MS + END_BEEP_MS + 100L)
         }, ROUTE_SETTLE_MS)
+    }
+
+    private fun releaseStopTone() {
+        stopTone?.release()
+        stopTone = null
     }
 
     private fun announceRecordEndedAndComplete() {
@@ -731,15 +724,22 @@ class VoiceRecordingService : Service() {
         releaseStartTone()
         handler.removeCallbacks(callSafetyCheck)
         cancelRecordingDeadline()
+        stopHandler.removeCallbacksAndMessages(null)
+        releaseStopTone()
         announcement.cancel()
         recorder?.release()
         recorder = null
-        RecordingController.isRecordingOrStarting = false
-        RecordingController.isExtensionWindowOpen = false
-        RecordingController.markStopped()
-        RiderRecordTileService.refresh(this)
         releaseBluetoothRoute()
         releaseRecordingWakeLock()
+        if (!stopping && recordingFlowRequestedAtElapsedMs != 0L) {
+            if (topicOnly) {
+                TopicLibraryRepository.clearPendingRecordingGroup(this)
+                sendBroadcast(Intent(ACTION_TOPIC_RECORDING_FINISHED).setPackage(packageName))
+            } else {
+                MediaControlGateway.finishVoiceNote(this)
+            }
+        }
+        RecordingController.markStopped(this)
         super.onDestroy()
     }
 
@@ -764,7 +764,6 @@ class VoiceRecordingService : Service() {
         private const val NOTIFICATION_ID = 2001
         private const val MAX_RECORDING_MS = 40_000L
         private const val CALL_SAFETY_CHECK_MS = 500L
-        private const val STARTUP_STOP_GUARD_MS = 2_000L
         private const val WARNING_WINDOW_MS = 4_000L
         private const val WARNING_BEEP_COUNT = 8
         private const val WARNING_BEEP_MS = 160
@@ -780,6 +779,6 @@ class VoiceRecordingService : Service() {
         private const val END_BEEP_MS = 160
         private const val END_BEEP_STEP_MS = 320L
         private const val PAUSE_RETRY_MS = 300L
-        private const val MAX_PAUSE_ATTEMPTS = 3
+        private const val MEDIA_PAUSE_WAIT_MS = 3_000L
     }
 }

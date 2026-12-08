@@ -167,7 +167,7 @@ class MainActivity : ComponentActivity() {
     )
     private val cloudConflict = mutableStateOf<CloudRevision?>(null)
     private var pendingTopicRecordingRequest: Pair<String, Int?>? = null
-    private val recordingBusy = mutableStateOf(RecordingController.isRecordingOrStarting)
+    private val recordingBusy = mutableStateOf(recordingBlocksCloudReview())
     private val cloudSyncCompletionHandler = Handler(Looper.getMainLooper())
     private val pendingDevicePoll = object : Runnable {
         override fun run() {
@@ -190,8 +190,10 @@ class MainActivity : ComponentActivity() {
                 val status = CloudSyncManager.status(this)
                 cloudSyncStatus.value = status
                 val reviewed = cloudConflict.value
-                if (reviewed != null && SyncRevisionStore.lastSyncedRevision(this) == reviewed.revisionId) {
-                    cloudConflict.value = null
+                if (reviewed != null && cloudResolutionProgress.value == null) {
+                    val synced = SyncRevisionStore.lastSyncedRevision(this)
+                    cloudConflict.value = SyncRevisionStore.pendingRemote(this)
+                        ?.takeUnless { it.revisionId == synced }
                 }
                 cloudSyncCompletionHandler.removeCallbacks(settleCloudSyncCompletion)
                 if (status.syncState == CloudSyncManager.SyncState.COMPLETED) {
@@ -288,7 +290,7 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 RiderRecordTileService.ACTION_RECORDING_STATE_CHANGED ->
-                    recordingBusy.value = RecordingController.isRecordingOrStarting
+                    recordingBusy.value = recordingBlocksCloudReview()
                 VoiceRecordingService.ACTION_TOPIC_RECORDING_STARTED -> {
                     topicRecordingActive.value = true
                     topicRecordingStartedAtElapsedMs.value = intent.getLongExtra(
@@ -522,7 +524,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        recordingBusy.value = RecordingController.isRecordingOrStarting
+        recordingBusy.value = recordingBlocksCloudReview()
         PendingDeviceSignals.configure(this)
         cloudSyncCompletionHandler.removeCallbacks(pendingDevicePoll)
         cloudSyncCompletionHandler.postDelayed(pendingDevicePoll, 15_000L)
@@ -549,7 +551,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkCloudRevision(manual: Boolean = false) {
-        if (CloudSyncManager.destinationUri(this) == null) return
+        val primaryUri = CloudSyncManager.destinationUri(this) ?: return
         if (cloudResolutionProgress.value != null) {
             cloudConflict.value = SyncRevisionStore.pendingRemote(this)
             return
@@ -561,7 +563,9 @@ class MainActivity : ComponentActivity() {
             val local = SyncRevisionStore.localRevisionForDisplay(this)
             val formatter = SimpleDateFormat("dd MMM yyyy, h:mm a", Locale.getDefault())
             runOnUiThread {
-                if (cloudResolutionProgress.value != null) return@runOnUiThread
+                if (cloudResolutionProgress.value != null ||
+                    CloudSyncManager.destinationUri(this) != primaryUri
+                ) return@runOnUiThread
                 cloudConflict.value = conflict?.takeUnless { it.revisionId == SyncRevisionStore.lastSyncedRevision(this) }
                 if (manual) {
                     backupStatus.value = when {
@@ -634,13 +638,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun recordingBlocksCloudReview(): Boolean =
+        RecordingController.isRecordingOrStarting || RecordingController.isFinishingRecording
+
     private fun runCloudResolution(
         revision: CloudRevision,
         initialProgress: String,
         resolve: ((String) -> Unit) -> String
     ) {
         if (cloudResolutionProgress.value != null) return
-        if (RecordingController.isRecordingOrStarting) {
+        if (recordingBlocksCloudReview()) {
             recordingBusy.value = true
             return
         }
@@ -654,10 +661,11 @@ class MainActivity : ComponentActivity() {
                 result.onSuccess {
                     downloadedRecordings.clear()
                     downloadedRecordingsRevision = null
-                    cloudConflict.value = null
+                    val pending = SyncRevisionStore.pendingRemote(this)
+                    cloudConflict.value = pending
                     backupStatus.value = it
                     refreshSavedNotes()
-                    resumeDeferredWriteOperation()
+                    if (pending == null) resumeDeferredWriteOperation()
                 }.onFailure { error ->
                     val message = if (DeviceStorage.isFull(error)) {
                         PhoneStorageFeedback.report(this, error)
@@ -907,6 +915,9 @@ class MainActivity : ComponentActivity() {
         runCatching {
             contentResolver.takePersistableUriPermission(destination, flags)
             CloudSyncManager.setDestination(this, destination, cloud)
+            if (cloud == CloudSyncManager.Destination.PRIMARY && previous != destination) {
+                cloudConflict.value = SyncRevisionStore.pendingRemote(this)
+            }
             if (previous != null && previous != destination) {
                 val app = applicationContext
                 Thread { PendingDeviceSignals.retireAndRelease(app, previous, flags) }.start()
@@ -1005,6 +1016,9 @@ class MainActivity : ComponentActivity() {
         }
         val uri = CloudSyncManager.destinationUri(this, cloud)
         CloudSyncManager.removeDestination(this, cloud)
+        if (cloud == CloudSyncManager.Destination.PRIMARY) {
+            cloudConflict.value = SyncRevisionStore.pendingRemote(this)
+        }
         if (uri != null) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -1152,11 +1166,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startTopicRecording(groupId: String, index: Int?) {
-        if (!RecordingController.isRecordingOrStarting && PhoneBattery.rejectRecording(this)) {
+        if (RecordingController.isRecordingOrStarting || RecordingController.isFinishingRecording) {
+            backupStatus.value = "Recording is already active or finishing"
+            return
+        }
+        if (PhoneBattery.rejectRecording(this)) {
             backupStatus.value = PhoneBattery.recordingBlocked
             return
         }
-        if (!RecordingController.isRecordingOrStarting && PhoneStorageFeedback.rejectRecording(this)) {
+        if (PhoneStorageFeedback.rejectRecording(this)) {
             backupStatus.value = DeviceStorage.retry
             return
         }
@@ -1167,6 +1185,7 @@ class MainActivity : ComponentActivity() {
                 "Cloud update from ${revision.deviceName} must be resolved before recording"
             return
         }
+        pendingTopicRecordingRequest = null
         TopicLibraryRepository.setPendingRecordingGroup(this, groupId, index)
         val result = RecordingController.startTopic(this)
         if (!result.contains("requested", ignoreCase = true)) {
@@ -1219,9 +1238,11 @@ class MainActivity : ComponentActivity() {
 
     private fun stopTopicRecording() {
         backupStatus.value = RecordingController.stop(this)
-        topicRecordingActive.value = false
-        topicRecordingStartedAtElapsedMs.value = null
-        playbackHandler.postDelayed(::refreshSavedNotes, 900L)
+        // Keep the stop control visible until the service confirms capture ended.
+        if (!RecordingController.isRecordingOrStarting && !RecordingController.isFinishingRecording) {
+            topicRecordingActive.value = false
+            topicRecordingStartedAtElapsedMs.value = null
+        }
     }
 
     private fun stopTranscription(note: SavedVoiceNote) {

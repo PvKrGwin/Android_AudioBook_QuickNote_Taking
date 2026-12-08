@@ -13,8 +13,10 @@ import android.os.SystemClock
 import android.os.Bundle
 import android.view.KeyEvent
 import android.service.notification.StatusBarNotification
+import com.praveen.ridernotes.call.CallControlGateway
 import com.praveen.ridernotes.input.ButtonEvent
 import com.praveen.ridernotes.input.ButtonEventStore
+import com.praveen.ridernotes.recording.RecordingController
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -63,8 +65,13 @@ object MediaControlGateway {
 
     @Volatile
     private var voiceNoteContext: VoiceNoteMediaContext? = null
-    @Volatile private var deferredResumeContext: VoiceNoteMediaContext? = null
+    private val resumeHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var pendingVoiceNoteResume: VoiceNoteResume? = null
 
+    private class VoiceNoteResume(val media: VoiceNoteMediaContext, val firstDelayMs: Long) {
+        var nextAttempt = 1
+        var scheduled: Runnable? = null
+    }
 
     fun prepareForVoiceNote(context: Context): VoiceNoteMediaContext {
         val controller = try {
@@ -448,26 +455,40 @@ object MediaControlGateway {
     ) {
         val savedContext = voiceNoteContext
         voiceNoteContext = null
-        if (savedContext?.wasPlaying != true || savedContext.packageName == null) return
-        if (deferForCall) {
-            deferredResumeContext = savedContext
-            return
+        if (savedContext?.wasPlaying == true && savedContext.packageName != null) {
+            pendingVoiceNoteResume?.scheduled?.let { resumeHandler.removeCallbacks(it) }
+            pendingVoiceNoteResume = VoiceNoteResume(savedContext, delayMs)
         }
-
-        val appContext = context.applicationContext
-        val handler = Handler(Looper.getMainLooper())
-        val retryDelays = longArrayOf(delayMs, delayMs + 1_500L, delayMs + 3_000L)
-        retryDelays.forEachIndexed { index, attemptAt ->
-            handler.postDelayed({
-                attemptVoiceNoteResume(
-                    context = appContext,
-                    savedContext = savedContext,
-                    attempt = index + 1,
-                    finalAttempt = index == retryDelays.lastIndex
-                )
-            }, attemptAt)
-        }
+        if (!deferForCall) scheduleVoiceNoteResume(context)
     }
+
+    private fun scheduleVoiceNoteResume(context: Context) {
+        val resume = pendingVoiceNoteResume ?: return
+        if (resume.scheduled != null || recordingBlocksMediaResume()) return
+        val appContext = context.applicationContext
+        val callback = Runnable {
+            if (pendingVoiceNoteResume !== resume) return@Runnable
+            resume.scheduled = null
+            // A new recording can start during the delay after the previous announcement.
+            if (recordingBlocksMediaResume() || CallControlGateway.hasOngoingCall(appContext)) return@Runnable
+            val attempt = resume.nextAttempt
+            val finalAttempt = attempt == 3
+            attemptVoiceNoteResume(appContext, resume.media, attempt, finalAttempt)
+            if (finalAttempt) {
+                pendingVoiceNoteResume = null
+            } else {
+                resume.nextAttempt++
+                scheduleVoiceNoteResume(appContext)
+            }
+        }
+        resume.scheduled = callback
+        resumeHandler.postDelayed(callback, if (resume.nextAttempt == 1) resume.firstDelayMs else 1_500L)
+    }
+
+    private fun recordingBlocksMediaResume(): Boolean =
+        RecordingController.isRecordingOrStarting ||
+            RecordingController.isFinishingRecording ||
+            RecordingController.hasDeferredStart()
 
     private fun attemptVoiceNoteResume(
         context: Context,
@@ -531,10 +552,11 @@ object MediaControlGateway {
     }
 
     fun resumeDeferredAfterCall(context: Context) {
-        val saved = deferredResumeContext ?: return
-        deferredResumeContext = null
-        voiceNoteContext = saved
-        finishVoiceNote(context)
+        scheduleVoiceNoteResume(context)
+    }
+
+    internal fun resumeAfterRecording(context: Context) {
+        scheduleVoiceNoteResume(context)
     }
 
     fun togglePlayPause(context: Context): Result {

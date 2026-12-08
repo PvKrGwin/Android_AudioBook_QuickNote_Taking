@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.cloud
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import org.json.JSONObject
 import java.io.File
@@ -196,36 +197,62 @@ object SyncRevisionStore {
         localDirty: Boolean,
         localParentRevisionId: String?,
         pendingRemoteRevisionId: String? = null
-    ): Boolean = remoteRevisionId == pendingRemoteRevisionId ||
-        (remoteRevisionId != lastSyncedRevisionId &&
-            remoteDeviceId != localDeviceId &&
+    ): Boolean = remoteRevisionId != lastSyncedRevisionId &&
+        remoteDeviceId != localDeviceId &&
+        (remoteRevisionId == pendingRemoteRevisionId ||
             !(localDirty && localParentRevisionId == remoteRevisionId))
 
+    internal fun pendingRemoteForObservedRevision(
+        remote: CloudRevision,
+        pending: CloudRevision?,
+        lastSyncedRevisionId: String?,
+        localDeviceId: String,
+        localDirty: Boolean,
+        localParentRevisionId: String?
+    ): CloudRevision? = remote.takeIf {
+        shouldBlockForRemote(
+            remoteRevisionId = it.revisionId,
+            lastSyncedRevisionId = lastSyncedRevisionId,
+            remoteDeviceId = it.deviceId,
+            localDeviceId = localDeviceId,
+            localDirty = localDirty,
+            localParentRevisionId = localParentRevisionId,
+            pendingRemoteRevisionId = pending?.revisionId
+        )
+    }
+
     @Synchronized
-    internal fun pendingRemoteReview(context: Context, remote: CloudRevision?): CloudRevision? {
+    internal fun pendingRemoteReview(context: Context, remote: CloudRevision?, primaryUri: Uri): CloudRevision? {
         val pending = pendingRemote(context)
-        if (remote == null) return pending
+        if (remote == null || CloudSyncManager.destinationUri(context) != primaryUri) return pending
         val prefs = preferences(context)
         val localParent = prefs.getString(KEY_REVIEWED_REMOTE_PARENT, null)
             ?: prefs.getString(KEY_PENDING_LOCAL, null)?.let(::parse)?.parentRevisionId
-        if (shouldBlockForRemote(
-                remoteRevisionId = remote.revisionId,
-                lastSyncedRevisionId = lastSyncedRevision(context),
-                remoteDeviceId = remote.deviceId,
-                localDeviceId = deviceId(context),
-                localDirty = isDirty(context),
-                localParentRevisionId = localParent,
-                pendingRemoteRevisionId = pending?.revisionId
-            )
-        ) {
-            if (pending != remote) setPendingRemote(context, remote)
-            return remote
-        }
-        return pending
+        val next = pendingRemoteForObservedRevision(
+            remote = remote,
+            pending = pending,
+            lastSyncedRevisionId = lastSyncedRevision(context),
+            localDeviceId = deviceId(context),
+            localDirty = isDirty(context),
+            localParentRevisionId = localParent
+        )
+        if (next != pending) setPendingRemote(context, next)
+        return next
+    }
+
+    @Synchronized
+    internal fun clearRemoteReviewForDestinationChange(context: Context) {
+        preferences(context).edit()
+            .remove(KEY_PENDING_REMOTE)
+            .remove(KEY_REVIEWED_REMOTE_PARENT)
+            .remove(KEY_PENDING_LOCAL)
+            .remove(KEY_LAST_SEEN_CLOUD)
+            .apply()
     }
 
     @Synchronized
     fun acceptRemote(context: Context, revision: CloudRevision) {
+        val resolving = pendingRemote(context)
         preferences(context).edit()
             .putString(KEY_LAST_SYNCED_REVISION, revision.revisionId)
             .putString(KEY_LAST_KNOWN_REVISION, toJson(revision).toString())
@@ -233,7 +260,9 @@ object SyncRevisionStore {
             .putBoolean(KEY_DIRTY, false)
             .remove(KEY_DIRTY_AT)
             .remove(KEY_PENDING_LOCAL)
-            .remove(KEY_PENDING_REMOTE)
+            .apply {
+                if (resolving?.revisionId == revision.revisionId) remove(KEY_PENDING_REMOTE)
+            }
             .remove(KEY_REVIEWED_REMOTE_PARENT)
             .apply()
         CloudSyncManager.updateSyncState(

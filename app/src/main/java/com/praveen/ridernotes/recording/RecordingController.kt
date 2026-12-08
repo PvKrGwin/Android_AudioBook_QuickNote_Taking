@@ -13,9 +13,19 @@ import com.praveen.ridernotes.cloud.CloudSyncManager
 import com.praveen.ridernotes.cloud.SyncRevisionStore
 
 object RecordingController {
+    private enum class State { IDLE, PREPARING, RECORDING, FINISHING }
+
     @Volatile
-    var isRecordingOrStarting: Boolean = false
-        internal set
+    private var state = State.IDLE
+
+    val isRecordingOrStarting: Boolean
+        get() = state == State.PREPARING || state == State.RECORDING
+
+    internal val isMicrophoneRecording: Boolean
+        get() = state == State.RECORDING
+
+    internal val isFinishingRecording: Boolean
+        get() = state == State.FINISHING
 
     @Volatile
     var isExtensionWindowOpen: Boolean = false
@@ -33,6 +43,7 @@ object RecordingController {
 
     fun start(context: Context): String {
         if (isRecordingOrStarting) return "Recording is already active"
+        if (isFinishingRecording) return "Recording is finishing"
         if (PhoneBattery.rejectRecording(context)) return PhoneBattery.recordingBlocked
         if (PhoneStorageFeedback.rejectRecording(context)) return DeviceStorage.retry
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
@@ -41,6 +52,9 @@ object RecordingController {
             return "Microphone permission required"
         }
         if (deferredMediaRecordingStart) {
+            if (SyncRevisionStore.pendingRemote(context) == null) {
+                return resumeDeferredStart(context) ?: "Deferred recording context is no longer available"
+            }
             openRiderNotesForCloudReview(context)
             return "Recording is waiting for the cloud-version review"
         }
@@ -61,6 +75,7 @@ object RecordingController {
 
     fun resumeDeferredStart(context: Context): String? {
         if (!deferredMediaRecordingStart) return null
+        if (state != State.IDLE) return "Recording is already active or finishing"
         if (SyncRevisionStore.pendingRemote(context) != null) {
             return "Resolve the newer cloud version before recording"
         }
@@ -89,9 +104,7 @@ object RecordingController {
         context: Context,
         mediaContext: MediaControlGateway.VoiceNoteMediaContext
     ): String {
-        isRecordingOrStarting = true
-        recordingRequestedAtElapsedMs = SystemClock.elapsedRealtime()
-        RiderRecordTileService.refresh(context)
+        markPreparing(context)
         return try {
             ContextCompat.startForegroundService(
                 context,
@@ -104,8 +117,7 @@ object RecordingController {
                 "Paused ${mediaContext.appName}; linked recording start requested"
             }
         } catch (error: RuntimeException) {
-            isRecordingOrStarting = false
-            recordingRequestedAtElapsedMs = 0L
+            markStopped(context)
             MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
             "Recording could not start: ${error.javaClass.simpleName}"
         }
@@ -113,6 +125,7 @@ object RecordingController {
 
     fun startTopic(context: Context): String {
         if (isRecordingOrStarting) return "Recording is already active"
+        if (isFinishingRecording) return "Recording is finishing"
         if (PhoneBattery.rejectRecording(context)) return PhoneBattery.recordingBlocked
         if (PhoneStorageFeedback.rejectRecording(context)) return DeviceStorage.retry
         pendingCloudRevision(context)?.let {
@@ -122,10 +135,7 @@ object RecordingController {
             PackageManager.PERMISSION_GRANTED
         ) return "Microphone permission required"
 
-        topicRecordingStartedAtElapsedMs = null
-        isRecordingOrStarting = true
-        recordingRequestedAtElapsedMs = SystemClock.elapsedRealtime()
-        RiderRecordTileService.refresh(context)
+        markPreparing(context)
         return try {
             ContextCompat.startForegroundService(
                 context,
@@ -135,8 +145,7 @@ object RecordingController {
             )
             "Topic recording start requested"
         } catch (error: RuntimeException) {
-            isRecordingOrStarting = false
-            recordingRequestedAtElapsedMs = 0L
+            markStopped(context)
             "Recording could not start: ${error.javaClass.simpleName}"
         }
     }
@@ -174,20 +183,25 @@ object RecordingController {
         if (!isRecordingOrStarting) return
         // Route any immediately following remote gesture to call control while
         // the recording service finishes saving and releases the microphone.
-        isRecordingOrStarting = false
-        isExtensionWindowOpen = false
-        recordingRequestedAtElapsedMs = 0L
-        RiderRecordTileService.refresh(context)
-        context.startService(
-            Intent(context, VoiceRecordingService::class.java)
-                .setAction(VoiceRecordingService.ACTION_STOP_FOR_CALL)
-        )
+        val previous = state
+        val extensionWasOpen = isExtensionWindowOpen
+        markFinishing(context)
+        try {
+            context.startService(
+                Intent(context, VoiceRecordingService::class.java)
+                    .setAction(VoiceRecordingService.ACTION_STOP_FOR_CALL)
+            )
+        } catch (_: RuntimeException) {
+            state = previous
+            isExtensionWindowOpen = extensionWasOpen
+            RiderRecordTileService.refresh(context)
+        }
     }
 
     fun stop(context: Context): String {
         if (!isRecordingOrStarting) return "No recording is active"
         val sinceRequest = SystemClock.elapsedRealtime() - recordingRequestedAtElapsedMs
-        if (recordingRequestedAtElapsedMs != 0L && sinceRequest < STARTUP_STOP_GUARD_MS) {
+        if (shouldIgnoreStartupStop(isMicrophoneRecording, recordingRequestedAtElapsedMs, sinceRequest)) {
             return "Recording is still starting; accidental stop ignored"
         }
         RiderRecordTileService.refresh(context)
@@ -198,9 +212,37 @@ object RecordingController {
         return "Recording stop requested"
     }
 
-    internal fun markStopped() {
-        recordingRequestedAtElapsedMs = 0L
+    private fun markPreparing(context: Context) {
+        topicRecordingStartedAtElapsedMs = null
+        recordingRequestedAtElapsedMs = SystemClock.elapsedRealtime()
+        state = State.PREPARING
+        RiderRecordTileService.refresh(context)
     }
+
+    internal fun markMicrophoneStarted() {
+        if (state == State.PREPARING) state = State.RECORDING
+    }
+
+    internal fun markFinishing(context: Context) {
+        state = State.FINISHING
+        isExtensionWindowOpen = false
+        RiderRecordTileService.refresh(context)
+    }
+
+    internal fun markStopped(context: Context) {
+        recordingRequestedAtElapsedMs = 0L
+        topicRecordingStartedAtElapsedMs = null
+        isExtensionWindowOpen = false
+        state = State.IDLE
+        RiderRecordTileService.refresh(context)
+        MediaControlGateway.resumeAfterRecording(context)
+    }
+
+    internal fun shouldIgnoreStartupStop(
+        microphoneRecording: Boolean,
+        requestedAt: Long,
+        elapsed: Long
+    ): Boolean = !microphoneRecording && requestedAt != 0L && elapsed < STARTUP_STOP_GUARD_MS
 
     private fun pendingCloudRevision(context: Context): com.praveen.ridernotes.cloud.CloudRevision? {
         if (!CloudSyncManager.isNetworkReady(context, CloudSyncManager.Mode.ANY_NETWORK)) {

@@ -10,6 +10,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import android.view.SoundEffectConstants
 import android.view.View
 import androidx.annotation.MainThread
 import com.praveen.ridernotes.R
@@ -54,9 +55,13 @@ internal class TapFeedbackOutput(context: Context) {
                 playHapticFallback(view)
             }
         }
-        if (soundEnabled && sampleReady && !RecordingController.isRecordingOrStarting) {
-            runCatching { pool?.play(sampleId, 1f, 1f, 1, 0, 1f) }
-        }
+        if (!soundEnabled || RecordingController.isRecordingOrStarting ||
+            RecordingController.isFinishingRecording
+        ) return
+        val played = sampleReady && runCatching {
+            (pool?.play(sampleId, 1f, 1f, 1, 0, 1f) ?: 0) != 0
+        }.getOrDefault(false)
+        if (!played) view.playSoundEffect(SoundEffectConstants.CLICK)
     }
 
     @MainThread

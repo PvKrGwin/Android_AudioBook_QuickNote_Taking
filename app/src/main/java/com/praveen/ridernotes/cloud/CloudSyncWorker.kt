@@ -18,13 +18,7 @@ class CloudSyncWorker(
         if (CloudSyncManager.mode(applicationContext) == CloudSyncManager.Mode.OFF) {
             return Result.success()
         }
-        if (CloudSyncManager.destinationUri(
-                applicationContext,
-                CloudSyncManager.Destination.PRIMARY
-            ) == null
-        ) {
-            return Result.success()
-        }
+        val primaryUri = CloudSyncManager.destinationUri(applicationContext) ?: return Result.success()
         val destinations = CloudSyncManager.configuredDestinations(applicationContext)
             .map { (destination, uri) ->
                 destination to DocumentFile.fromTreeUri(applicationContext, uri)
@@ -75,9 +69,10 @@ class CloudSyncWorker(
 
         return try {
             val remoteRevision = CloudSyncManager.remoteRevision(applicationContext)
+            if (CloudSyncManager.destinationUri(applicationContext) != primaryUri) return Result.success()
             val lastSynced = SyncRevisionStore.lastSyncedRevision(applicationContext)
             val dirty = SyncRevisionStore.isDirty(applicationContext)
-            SyncRevisionStore.pendingRemoteReview(applicationContext, remoteRevision)?.let {
+            SyncRevisionStore.pendingRemoteReview(applicationContext, remoteRevision, primaryUri)?.let {
                 return pauseForRemoteReview(it)
             }
             if (checkOnly) {
@@ -209,6 +204,7 @@ class CloudSyncWorker(
             } else null
             val localRevision = checkpoint?.let(SyncRevisionStore::revisionInside)
                 ?: SyncRevisionStore.currentOrNextRevision(applicationContext)
+            if (CloudSyncManager.destinationUri(applicationContext) != primaryUri) return Result.success()
             SyncRevisionStore.pendingRemote(applicationContext)?.let { return pauseForRemoteReview(it) }
             val destinationStats = mutableMapOf<CloudSyncManager.Destination, DeltaCloudTransport.Stats>()
             val destinationFailures = mutableMapOf<CloudSyncManager.Destination, Throwable>()

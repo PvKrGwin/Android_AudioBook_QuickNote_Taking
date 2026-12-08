@@ -202,6 +202,9 @@ object CloudSyncManager {
             .putString(KEY_SYNC_STATE, SyncState.RECOMMENDED.name)
             .apply()
         if (previous != uri) {
+            if (destination == Destination.PRIMARY) {
+                SyncRevisionStore.clearRemoteReviewForDestinationChange(context)
+            }
             preferences(context).edit().remove(webUrlKey(destination)).apply()
             clearUploadMarkers(context, destination)
             updateDestinationSyncState(
@@ -221,6 +224,7 @@ object CloudSyncManager {
         context: Context,
         destination: Destination = Destination.PRIMARY
     ) {
+        val previous = destinationUri(context, destination)
         preferences(context).edit()
             .remove(treeUriKey(destination))
             .remove(webUrlKey(destination))
@@ -228,6 +232,9 @@ object CloudSyncManager {
             .remove(destinationMessageKey(destination))
             .remove(destinationUpdatedAtKey(destination))
             .apply()
+        if (destination == Destination.PRIMARY && previous != null) {
+            SyncRevisionStore.clearRemoteReviewForDestinationChange(context)
+        }
         clearUploadMarkers(context, destination)
         if (configuredDestinations(context).isEmpty()) {
             WorkManager.getInstance(context).apply {
@@ -458,14 +465,16 @@ object CloudSyncManager {
                 SyncRevisionStore.parse(reader.readText())
             }
         }.getOrNull()?.also {
-            if (destination == Destination.PRIMARY) {
+            if (destination == Destination.PRIMARY && destinationUri(context) == treeUri) {
                 SyncRevisionStore.rememberCloudRevision(context, it)
             }
         }
     }
 
-    fun inspectRemote(context: Context): CloudRevision? =
-        SyncRevisionStore.pendingRemoteReview(context, remoteRevision(context))
+    fun inspectRemote(context: Context): CloudRevision? {
+        val primaryUri = destinationUri(context) ?: return null
+        return SyncRevisionStore.pendingRemoteReview(context, remoteRevision(context), primaryUri)
+    }
 
     fun hasRemoteFullBackup(
         context: Context,
