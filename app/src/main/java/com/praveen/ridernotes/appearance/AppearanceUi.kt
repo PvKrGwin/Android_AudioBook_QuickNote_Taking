@@ -36,6 +36,11 @@ private val LocalThemeArtworkActive = staticCompositionLocalOf { false }
 fun MobileAppearance(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val preferences = remember(context.applicationContext) { ReadingPreferences(context) }
+    val tapOutput = remember(context.applicationContext) { TapFeedbackOutput(context.applicationContext) }
+    DisposableEffect(tapOutput) {
+        tapOutput.preload()
+        onDispose { tapOutput.close() }
+    }
     val settings = preferences.settings
     val theme = MobileThemeCatalog.find(settings.themeId)
     val revision = remember { mutableLongStateOf(0L) }
@@ -69,6 +74,7 @@ fun MobileAppearance(content: @Composable () -> Unit) {
     )
     CompositionLocalProvider(
         LocalReadingPreferences provides preferences,
+        LocalTapFeedbackOutput provides tapOutput,
         LocalArtworkRevision provides revision,
         LocalThemeArtworkActive provides theme.hasArtwork
     ) {
@@ -342,6 +348,9 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                     onValueChange = { value -> controller.update { it.copy(artworkStrength = value) } })
                 Text("Background is always dimmed for contrast. Notes and controls use protective surfaces.",
                     style = MaterialTheme.typography.bodySmall)
+                ToggleChoice("Tap sound", settings.tapSound) { enabled ->
+                    controller.update { it.copy(tapSound = enabled) }
+                }
                 OutlinedButton(enabled = !importing, onClick = { picker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (importing) "Importing…" else "Use my painting / image")
                 }

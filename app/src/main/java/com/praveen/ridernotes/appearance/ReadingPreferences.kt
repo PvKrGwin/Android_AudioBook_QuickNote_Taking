@@ -33,7 +33,8 @@ data class ReadingSettings(
     val showTimestamp: Boolean = true,
     val themeId: String = "soft-dark",
     val artworkStrength: Float = .60f,
-    val startTab: Int = 1
+    val startTab: Int = 1,
+    val tapSound: Boolean = true
 ) {
     fun sanitized(): ReadingSettings = copy(
         artworkStrength = artworkStrength.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: .60f,
@@ -60,7 +61,8 @@ class ReadingPreferences(context: Context) {
         showTimestamp = prefs.getBoolean("timestamp", true),
         themeId = prefs.getString("theme", "soft-dark") ?: "soft-dark",
         artworkStrength = prefs.getFloat("artwork", .60f),
-        startTab = prefs.getInt("start_tab", 1)
+        startTab = prefs.getInt("start_tab", 1),
+        tapSound = prefs.getBoolean("tap_sound", true)
     ).sanitized())
         private set
 
@@ -73,7 +75,8 @@ class ReadingPreferences(context: Context) {
             .putBoolean("notes_grouped", next.notesGrouped).putString("note_order", next.noteOrder.name)
             .putBoolean("preview", next.showPreview).putBoolean("source", next.showSource)
             .putBoolean("timestamp", next.showTimestamp).putString("theme", next.themeId)
-            .putFloat("artwork", next.artworkStrength).putInt("start_tab", next.startTab).apply()
+            .putFloat("artwork", next.artworkStrength).putInt("start_tab", next.startTab)
+            .putBoolean("tap_sound", next.tapSound).apply()
     }
 
     fun expandedTopicIds(): Set<String> = prefs.getStringSet("expanded_topics", emptySet()).orEmpty().toSet()

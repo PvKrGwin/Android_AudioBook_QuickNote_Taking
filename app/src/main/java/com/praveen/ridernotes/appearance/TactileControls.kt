@@ -1,9 +1,6 @@
 package com.praveen.ridernotes.appearance
 
 import android.animation.ValueAnimator
-import android.view.HapticFeedbackConstants
-import android.view.SoundEffectConstants
-import android.view.View
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
@@ -32,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
@@ -48,22 +46,29 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+internal val LocalTapFeedbackOutput = staticCompositionLocalOf<TapFeedbackOutput> {
+    error("Tap feedback must be provided by the mobile appearance theme")
+}
+
 @Composable
 internal fun rememberTactileFeedback(): TactileFeedback {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-    return remember(view, scope) { TactileFeedback(view, scope) }
+    val output = LocalTapFeedbackOutput.current
+    val preferences = LocalReadingPreferences.current
+    return remember(view, scope, output, preferences) {
+        TactileFeedback(scope) { output.play(view, preferences.settings.tapSound) }
+    }
 }
 
 /** Reuses the control's interaction source, leaving gesture handling to the control itself. */
-internal class TactileFeedback(private val view: View, private val scope: CoroutineScope) {
+internal class TactileFeedback(private val scope: CoroutineScope, private val onTap: () -> Unit) {
     val interactionSource = MutableInteractionSource()
     private val sweep = Animatable(1f)
     private var sweepJob: Job? = null
 
     fun activate(action: () -> Unit) {
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        view.playSoundEffect(SoundEffectConstants.CLICK)
+        onTap()
         if (ValueAnimator.areAnimatorsEnabled()) {
             sweepJob?.cancel()
             sweepJob = scope.launch {

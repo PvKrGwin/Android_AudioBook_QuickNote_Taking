@@ -10,6 +10,7 @@ import com.praveen.ridernotes.appearance.TactileTextButton as TextButton
 import com.praveen.ridernotes.common.TopicLink
 import com.praveen.ridernotes.recording.PhoneBattery
 
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.SystemClock
@@ -55,6 +56,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -78,7 +80,9 @@ import androidx.core.content.FileProvider
 import com.praveen.ridernotes.recording.PlaybackHighlightedTranscript
 import com.praveen.ridernotes.recording.SavedVoiceNote
 import com.praveen.ridernotes.cloud.PhoneMediaStorage
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -111,6 +115,8 @@ fun TopicLibraryScreen(
     var showTopicsDisplay by remember { mutableStateOf(false) }
     if (showTopicsDisplay) ReadingOptionsDialog(notes = false) { showTopicsDisplay = false }
     val mediaScope = rememberCoroutineScope()
+    val folderSelection = rememberTopicSelection()
+    val cloudReadOnly by rememberUpdatedState(readOnly)
     var mediaMessage by remember { mutableStateOf<String?>(null) }
     var pinVersion by remember { mutableIntStateOf(0) }
     LaunchedEffect(mediaMessage) {
@@ -121,6 +127,12 @@ fun TopicLibraryScreen(
     }
     var library by remember { mutableStateOf(TopicLibraryRepository.load(context)) }
     var currentGroupId by remember { mutableStateOf<String?>(null) }
+    fun currentFolderId(): String? =
+        currentGroupId?.takeIf { id -> library.groups.any { it.id == id } }
+    fun isCurrentChild(group: TopicGroup): Boolean {
+        val parentId = currentFolderId()
+        return library.groups.any { it.id == group.id && it.parentId == parentId }
+    }
     var dialog by remember { mutableStateOf<String?>(null) }
     var inputTitle by remember { mutableStateOf("") }
     var inputBody by remember { mutableStateOf("") }
@@ -238,6 +250,10 @@ fun TopicLibraryScreen(
     }
 
     val currentGroup = library.groups.firstOrNull { it.id == currentGroupId }
+    LaunchedEffect(currentGroupId, currentGroup?.id) {
+        // A refresh can remove the open folder. Continue browsing from the root.
+        if (currentGroupId != null && currentFolderId() == null) currentGroupId = null
+    }
     val itemById = library.items.associateBy { it.id }
     val matchingPlacements = library.placements.filter { placement ->
         val item = itemById[placement.itemId]
@@ -259,16 +275,16 @@ fun TopicLibraryScreen(
     }
     val filtering = filterColor != null || filterStarred || searchQuery.isNotBlank()
     val childGroups = library.groups
-        .filter { it.parentId == currentGroupId && (!filtering || it.id in relevantGroupIds) }
+        .filter { it.parentId == currentGroup?.id && (!filtering || it.id in relevantGroupIds) }
         .sortedBy { it.order }
-    val allCurrentPlacements = currentGroupId?.let { id ->
+    val allCurrentPlacements = currentGroup?.id?.let { id ->
         library.placements.filter { it.groupId == id }.sortedBy { it.order }
     }.orEmpty()
     val placements = if (searchQuery.isNotBlank()) {
         matchingPlacements.sortedByDescending { placement ->
             itemById[placement.itemId]?.createdAt ?: 0L
         }
-    } else currentGroupId?.let { id ->
+    } else currentGroup?.id?.let { id ->
         matchingPlacements.filter { it.groupId == id }.sortedBy { it.order }
     }.orEmpty()
 
@@ -525,40 +541,74 @@ fun TopicLibraryScreen(
         )
     }
     actionPlacement?.let { placement ->
+        val selection = rememberTopicSelection()
+        fun selectOption(action: () -> Unit = {}): () -> Unit = {
+            selection.afterFeedback {
+                if (!cloudReadOnly && actionPlacement?.id == placement.id) {
+                    actionPlacement = null
+                    action()
+                }
+            }
+        }
         val pointIndex = allCurrentPlacements.indexOfFirst { it.id == placement.id }
         val actionItem = itemById[placement.itemId]
         val originalNote = actionItem?.target?.let { target ->
             savedNotes.firstOrNull { it.audioFile.name == target && !it.topicOnly }
         }
-        AlertDialog(onDismissRequest = { actionPlacement = null }, title = { Text("Point options") }, text = {
+        AlertDialog(onDismissRequest = {
+            selection.cancel()
+            actionPlacement = null
+        }, title = { Text("Point options") }, text = {
             Column(
                 modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())
             ) {
-                TextButton(onClick = { TopicLibraryRepository.setImportant(context, placement.id, !placement.important); actionPlacement = null; refresh() }) {
+                TextButton(onClick = selectOption {
+                    TopicLibraryRepository.setImportant(context, placement.id, !placement.important)
+                    refresh()
+                }) {
                     Text(if (placement.important) "Remove important star" else "Mark as important")
                 }
-                TextButton(onClick = { colorPlacement = placement; actionPlacement = null }) { Text("Set colour") }
-                TextButton(onClick = { TopicLibraryRepository.move(context, placement.id, -1); actionPlacement = null; refresh() }) { Text("Move up") }
-                TextButton(onClick = { TopicLibraryRepository.move(context, placement.id, 1); actionPlacement = null; refresh() }) { Text("Move down") }
-                TextButton(onClick = { insertionIndex = pointIndex + 1; editBody = TextFieldValue(""); dialog = "text"; actionPlacement = null }) { Text("Insert text after this point") }
-                TextButton(onClick = { insertionIndex = pointIndex + 1; dialog = "link"; actionPlacement = null }) { Text("Insert web link after this point") }
-                TextButton(onClick = {
-                    actionPlacement = null
+                TextButton(onClick = selectOption { colorPlacement = placement }) { Text("Set colour") }
+                TextButton(onClick = selectOption {
+                    TopicLibraryRepository.move(context, placement.id, -1)
+                    refresh()
+                }) { Text("Move up") }
+                TextButton(onClick = selectOption {
+                    TopicLibraryRepository.move(context, placement.id, 1)
+                    refresh()
+                }) { Text("Move down") }
+                TextButton(onClick = selectOption {
+                    insertionIndex = pointIndex + 1
+                    editBody = TextFieldValue("")
+                    dialog = "text"
+                }) { Text("Insert text after this point") }
+                TextButton(onClick = selectOption {
+                    insertionIndex = pointIndex + 1
+                    dialog = "link"
+                }) { Text("Insert web link after this point") }
+                TextButton(onClick = selectOption {
                     if (!PhoneBattery.rejectAttachment(context)) {
                         insertionIndex = pointIndex + 1
                         inputNotes = ""
                         dialog = "attachmentNote"
                     }
                 }) { Text("Insert file after this point") }
-                TextButton(onClick = { insertionIndex = pointIndex + 1; dialog = "recordings"; actionPlacement = null }) { Text("Insert existing recording after this point") }
-                TextButton(onClick = { onStartRecording(placement.groupId, pointIndex + 1); actionPlacement = null }) { Text("Record after this point") }
+                TextButton(onClick = selectOption {
+                    insertionIndex = pointIndex + 1
+                    dialog = "recordings"
+                }) { Text("Insert existing recording after this point") }
                 TextButton(onClick = {
+                    if (!selection.isPending && !cloudReadOnly && actionPlacement?.id == placement.id) {
+                        onStartRecording(placement.groupId, pointIndex + 1)
+                        actionPlacement = null
+                    }
+                }) { Text("Record after this point") }
+                TextButton(onClick = selectOption {
                     linkPickerGroupId = null
                     linkItemId = placement.itemId
-                    actionPlacement = null
                 }) { Text("Link this point to another group") }
-                TextButton(onClick = {
-                    val editable = actionItem ?: return@TextButton
+                TextButton(enabled = actionItem != null, onClick = selectOption {
+                    val editable = actionItem ?: return@selectOption
                     editingItemId = editable.id
                     editTitle = editable.title
                     editUrl = editable.target.takeIf { editable.type == TopicLibraryRepository.TYPE_LINK }.orEmpty()
@@ -567,7 +617,6 @@ fun TopicLibraryScreen(
                     editBody = TopicRichText.decode(body, editable.richText)
                     editBold = false; editItalic = false; editUnderline = false; editStrike = false
                     editBullets = false; editFont = null; editTextColor = Color.Unspecified
-                    actionPlacement = null
                 }) {
                     Text(
                         when (actionItem?.type) {
@@ -579,18 +628,16 @@ fun TopicLibraryScreen(
                 }
                 TextButton(
                     enabled = originalNote != null,
-                    onClick = {
+                    onClick = selectOption {
                         originalNote?.let(onGoToOriginalNote)
-                        actionPlacement = null
                     }
                 ) { Text("Go to original note") }
                 val deletesTopicRecording = TopicLibraryRepository.willDeleteTopicRecording(
                     context,
                     placement.id
                 )
-                TextButton(onClick = {
+                TextButton(onClick = selectOption {
                     pendingPointDeleteIds = setOf(placement.id)
-                    actionPlacement = null
                 }) {
                     Text(
                         if (deletesTopicRecording) {
@@ -601,7 +648,7 @@ fun TopicLibraryScreen(
                     )
                 }
             }
-        }, confirmButton = { TextButton(onClick = { actionPlacement = null }) { Text("Close") } })
+        }, confirmButton = { TextButton(onClick = selectOption()) { Text("Close") } })
     }
     colorPlacement?.let { placement ->
         AlertDialog(
@@ -630,24 +677,34 @@ fun TopicLibraryScreen(
         )
     }
     groupActionTarget?.let { group ->
+        val selection = rememberTopicSelection()
+        fun selectOption(action: () -> Unit = {}): () -> Unit = {
+            selection.afterFeedback {
+                if (!cloudReadOnly && groupActionTarget?.id == group.id) {
+                    groupActionTarget = null
+                    action()
+                }
+            }
+        }
         AlertDialog(
-            onDismissRequest = { groupActionTarget = null },
+            onDismissRequest = {
+                selection.cancel()
+                groupActionTarget = null
+            },
             title = { Text(group.name) },
             text = { Text("Choose a folder action") },
             confirmButton = {
-                TextButton(onClick = {
-                    groupActionTarget = null
+                TextButton(onClick = selectOption {
                     renameGroupTarget = group
                     renameGroupName = group.name
                 }) { Text("Rename") }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = {
-                        groupActionTarget = null
+                    TextButton(onClick = selectOption {
                         deleteGroupTarget = group
                     }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                    TextButton(onClick = { groupActionTarget = null }) { Text("Cancel") }
+                    TextButton(onClick = selectOption()) { Text("Cancel") }
                 }
             }
         )
@@ -729,14 +786,22 @@ fun TopicLibraryScreen(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            if (currentGroup != null) ReadingAction("←", onClick = { currentGroupId = currentGroup.parentId }, description = "Back to parent folder")
+            if (currentGroup != null) ReadingAction("←", onClick = {
+                folderSelection.afterFeedback {
+                    if (currentGroupId == currentGroup.id) currentGroupId = currentGroup.parentId
+                }
+            }, description = "Back to parent folder")
             Text(
                 currentGroup?.let { groupPath(library, it) } ?: "Topic groups",
                 fontSize = folderFont, fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis
             )
-            ReadingAction("View", onClick = { showTopicsDisplay = true })
-            ReadingAction(if (toolsExpanded) "Tools ▴" else "Tools ▾", onClick = { toolsExpanded = !toolsExpanded })
+            ReadingAction("View", onClick = {
+                folderSelection.afterFeedback { showTopicsDisplay = true }
+            })
+            ReadingAction(if (toolsExpanded) "Tools ▴" else "Tools ▾", onClick = {
+                folderSelection.afterFeedback { toolsExpanded = !toolsExpanded }
+            })
         }
         if (!toolsExpanded && (selectedPlacementIds.isNotEmpty() || filtering || searchQuery.isNotBlank())) {
             Text(
@@ -750,8 +815,23 @@ fun TopicLibraryScreen(
             )
         }
         if (toolsExpanded) {
+            val selection = rememberTopicSelection()
+            fun selectTool(requiresWrite: Boolean = false, action: () -> Unit = {}): () -> Unit = {
+                selection.afterFeedback {
+                    if (toolsExpanded && (!requiresWrite || !cloudReadOnly)) {
+                        toolsExpanded = false
+                        action()
+                    }
+                }
+            }
+            fun useTool(action: () -> Unit): () -> Unit = {
+                if (!selection.isPending && toolsExpanded) action()
+            }
             AlertDialog(
-                onDismissRequest = { toolsExpanded = false },
+                onDismissRequest = {
+                    selection.cancel()
+                    toolsExpanded = false
+                },
                 title = { Text("Topic tools") },
                 text = {
                 Column(
@@ -759,15 +839,13 @@ fun TopicLibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        ReadingAction("Expand all", onClick = {
+                        ReadingAction("Expand all", onClick = selectTool {
                             expandedPlacements = expandedPlacements + placements.map { it.id }
                             collapsedDetailedPlacements = collapsedDetailedPlacements - placements.map { it.id }.toSet()
-                            toolsExpanded = false
                         })
-                        ReadingAction("Collapse all", onClick = {
+                        ReadingAction("Collapse all", onClick = selectTool {
                             expandedPlacements = expandedPlacements - placements.map { it.id }.toSet()
                             collapsedDetailedPlacements = collapsedDetailedPlacements + placements.map { it.id }
-                            toolsExpanded = false
                         })
                     }
                     OutlinedTextField(
@@ -778,43 +856,49 @@ fun TopicLibraryScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(enabled = !readOnly, onClick = { toolsExpanded = false; inputTitle = ""; dialog = "group" }) {
+                        Button(enabled = !readOnly, onClick = selectTool(requiresWrite = true) {
+                            inputTitle = ""
+                            dialog = "group"
+                        }) {
                             Text(if (currentGroup == null) "+ Group" else "+ Subgroup", fontSize = 11.sp)
                         }
-                        OutlinedButton(onClick = { onRefreshNotes(); refresh() }) {
+                        OutlinedButton(onClick = useTool { onRefreshNotes(); refresh() }) {
                             Text("Refresh", fontSize = 11.sp)
                         }
                         if (currentGroup == null) {
-                            OutlinedButton(enabled = !readOnly, onClick = { toolsExpanded = false; restorePicker.launch(arrayOf("application/zip", "application/octet-stream")) }) {
+                            OutlinedButton(enabled = !readOnly, onClick = selectTool(requiresWrite = true) {
+                                restorePicker.launch(arrayOf("application/zip", "application/octet-stream"))
+                            }) {
                                 Text("Restore backup", fontSize = 11.sp)
                             }
                         } else {
-                            OutlinedButton(enabled = !readOnly, onClick = { toolsExpanded = false; addMenuExpanded = true }) {
+                            OutlinedButton(enabled = !readOnly, onClick = selectTool(requiresWrite = true) { addMenuExpanded = true }) {
                                 Text("＋ Add point", fontSize = 11.sp)
                             }
                         }
                     }
                     if (currentGroup != null) {
-                        OutlinedButton(enabled = !readOnly, onClick = {
-                            toolsExpanded = false
-                            renameGroupTarget = currentGroup
-                            renameGroupName = currentGroup.name
+                        OutlinedButton(enabled = !readOnly, onClick = selectTool(requiresWrite = true) {
+                            if (currentFolderId() == currentGroup.id) {
+                                renameGroupTarget = currentGroup
+                                renameGroupName = currentGroup.name
+                            }
                         }) {
                             Text("Rename folder", fontSize = 11.sp)
                         }
-                        TextButton(enabled = !readOnly, onClick = { toolsExpanded = false; legendExpanded = true }) {
+                        TextButton(enabled = !readOnly, onClick = selectTool(requiresWrite = true) { legendExpanded = true }) {
                             Text("🎨 Legend", fontSize = 11.sp)
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = { toolsExpanded = false; showFilterColorDialog = true }) {
+                        OutlinedButton(onClick = selectTool { showFilterColorDialog = true }) {
                             Text(
                                 filterColor?.let { "🎨 ${it.lowercase().replaceFirstChar { value -> value.uppercase() }}" }
                                     ?: "🎨 Filter colour",
                                 fontSize = 11.sp
                             )
                         }
-                        OutlinedButton(onClick = {
+                        OutlinedButton(onClick = useTool {
                             filterStarred = !filterStarred
                             currentGroupId = null
                         }) {
@@ -822,7 +906,7 @@ fun TopicLibraryScreen(
                         }
                     }
                     if (filtering) {
-                        TextButton(onClick = {
+                        TextButton(onClick = useTool {
                             filterColor = null
                             filterStarred = false
                             currentGroupId = null
@@ -845,21 +929,21 @@ fun TopicLibraryScreen(
                         ) {
                             OutlinedButton(
                                 enabled = placements.isNotEmpty() && selectedPlacementIds.size != placements.size,
-                                onClick = { selectedPlacementIds = placements.mapTo(mutableSetOf()) { it.id } }
+                                onClick = useTool { selectedPlacementIds = placements.mapTo(mutableSetOf()) { it.id } }
                             ) { Text("Select all", fontSize = 11.sp) }
                             OutlinedButton(
                                 enabled = selectedPlacementIds.isNotEmpty(),
-                                onClick = { selectedPlacementIds = emptySet() }
+                                onClick = useTool { selectedPlacementIds = emptySet() }
                             ) { Text("Clear", fontSize = 11.sp) }
                             Button(
                                 enabled = !readOnly && selectedPlacementIds.isNotEmpty(),
-                                onClick = { toolsExpanded = false; pendingPointDeleteIds = selectedPlacementIds }
+                                onClick = selectTool(requiresWrite = true) { pendingPointDeleteIds = selectedPlacementIds }
                             ) { Text("Delete selected", fontSize = 11.sp) }
                         }
                     }
                 }
                 },
-                confirmButton = { TextButton(onClick = { toolsExpanded = false }) { Text("Done") } }
+                confirmButton = { TextButton(onClick = selectTool()) { Text("Done") } }
             )
         }
         if (currentGroup != null && isRecording) {
@@ -894,13 +978,27 @@ fun TopicLibraryScreen(
             mediaMessage?.let { message -> item { Text(message, style = MaterialTheme.typography.bodySmall) } }
             items(childGroups, key = { "group-${it.id}" }) { group ->
                 val feedback = rememberTactileFeedback()
+                val openFolderOptions = {
+                    folderSelection.afterFeedback {
+                        if (!cloudReadOnly && isCurrentChild(group)) groupActionTarget = group
+                    }
+                }
                 Card(
                     modifier = Modifier.fillMaxWidth()
                         .combinedClickable(
                             indication = LocalIndication.current,
                             interactionSource = feedback.interactionSource,
-                            onClick = { feedback.activate { currentGroupId = group.id } },
-                            onLongClick = { if (!readOnly) groupActionTarget = group }
+                            onClick = {
+                                if (!folderSelection.isPending) feedback.activate {
+                                    folderSelection.afterFeedback {
+                                        if (isCurrentChild(group)) currentGroupId = group.id
+                                    }
+                                }
+                            },
+                            onLongClick = if (readOnly) null else ({
+                                if (!folderSelection.isPending) feedback.activate(openFolderOptions)
+                            }),
+                            hapticFeedbackEnabled = false
                         )
                         .then(feedback.motion(cardShape, pressedScale = .985f)),
                     shape = cardShape,
@@ -911,7 +1009,7 @@ fun TopicLibraryScreen(
                         verticalAlignment = Alignment.CenterVertically) {
                         Text("📁  ${group.name}", fontWeight = FontWeight.Bold, fontSize = folderFont,
                             modifier = Modifier.weight(1f).padding(vertical = 10.dp), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        if (!readOnly) ReadingAction("⋮", onClick = { groupActionTarget = group }, description = "Folder options")
+                        if (!readOnly) ReadingAction("⋮", onClick = openFolderOptions, description = "Folder options")
                         else Text("›", fontSize = 18.sp)
                     }
                 }
@@ -935,13 +1033,22 @@ fun TopicLibraryScreen(
                 if (searchQuery.isNotBlank()) {
                     val group = library.groups.firstOrNull { it.id == placement.groupId }
                     TextButton(onClick = {
-                        currentGroupId = placement.groupId
-                        searchQuery = ""
+                        folderSelection.afterFeedback {
+                            currentGroupId = placement.groupId
+                            searchQuery = ""
+                        }
                     }) {
                         Text("Go to folder: ${group?.let { groupPath(library, it) }.orEmpty()}", fontSize = 11.sp)
                     }
                 }
                 val feedback = rememberTactileFeedback()
+                val openPointOptions = {
+                    folderSelection.afterFeedback {
+                        if (!cloudReadOnly && library.placements.any { it.id == placement.id }) {
+                            actionPlacement = placement
+                        }
+                    }
+                }
                 Card(
                     shape = cardShape,
                     colors = CardDefaults.cardColors(
@@ -954,7 +1061,10 @@ fun TopicLibraryScreen(
                             indication = LocalIndication.current,
                             interactionSource = feedback.interactionSource,
                             onClick = { feedback.activate { toggleExpanded(placement.id, expanded) } },
-                            onLongClick = { if (!readOnly) actionPlacement = placement }
+                            onLongClick = if (readOnly) null else ({
+                                if (!folderSelection.isPending) feedback.activate(openPointOptions)
+                            }),
+                            hapticFeedbackEnabled = false
                         )
                         .then(feedback.motion(cardShape, pressedScale = .985f))
                 ) {
@@ -986,7 +1096,7 @@ fun TopicLibraryScreen(
                             ReadingAction(if (expanded) "▴" else "▾", onClick = {
                                 toggleExpanded(placement.id, expanded)
                             })
-                            if (!readOnly) ReadingAction("⋮", onClick = { actionPlacement = placement }, description = "Topic point options")
+                            if (!readOnly) ReadingAction("⋮", onClick = openPointOptions, description = "Topic point options")
                         }
                         if (!expanded && mode != ReadingMode.COMPACT && item.type == TopicLibraryRepository.TYPE_TEXT) {
                             item.text?.takeIf { it.isNotBlank() }?.let {
@@ -1180,6 +1290,34 @@ fun TopicLibraryScreen(
             },
             confirmButton = { TextButton(onClick = { legendExpanded = false }) { Text("Close") } }
         )
+    }
+}
+
+@Composable
+private fun rememberTopicSelection(): TopicSelection {
+    val scope = rememberCoroutineScope()
+    return remember(scope) { TopicSelection(scope) }
+}
+
+private class TopicSelection(private val scope: CoroutineScope) {
+    private var pending: Job? = null
+    val isPending: Boolean get() = pending?.isActive == true
+
+    fun afterFeedback(action: () -> Unit) {
+        if (isPending) return
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            action()
+            return
+        }
+        // Keep a row or dialog on screen long enough for its tap feedback to draw.
+        pending = scope.launch {
+            delay(120)
+            action()
+        }
+    }
+
+    fun cancel() {
+        pending?.cancel()
     }
 }
 
