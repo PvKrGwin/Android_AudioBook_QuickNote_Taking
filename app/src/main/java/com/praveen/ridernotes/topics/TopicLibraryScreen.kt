@@ -2,6 +2,10 @@ package com.praveen.ridernotes.topics
 
 import com.praveen.ridernotes.recording.PhoneStorageFeedback
 import com.praveen.ridernotes.appearance.*
+import com.praveen.ridernotes.appearance.TactileButton as Button
+import com.praveen.ridernotes.appearance.TactileCheckbox as Checkbox
+import com.praveen.ridernotes.appearance.TactileOutlinedButton as OutlinedButton
+import com.praveen.ridernotes.appearance.TactileTextButton as TextButton
 
 import com.praveen.ridernotes.common.TopicLink
 import com.praveen.ridernotes.recording.PhoneBattery
@@ -14,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.combinedClickable
@@ -33,20 +38,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -888,12 +889,21 @@ fun TopicLibraryScreen(
             }
         }
         restoreStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        val cardShape = CardDefaults.shape
         LazyColumn(verticalArrangement = Arrangement.spacedBy(mode.gap.dp), modifier = Modifier.fillMaxSize()) {
             mediaMessage?.let { message -> item { Text(message, style = MaterialTheme.typography.bodySmall) } }
             items(childGroups, key = { "group-${it.id}" }) { group ->
+                val feedback = rememberTactileFeedback()
                 Card(
-                    modifier = Modifier.fillMaxWidth().combinedClickable(
-                        onClick = { currentGroupId = group.id }, onLongClick = { if (!readOnly) groupActionTarget = group }),
+                    modifier = Modifier.fillMaxWidth()
+                        .combinedClickable(
+                            indication = LocalIndication.current,
+                            interactionSource = feedback.interactionSource,
+                            onClick = { feedback.activate { currentGroupId = group.id } },
+                            onLongClick = { if (!readOnly) groupActionTarget = group }
+                        )
+                        .then(feedback.motion(cardShape, pressedScale = .985f)),
+                    shape = cardShape,
                     colors = CardDefaults.cardColors(containerColor = readingCardColor(), contentColor = MaterialTheme.colorScheme.onSurface),
                     border = if (mode == ReadingMode.COMPACT) null else readingBorder()
                 ) {
@@ -931,16 +941,23 @@ fun TopicLibraryScreen(
                         Text("Go to folder: ${group?.let { groupPath(library, it) }.orEmpty()}", fontSize = 11.sp)
                     }
                 }
+                val feedback = rememberTactileFeedback()
                 Card(
+                    shape = cardShape,
                     colors = CardDefaults.cardColors(
                         containerColor = topicCardColor(placement.color),
                         contentColor = MaterialTheme.colorScheme.onSurface
                     ),
                     border = if (mode == ReadingMode.COMPACT) null else readingBorder(),
-                    modifier = Modifier.fillMaxWidth().combinedClickable(
-                    onClick = { toggleExpanded(placement.id, expanded) },
-                    onLongClick = { if (!readOnly) actionPlacement = placement }
-                )) {
+                    modifier = Modifier.fillMaxWidth()
+                        .combinedClickable(
+                            indication = LocalIndication.current,
+                            interactionSource = feedback.interactionSource,
+                            onClick = { feedback.activate { toggleExpanded(placement.id, expanded) } },
+                            onLongClick = { if (!readOnly) actionPlacement = placement }
+                        )
+                        .then(feedback.motion(cardShape, pressedScale = .985f))
+                ) {
                     Column(Modifier.padding(horizontal = mode.padding.dp, vertical = (mode.padding / 2).dp),
                         verticalArrangement = Arrangement.spacedBy(mode.gap.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1312,12 +1329,16 @@ private fun MobileRichTextField(
             Color(0xFF2E7D32),
             Color(0xFF6A1B9A)
         ).forEach { color ->
+            val feedback = rememberTactileFeedback()
             Surface(
                 onClick = {
-                    textColor = color
-                    onValueChange(TopicRichText.apply(value, SpanStyle(color = color)))
+                    feedback.activate {
+                        textColor = color
+                        onValueChange(TopicRichText.apply(value, SpanStyle(color = color)))
+                    }
                 },
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(32.dp).then(feedback.motion(CircleShape)),
+                interactionSource = feedback.interactionSource,
                 shape = CircleShape,
                 color = color,
                 border = BorderStroke(2.dp, Color.White)

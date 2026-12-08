@@ -45,6 +45,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -66,9 +67,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -1743,7 +1742,7 @@ private fun DetectorScreen(
         AlertDialog(onDismissRequest = { showFullBackupStatus = false },
             title = { Text("Backup status") },
             text = { Text(backupStatus.value, modifier = Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { showFullBackupStatus = false }) { Text("Close") } })
+            confirmButton = { TactileTextButton(onClick = { showFullBackupStatus = false }) { Text("Close") } })
     }
     LaunchedEffect(selectedTab.value) {
         readingPreferences.update { it.copy(startTab = selectedTab.value) }
@@ -2075,7 +2074,7 @@ private fun DetectorScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (currentFolder != null) {
-                        Button(
+                        TactileButton(
                             enabled = !cloudWriteLocked,
                             onClick = {
                                 TopicLibraryRepository.addRecording(
@@ -2098,7 +2097,7 @@ private fun DetectorScreen(
                             label = { Text(if (currentFolder == null) "New main folder" else "New subfolder") }
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(enabled = !cloudWriteLocked && folderNameAvailable, onClick = {
+                            TactileButton(enabled = !cloudWriteLocked && folderNameAvailable, onClick = {
                                 if (topicPickerNewFolderName.value.isNotBlank()) {
                                     val created = TopicLibraryRepository.createGroup(
                                         context,
@@ -2111,7 +2110,7 @@ private fun DetectorScreen(
                                     topicPickerCreatingFolder.value = false
                                 }
                             }) { Text("Create") }
-                            TextButton(onClick = { topicPickerCreatingFolder.value = false }) {
+                            TactileTextButton(onClick = { topicPickerCreatingFolder.value = false }) {
                                 Text("Cancel")
                             }
                         }
@@ -2122,13 +2121,13 @@ private fun DetectorScreen(
                             )
                         }
                     } else {
-                        TextButton(enabled = !cloudWriteLocked, onClick = { topicPickerCreatingFolder.value = true }) {
+                        TactileTextButton(enabled = !cloudWriteLocked, onClick = { topicPickerCreatingFolder.value = true }) {
                             Text(if (currentFolder == null) "+ New main folder" else "+ New subfolder")
                         }
                     }
                     LazyColumn {
                         items(visibleFolders, key = { it.id }) { group ->
-                            TextButton(
+                            TactileTextButton(
                                 onClick = { topicPickerGroupId.value = group.id },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("📁 ${group.name}") }
@@ -2137,11 +2136,11 @@ private fun DetectorScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { addToTopicNote.value = null }) { Text("Cancel") }
+                TactileTextButton(onClick = { addToTopicNote.value = null }) { Text("Cancel") }
             },
             dismissButton = {
                 if (currentFolder != null) {
-                    TextButton(onClick = { topicPickerGroupId.value = currentFolder.parentId }) {
+                    TactileTextButton(onClick = { topicPickerGroupId.value = currentFolder.parentId }) {
                         Text("← Back")
                     }
                 }
@@ -2160,7 +2159,7 @@ private fun DetectorScreen(
                 )
             },
             confirmButton = {
-                TextButton(
+                TactileTextButton(
                     enabled = !cloudWriteLocked,
                     onClick = {
                         onDeleteNotes(selectedNotes)
@@ -2172,7 +2171,7 @@ private fun DetectorScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirmation.value = false }) {
+                TactileTextButton(onClick = { showDeleteConfirmation.value = false }) {
                     Text("Cancel")
                 }
             }
@@ -2208,7 +2207,7 @@ private fun DetectorScreen(
             title = { Text("Temporary YouTube links") },
             text = { Text(sharedLinkStatus.value) },
             confirmButton = {
-                TextButton(onClick = { showSharedLinkDetails.value = false }) {
+                TactileTextButton(onClick = { showSharedLinkDetails.value = false }) {
                     Text("Close")
                 }
             }
@@ -2240,7 +2239,7 @@ private fun DetectorScreen(
                 }
             },
             confirmButton = {
-                TextButton(
+                TactileTextButton(
                     enabled = !cloudWriteLocked,
                     onClick = {
                         if (onSetManualSourceLink(note, manualLinkText.value)) {
@@ -2253,7 +2252,7 @@ private fun DetectorScreen(
                 }
             },
             dismissButton = {
-                TextButton(
+                TactileTextButton(
                     onClick = {
                         manualLinkTarget.value = null
                         manualLinkText.value = ""
@@ -3096,29 +3095,29 @@ private fun DetectorScreen(
                         Box {
                             ReadingAction("More ⋮", onClick = { showNotesMenu = true }, contentColor = noteHeadingActionColor)
                             DropdownMenu(expanded = showNotesMenu, onDismissRequest = { showNotesMenu = false }) {
-                                DropdownMenuItem(text = { Text("Refresh notes") }, onClick = {
+                                TactileDropdownMenuItem(text = { Text("Refresh notes") }, onClick = {
                                     showNotesMenu = false; selectedNotePaths.value = emptySet(); onRefreshNotes()
                                 })
-                                DropdownMenuItem(text = { Text("Import backup") }, enabled = !cloudWriteLocked,
+                                TactileDropdownMenuItem(text = { Text("Import backup") }, enabled = !cloudWriteLocked,
                                     onClick = { showNotesMenu = false; onImportBackup() })
-                                DropdownMenuItem(text = { Text("Export selected (${selectedNotes.size})") },
+                                TactileDropdownMenuItem(text = { Text("Export selected (${selectedNotes.size})") },
                                     enabled = !cloudWriteLocked && selectedNotes.isNotEmpty(),
                                     onClick = { showNotesMenu = false; onExportNotes(selectedNotes) })
-                                DropdownMenuItem(text = { Text("Delete selected (${selectedNotes.size})") },
+                                TactileDropdownMenuItem(text = { Text("Delete selected (${selectedNotes.size})") },
                                     enabled = !cloudWriteLocked && selectedNotes.isNotEmpty(),
                                     onClick = { showNotesMenu = false; showDeleteConfirmation.value = true })
-                                DropdownMenuItem(text = { Text("Select all visible notes") }, onClick = {
+                                TactileDropdownMenuItem(text = { Text("Select all visible notes") }, onClick = {
                                     selectedNotePaths.value = selectedNotePaths.value + sortedNotes.map { it.audioFile.absolutePath }
                                     showNotesMenu = false
                                 })
-                                DropdownMenuItem(text = { Text("Clear selection") }, enabled = selectedNotes.isNotEmpty(),
+                                TactileDropdownMenuItem(text = { Text("Clear selection") }, enabled = selectedNotes.isNotEmpty(),
                                     onClick = { selectedNotePaths.value = emptySet(); showNotesMenu = false })
                                 if (sharedLinkStatus.value.isNotBlank()) {
-                                    DropdownMenuItem(text = { Text("Temporary media link") }, onClick = {
+                                    TactileDropdownMenuItem(text = { Text("Temporary media link") }, onClick = {
                                         showSharedLinkDetails.value = true; showNotesMenu = false
                                     })
                                 }
-                                DropdownMenuItem(text = { Text("Display settings") },
+                                TactileDropdownMenuItem(text = { Text("Display settings") },
                                     onClick = { showNotesDisplay = true; showNotesMenu = false })
                             }
                         }
@@ -3131,15 +3130,30 @@ private fun DetectorScreen(
                         )
                     }
                     if (backupStatus.value.isNotBlank()) {
+                        val feedback = rememberTactileFeedback()
                         Text(backupStatus.value, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().clickable { showFullBackupStatus = true })
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable(
+                                    interactionSource = feedback.interactionSource,
+                                    indication = LocalIndication.current,
+                                    onClick = { feedback.activate { showFullBackupStatus = true } }
+                                )
+                                .then(feedback.motion(RoundedCornerShape(6.dp), pressedScale = .985f)))
                     }
                     if (sharedLinkStatus.value.isNotBlank()) {
+                        val feedback = rememberTactileFeedback()
                         Text("Temporary media link available · tap to view", fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.fillMaxWidth().clickable { showSharedLinkDetails.value = true }.padding(3.dp))
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable(
+                                    interactionSource = feedback.interactionSource,
+                                    indication = LocalIndication.current,
+                                    onClick = { feedback.activate { showSharedLinkDetails.value = true } }
+                                )
+                                .then(feedback.motion(RoundedCornerShape(6.dp), pressedScale = .985f))
+                                .padding(3.dp))
                     }
 
                     if (savedNotes.value.isEmpty()) {
@@ -3338,13 +3352,22 @@ private fun NoteGroupHeader(
     onLink: (() -> Unit)? = null
 ) {
     var menu by remember { mutableStateOf(false) }
+    val feedback = rememberTactileFeedback()
+    val shape = RoundedCornerShape(8.dp)
     Row(Modifier.fillMaxWidth().padding(start = if (indent) 10.dp else 0.dp)
-        .clip(RoundedCornerShape(8.dp))
+        .clip(shape)
         .background(if (indent) noteTitleBackground else noteHeadingBackground),
         verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = (if (expanded) "▾  " else "▸  ") + label,
-            modifier = Modifier.weight(1f).clickable(onClick = onExpand).padding(vertical = 12.dp, horizontal = 5.dp),
+            modifier = Modifier.weight(1f)
+                .clickable(
+                    interactionSource = feedback.interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = { feedback.activate(onExpand) }
+                )
+                .then(feedback.motion(shape, pressedScale = .985f))
+                .padding(vertical = 12.dp, horizontal = 5.dp),
             color = if (!indent && expanded) noteHeadingActionColor else Color.White,
             fontWeight = FontWeight.SemiBold,
             fontSize = (if (indent) 13f * zoom else 15f * zoom).sp,
@@ -3354,10 +3377,10 @@ private fun NoteGroupHeader(
             ReadingAction(if (selected) "✓ ⋮" else "⋮", onClick = { menu = true },
                 description = "Note group options", contentColor = noteHeadingActionColor)
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text(if (selected) "Clear group selection" else "Select all in group") },
+                TactileDropdownMenuItem(text = { Text(if (selected) "Clear group selection" else "Select all in group") },
                     onClick = { menu = false; onSelect() })
                 onLink?.let { action ->
-                    DropdownMenuItem(text = { Text("Add or edit source link") },
+                    TactileDropdownMenuItem(text = { Text("Add or edit source link") },
                         onClick = { menu = false; action() })
                 }
             }
@@ -3426,16 +3449,26 @@ private fun SavedNoteCard(
     val titleFont = (if (mode == ReadingMode.COMPACT) 14f else 16f) * zoom
     val metadataFont = (12f * zoom).sp
     val bodyFont = (14f * zoom).sp
+    val cardShape = RoundedCornerShape(if (mode == ReadingMode.COMPACT) 7.dp else 11.dp)
+    val cardFeedback = rememberTactileFeedback()
+    val titleFeedback = rememberTactileFeedback()
+    val indication = LocalIndication.current
     Card(
-        shape = RoundedCornerShape(if (mode == ReadingMode.COMPACT) 7.dp else 11.dp),
+        shape = cardShape,
         colors = CardDefaults.cardColors(
             containerColor = if (isHighlighted) MaterialTheme.colorScheme.primaryContainer else readingCardColor(),
             contentColor = if (isHighlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
         ),
         border = if (isSelected || isHighlighted) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
             else if (mode == ReadingMode.COMPACT) null else readingBorder(),
-        modifier = Modifier.fillMaxWidth().combinedClickable(
-            onClick = { detailExpanded = !detailExpanded }, onLongClick = onLongPress)
+        modifier = Modifier.fillMaxWidth()
+            .combinedClickable(
+                interactionSource = cardFeedback.interactionSource,
+                indication = indication,
+                onClick = { cardFeedback.activate { detailExpanded = !detailExpanded } },
+                onLongClick = onLongPress
+            )
+            .then(cardFeedback.motion(cardShape, pressedScale = .985f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = mode.padding.dp, vertical = (mode.padding / 2).dp),
@@ -3446,8 +3479,16 @@ private fun SavedNoteCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Checkbox(checked = isSelected, onCheckedChange = onSelectionChange)
-                Column(Modifier.weight(1f).clickable { detailExpanded = !detailExpanded }) {
+                TactileCheckbox(checked = isSelected, onCheckedChange = onSelectionChange)
+                Column(
+                    Modifier.weight(1f)
+                        .clickable(
+                            interactionSource = titleFeedback.interactionSource,
+                            indication = indication,
+                            onClick = { titleFeedback.activate { detailExpanded = !detailExpanded } }
+                        )
+                        .then(titleFeedback.motion(RoundedCornerShape(6.dp), pressedScale = .985f))
+                ) {
                     Text(note.title, fontWeight = FontWeight.Bold, fontSize = titleFont.sp,
                         maxLines = if (expanded) Int.MAX_VALUE else if (mode == ReadingMode.COMPACT) 2 else 3,
                         overflow = TextOverflow.Ellipsis)
@@ -3500,12 +3541,12 @@ private fun SavedNoteCard(
                 onEditLink?.let { ReadingAction("Edit source link", onClick = it) }
             }
             if (note.sourceUrlAtPlaybackPosition != null) {
-                OutlinedButton(onClick = onOpenSource) {
+                TactileOutlinedButton(onClick = onOpenSource) {
                     Text("Open video at this time")
                 }
             }
             if (note.sourceSearchUrl != null) {
-                OutlinedButton(onClick = onSearchSource) {
+                TactileOutlinedButton(onClick = onSearchSource) {
                     Text(
                         if (note.sourceApp == "YouTube Music") {
                             "Search title in YouTube Music"
@@ -3518,7 +3559,7 @@ private fun SavedNoteCard(
             if (playable) {
                 if (isPlaying) ReadingAction("■ Stop recording", onClick = onStop)
                 if (cloudOnly) Text("Cloud only", style = MaterialTheme.typography.labelSmall)
-                TextButton(onClick = {
+                TactileTextButton(onClick = {
                     mediaScope.launch {
                         pinStatus = if (cloudOnly) "Downloading for offline use…" else null
                         withContext(Dispatchers.IO) { runCatching { PhoneMediaStorage.togglePin(context, note.audioFile) } }
@@ -3558,7 +3599,7 @@ private fun SavedNoteCard(
             if (!note.textOnly && !note.transcript.isNullOrBlank()) {
                 Text("Transcript", fontWeight = FontWeight.SemiBold)
                 if (allowTranscriptEdits && note.transcriptionStatus !in setOf("QUEUED", "TRANSCRIBING")) {
-                    TextButton(onClick = {
+                    TactileTextButton(onClick = {
                         editing = runCatching { JSONObject(transcriptFile.readText()) }.getOrNull()
                             ?.takeIf { TranscriptEdits.lines(it).isNotEmpty() }
                     }) { Text("Edit transcript") }
@@ -3576,11 +3617,11 @@ private fun SavedNoteCard(
                 )
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (note.transcriptionStatus in setOf("QUEUED", "TRANSCRIBING")) {
-                        OutlinedButton(onClick = onStopTranscription) {
+                        TactileOutlinedButton(onClick = onStopTranscription) {
                             Text("Stop transcription")
                         }
                     }
-                    OutlinedButton(onClick = onRetryTranscription) {
+                    TactileOutlinedButton(onClick = onRetryTranscription) {
                         Text("Retry transcription")
                     }
                 }

@@ -112,7 +112,7 @@ fun ReadingAction(
     description: String? = null,
     contentColor: Color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
 ) {
-    TextButton(onClick = onClick, enabled = enabled,
+    TactileTextButton(onClick = onClick, enabled = enabled,
         modifier = if (description == null) modifier else modifier.semantics { contentDescription = description },
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
         colors = ButtonDefaults.textButtonColors(
@@ -165,15 +165,15 @@ fun ReadingOptionsDialog(notes: Boolean, onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+        confirmButton = { TactileTextButton(onClick = onDismiss) { Text("Done") } }
     )
 }
 
 @Composable
 private fun RadioChoice(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected = selected, onClick = onClick)
-        TextButton(onClick = onClick, modifier = Modifier.weight(1f),
+        TactileRadioButton(selected = selected, onClick = onClick)
+        TactileTextButton(onClick = onClick, modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)) {
             Text(label, modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurface)
         }
@@ -183,7 +183,7 @@ private fun RadioChoice(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun ToggleChoice(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked, onCheckedChange = onChange)
+        TactileCheckbox(checked, onCheckedChange = onChange)
         Text(label, modifier = Modifier.weight(1f))
     }
 }
