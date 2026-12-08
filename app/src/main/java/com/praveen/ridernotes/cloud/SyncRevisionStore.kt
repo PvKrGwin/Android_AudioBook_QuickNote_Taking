@@ -108,14 +108,19 @@ object SyncRevisionStore {
         }.apply()
     }
 
+    @Synchronized
     fun currentOrNextRevision(context: Context, forceNew: Boolean = false): CloudRevision {
         val prefs = preferences(context)
         val existing = prefs.getString(KEY_PENDING_LOCAL, null)?.let(::parse)
-        if (existing != null && !forceNew) return existing
         val pendingRemote = pendingRemote(context)
+        // Builds before this change could prepare a draft using an unresolved remote as its base.
+        if (existing != null && !forceNew &&
+            (pendingRemote == null || existing.parentRevisionId != pendingRemote.revisionId)
+        ) return existing
         val next = CloudRevision(
             revisionId = UUID.randomUUID().toString(),
-            parentRevisionId = pendingRemote?.revisionId ?: lastSyncedRevision(context),
+            parentRevisionId = prefs.getString(KEY_REVIEWED_REMOTE_PARENT, null)
+                ?: lastSyncedRevision(context),
             modifiedAtEpochMs = prefs.getLong(KEY_DIRTY_AT, System.currentTimeMillis()),
             deviceId = deviceId(context),
             deviceName = deviceName(),
@@ -139,6 +144,7 @@ object SyncRevisionStore {
      *
      * @return true when no newer local change was observed and the phone is fully synced.
      */
+    @Synchronized
     fun markSynced(context: Context, revision: CloudRevision): Boolean {
         val prefs = preferences(context)
         val pendingRevisionId = prefs.getString(KEY_PENDING_LOCAL, null)
@@ -154,11 +160,16 @@ object SyncRevisionStore {
             .putString(KEY_LAST_KNOWN_REVISION, toJson(revision).toString())
             .putString(KEY_LAST_SEEN_CLOUD, toJson(revision).toString())
             .apply {
+                if (prefs.getString(KEY_REVIEWED_REMOTE_PARENT, null) == revision.parentRevisionId) {
+                    remove(KEY_REVIEWED_REMOTE_PARENT)
+                }
                 if (fullySynced) {
                     putBoolean(KEY_DIRTY, false)
                     remove(KEY_DIRTY_AT)
                     remove(KEY_PENDING_LOCAL)
-                    remove(KEY_PENDING_REMOTE)
+                    if (pendingRemote(context)?.revisionId == revision.revisionId) {
+                        remove(KEY_PENDING_REMOTE)
+                    }
                 } else {
                     // A newer prepared revision may still point to the pre-upload parent.
                     // Recreate it on the next upload so it correctly descends from the
@@ -183,11 +194,37 @@ object SyncRevisionStore {
         remoteDeviceId: String,
         localDeviceId: String,
         localDirty: Boolean,
-        localParentRevisionId: String?
-    ): Boolean = remoteRevisionId != lastSyncedRevisionId &&
-        remoteDeviceId != localDeviceId &&
-        !(localDirty && localParentRevisionId == remoteRevisionId)
+        localParentRevisionId: String?,
+        pendingRemoteRevisionId: String? = null
+    ): Boolean = remoteRevisionId == pendingRemoteRevisionId ||
+        (remoteRevisionId != lastSyncedRevisionId &&
+            remoteDeviceId != localDeviceId &&
+            !(localDirty && localParentRevisionId == remoteRevisionId))
 
+    @Synchronized
+    internal fun pendingRemoteReview(context: Context, remote: CloudRevision?): CloudRevision? {
+        val pending = pendingRemote(context)
+        if (remote == null) return pending
+        val prefs = preferences(context)
+        val localParent = prefs.getString(KEY_REVIEWED_REMOTE_PARENT, null)
+            ?: prefs.getString(KEY_PENDING_LOCAL, null)?.let(::parse)?.parentRevisionId
+        if (shouldBlockForRemote(
+                remoteRevisionId = remote.revisionId,
+                lastSyncedRevisionId = lastSyncedRevision(context),
+                remoteDeviceId = remote.deviceId,
+                localDeviceId = deviceId(context),
+                localDirty = isDirty(context),
+                localParentRevisionId = localParent,
+                pendingRemoteRevisionId = pending?.revisionId
+            )
+        ) {
+            if (pending != remote) setPendingRemote(context, remote)
+            return remote
+        }
+        return pending
+    }
+
+    @Synchronized
     fun acceptRemote(context: Context, revision: CloudRevision) {
         preferences(context).edit()
             .putString(KEY_LAST_SYNCED_REVISION, revision.revisionId)
@@ -197,6 +234,7 @@ object SyncRevisionStore {
             .remove(KEY_DIRTY_AT)
             .remove(KEY_PENDING_LOCAL)
             .remove(KEY_PENDING_REMOTE)
+            .remove(KEY_REVIEWED_REMOTE_PARENT)
             .apply()
         CloudSyncManager.updateSyncState(
             context,
@@ -206,14 +244,18 @@ object SyncRevisionStore {
         PendingDeviceSignals.requestExchange(context)
     }
 
+    @Synchronized
     fun keepLocalOver(context: Context, remote: CloudRevision) {
-        setPendingRemote(context, remote)
+        val resolving = pendingRemote(context)
+        preferences(context).edit()
+            .putString(KEY_REVIEWED_REMOTE_PARENT, remote.revisionId)
+            .putString(KEY_LAST_SEEN_CLOUD, toJson(remote).toString())
+            .apply {
+                if (resolving?.revisionId == remote.revisionId) remove(KEY_PENDING_REMOTE)
+            }
+            .apply()
         markLocalModified(context)
         currentOrNextRevision(context, forceNew = true)
-        // The prepared local revision now permanently records the remote revision as
-        // its parent. The conflict itself is resolved, so keeping it pending would
-        // reopen the same dialog and block the deferred user operation indefinitely.
-        setPendingRemote(context, null)
     }
 
     fun parse(text: String): CloudRevision? = runCatching {
@@ -263,5 +305,6 @@ object SyncRevisionStore {
     private const val KEY_LAST_KNOWN_REVISION = "last_known_revision"
     private const val KEY_PENDING_LOCAL = "pending_local_revision"
     private const val KEY_PENDING_REMOTE = "pending_remote_revision"
+    private const val KEY_REVIEWED_REMOTE_PARENT = "reviewed_remote_parent"
     private const val KEY_LAST_SEEN_CLOUD = "last_seen_cloud_revision"
 }

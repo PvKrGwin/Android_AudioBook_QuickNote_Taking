@@ -206,8 +206,9 @@ object RecordingController {
         if (!CloudSyncManager.isNetworkReady(context, CloudSyncManager.Mode.ANY_NETWORK)) {
             return null
         }
+        // The foreground cloud check and sync workers refresh this local status.
+        // Starting a local recording must not wait on a remote document provider.
         return SyncRevisionStore.pendingRemote(context)
-            ?: runCatching { CloudSyncManager.inspectRemote(context) }.getOrNull()
     }
 
     private fun openRiderNotesForCloudReview(context: Context) {

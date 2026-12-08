@@ -6,10 +6,8 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.widget.Toast
-import java.util.Locale
+import com.praveen.ridernotes.common.DeviceStorage
 
 object PhoneBattery {
     const val recordingBlocked = "Battery low and hence cannot record now."
@@ -42,44 +40,28 @@ object PhoneBattery {
 }
 
 internal object RecordingFeedback {
+    const val audioSavedStorageWarning = "Audio saved. Free up device storage to finish saving recording details."
+
     private val main = Handler(Looper.getMainLooper())
-    private var speaker: TextToSpeech? = null
+    private var speaker: RecordingAnnouncement? = null
 
     fun announce(context: Context, message: String, flash: Boolean = true) {
         val app = context.applicationContext
         main.post {
             if (flash) Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
-            if (speaker == null) speak(app, message)
-        }
-    }
-
-    private fun speak(context: Context, message: String) {
-        val engine = TextToSpeech(context) { status ->
-            main.post {
-                val current = speaker ?: return@post
-                if (status != TextToSpeech.SUCCESS) {
-                    release(current)
-                    return@post
-                }
-                current.language = Locale.ENGLISH
-                current.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) = Unit
-                    override fun onDone(utteranceId: String?) { main.post { release(current) } }
-                    @Deprecated("Deprecated in Android")
-                    override fun onError(utteranceId: String?) { main.post { release(current) } }
-                })
-                if (current.speak(message, TextToSpeech.QUEUE_FLUSH, null, "recording-feedback") ==
-                    TextToSpeech.ERROR
-                ) release(current)
+            if (speaker != null) return@post
+            val cue = when (message) {
+                PhoneBattery.recordingBlocked -> RecordingAnnouncement.Cue.LOW_BATTERY
+                DeviceStorage.retry -> RecordingAnnouncement.Cue.STORAGE_FULL
+                DeviceStorage.recordingStopped -> RecordingAnnouncement.Cue.STORAGE_STOPPED
+                audioSavedStorageWarning -> RecordingAnnouncement.Cue.METADATA_STORAGE
+                else -> return@post
+            }
+            val announcement = RecordingAnnouncement(app)
+            speaker = announcement
+            announcement.play(cue) {
+                if (speaker === announcement) speaker = null
             }
         }
-        speaker = engine
-        main.postDelayed({ release(engine) }, 10_000)
-    }
-
-    private fun release(engine: TextToSpeech) {
-        if (speaker !== engine) return
-        speaker = null
-        engine.shutdown()
     }
 }

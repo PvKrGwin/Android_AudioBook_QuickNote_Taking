@@ -76,4 +76,19 @@ class SyncRevisionStoreTest {
             )
         )
     }
+
+    @Test
+    fun unresolvedRemoteStillBlocksWithDraftPreparedByOlderApp() {
+        assertTrue(
+            SyncRevisionStore.shouldBlockForRemote(
+                remoteRevisionId = "cloud-new",
+                lastSyncedRevisionId = "cloud-old",
+                remoteDeviceId = "pc",
+                localDeviceId = "phone",
+                localDirty = true,
+                localParentRevisionId = "cloud-new",
+                pendingRemoteRevisionId = "cloud-new"
+            )
+        )
+    }
 }

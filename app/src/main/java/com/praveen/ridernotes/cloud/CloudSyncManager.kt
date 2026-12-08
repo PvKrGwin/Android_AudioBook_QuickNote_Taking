@@ -464,26 +464,8 @@ object CloudSyncManager {
         }
     }
 
-    fun inspectRemote(context: Context): CloudRevision? {
-        val remote = remoteRevision(context) ?: return null
-        val lastSynced = SyncRevisionStore.lastSyncedRevision(context)
-        return if (SyncRevisionStore.shouldBlockForRemote(
-                remoteRevisionId = remote.revisionId,
-                lastSyncedRevisionId = lastSynced,
-                remoteDeviceId = remote.deviceId,
-                localDeviceId = SyncRevisionStore.deviceId(context),
-                localDirty = SyncRevisionStore.isDirty(context),
-                localParentRevisionId = SyncRevisionStore.revisionForDisplay(context)
-                    ?.parentRevisionId
-            )
-        ) {
-            SyncRevisionStore.setPendingRemote(context, remote)
-            remote
-        } else {
-            SyncRevisionStore.setPendingRemote(context, null)
-            null
-        }
-    }
+    fun inspectRemote(context: Context): CloudRevision? =
+        SyncRevisionStore.pendingRemoteReview(context, remoteRevision(context))
 
     fun hasRemoteFullBackup(
         context: Context,

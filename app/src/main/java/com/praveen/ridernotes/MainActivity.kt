@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity() {
     )
     private val cloudConflict = mutableStateOf<CloudRevision?>(null)
     private var pendingTopicRecordingRequest: Pair<String, Int?>? = null
+    private val recordingBusy = mutableStateOf(RecordingController.isRecordingOrStarting)
     private val cloudSyncCompletionHandler = Handler(Looper.getMainLooper())
     private val pendingDevicePoll = object : Runnable {
         override fun run() {
@@ -283,9 +284,11 @@ class MainActivity : ComponentActivity() {
     private val topicNotes = mutableStateOf<List<SavedVoiceNote>>(emptyList())
     private val topicRecordingActive = mutableStateOf(false)
     private val topicRecordingStartedAtElapsedMs = mutableStateOf<Long?>(null)
-    private val topicRecordingReceiver = object : BroadcastReceiver() {
+    private val recordingReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
+                RiderRecordTileService.ACTION_RECORDING_STATE_CHANGED ->
+                    recordingBusy.value = RecordingController.isRecordingOrStarting
                 VoiceRecordingService.ACTION_TOPIC_RECORDING_STARTED -> {
                     topicRecordingActive.value = true
                     topicRecordingStartedAtElapsedMs.value = intent.getLongExtra(
@@ -332,8 +335,9 @@ class MainActivity : ComponentActivity() {
         setupDiagnosticMediaSession()
         ContextCompat.registerReceiver(
             this,
-            topicRecordingReceiver,
+            recordingReceiver,
             IntentFilter().apply {
+                addAction(RiderRecordTileService.ACTION_RECORDING_STATE_CHANGED)
                 addAction(VoiceRecordingService.ACTION_TOPIC_RECORDING_STARTED)
                 addAction(VoiceRecordingService.ACTION_TOPIC_RECORDING_FINISHED)
             },
@@ -414,7 +418,8 @@ class MainActivity : ComponentActivity() {
                     quickTileSetupStatus = quickTileSetupStatus,
                     onAddQuickTile = ::addQuickSettingsTile
                 )
-                cloudConflict.value?.let { revision ->
+                // Let an active recording finish before opening a modal cloud review.
+                cloudConflict.value?.takeUnless { recordingBusy.value }?.let { revision ->
                     val formatter = SimpleDateFormat("dd MMM yyyy, h:mm a", Locale.getDefault())
                     val local = SyncRevisionStore.localRevisionForDisplay(this)
                     var showIncoming by remember(revision.revisionId) { mutableStateOf(false) }
@@ -517,6 +522,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        recordingBusy.value = RecordingController.isRecordingOrStarting
         PendingDeviceSignals.configure(this)
         cloudSyncCompletionHandler.removeCallbacks(pendingDevicePoll)
         cloudSyncCompletionHandler.postDelayed(pendingDevicePoll, 15_000L)
@@ -634,6 +640,10 @@ class MainActivity : ComponentActivity() {
         resolve: ((String) -> Unit) -> String
     ) {
         if (cloudResolutionProgress.value != null) return
+        if (RecordingController.isRecordingOrStarting) {
+            recordingBusy.value = true
+            return
+        }
         cloudResolutionError.value = null
         cloudResolutionProgress.value = initialProgress
         backupStatus.value = initialProgress
@@ -676,7 +686,7 @@ class MainActivity : ComponentActivity() {
         cloudSyncCompletionHandler.removeCallbacks(pendingDevicePoll)
         if (remoteTraining) RemoteButtonConfig.setTraining(this, false)
         diagnosticMediaSession.release()
-        runCatching { unregisterReceiver(topicRecordingReceiver) }
+        runCatching { unregisterReceiver(recordingReceiver) }
         CloudSyncManager.unregisterStatusListener(this, cloudStatusPreferenceListener)
         ScribTranscriber.unregisterStatusListener(scribStatusListener)
         runCatching {

@@ -11,8 +11,6 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.media.ToneGenerator
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -46,16 +44,19 @@ class VoiceRecordingService : Service() {
     private var communicationRouteRequested = false
     private var recorderStage = "not started"
     private var stopping = false
-    private var textToSpeech: TextToSpeech? = null
+    private lateinit var announcement: RecordingAnnouncement
+    private var startTone: ToneGenerator? = null
     private var warningBeepCount = 0
     private var autoStopAtElapsedMs = 0L
-    private var startCueCompleted = false
     private var deferResumeUntilCallEnds = false
     private var stopCompletionStarted = false
     private var topicOnly = false
     private var recordingFlowRequestedAtElapsedMs = 0L
 
-    private val beginAfterBeep = Runnable { beginRecording() }
+    private val beginAfterBeep = Runnable {
+        releaseStartTone()
+        beginRecording()
+    }
     private val warningBeep = Runnable { playNextWarningBeep() }
     private val deadlineWatchdog = object : Runnable {
         override fun run() {
@@ -94,6 +95,7 @@ class VoiceRecordingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        announcement = RecordingAnnouncement(this)
         createNotificationChannel()
     }
 
@@ -118,38 +120,27 @@ class VoiceRecordingService : Service() {
             }
             ACTION_STOP_FOR_CALL ->
                 stopAndSave("incoming app call", deferMediaResume = true)
-            ACTION_START -> {
-                topicOnly = intent.getBooleanExtra(EXTRA_TOPIC_ONLY, false)
-                startRecordingFlow()
-            }
+            ACTION_START -> startRecordingFlow(intent.getBooleanExtra(EXTRA_TOPIC_ONLY, false))
             ACTION_EXTEND -> extendRecording()
             ACTION_HOLD_AUTO_STOP -> holdAutoStopForGesture()
         }
         return START_NOT_STICKY
     }
 
-    private fun startRecordingFlow() {
-        if (recordingStarted || recorder != null || stopping) return
+    private fun startRecordingFlow(topic: Boolean) {
+        if (recordingFlowRequestedAtElapsedMs != 0L || stopping) return
+        topicOnly = topic
         recordingFlowRequestedAtElapsedMs = SystemClock.elapsedRealtime()
         pauseCheckAttempts = 0
         acquireRecordingWakeLock()
         startForeground(NOTIFICATION_ID, buildNotification("Preparing microphone…"))
-        if (topicOnly) {
-            announceRecordingMode(
-                announcement = TOPIC_MODE_ANNOUNCEMENT,
-                utteranceId = TOPIC_MODE_UTTERANCE_ID
-            )
-        } else if (MediaControlGateway.currentVoiceNoteContext()?.isStandalone != false) {
-            announceRecordingMode(
-                announcement = INDIVIDUAL_MODE_ANNOUNCEMENT,
-                utteranceId = INDIVIDUAL_MODE_UTTERANCE_ID
-            )
-        } else {
-            announceRecordingMode(
-                announcement = MEDIA_MODE_ANNOUNCEMENT,
-                utteranceId = MEDIA_MODE_UTTERANCE_ID
-            )
+        val cue = when {
+            topicOnly -> RecordingAnnouncement.Cue.TOPIC
+            MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false ->
+                RecordingAnnouncement.Cue.MEDIA
+            else -> RecordingAnnouncement.Cue.INDIVIDUAL
         }
+        announcement.play(cue, ::playStartBeepAndSchedule)
     }
 
     @Suppress("DEPRECATION")
@@ -280,7 +271,8 @@ class VoiceRecordingService : Service() {
             updateNotification("Recording voice note…")
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
-                    "Recording started using $recordingInputLabel",
+                    "Recording started using $recordingInputLabel " +
+                        "(${SystemClock.elapsedRealtime() - recordingFlowRequestedAtElapsedMs} ms from service start)",
                     true
                 )
             )
@@ -318,11 +310,10 @@ class VoiceRecordingService : Service() {
         if (stopping) return
         stopping = true
         handler.removeCallbacks(beginAfterBeep)
+        releaseStartTone()
         handler.removeCallbacks(callSafetyCheck)
         cancelRecordingDeadline()
-        textToSpeech?.stop()
-        textToSpeech?.shutdown()
-        textToSpeech = null
+        announcement.cancel()
 
         val file = outputFile
         var saved = false
@@ -396,57 +387,20 @@ class VoiceRecordingService : Service() {
         } else playStopConfirmation(autoStopped = reason == "40-second auto-stop")
     }
 
-    private fun announceRecordingMode(
-        announcement: String,
-        utteranceId: String
-    ) {
-        var engine: TextToSpeech? = null
-        engine = TextToSpeech(this) { status ->
-            if (status != TextToSpeech.SUCCESS) {
-                engine?.shutdown()
-                textToSpeech = null
-                handler.post(::playStartBeepAndSchedule)
-            } else {
-                textToSpeech = engine
-                engine?.setLanguage(Locale.ENGLISH)
-                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = Unit
-                override fun onDone(utteranceId: String?) {
-                    handler.post {
-                        engine?.shutdown()
-                        if (textToSpeech === engine) textToSpeech = null
-                        playStartBeepAndSchedule()
-                    }
-                }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    handler.post {
-                        engine?.shutdown()
-                        if (textToSpeech === engine) textToSpeech = null
-                        playStartBeepAndSchedule()
-                    }
-                }
-                })
-                val result = engine?.speak(
-                    announcement,
-                    TextToSpeech.QUEUE_FLUSH,
-                    null,
-                    utteranceId
-                )
-                if (result == TextToSpeech.ERROR) {
-                    engine?.shutdown()
-                    textToSpeech = null
-                    handler.post(::playStartBeepAndSchedule)
-                }
-            }
-        }
+    private fun playStartBeepAndSchedule() {
+        if (stopping || recorder != null || recordingStarted) return
+        val tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }.getOrNull()
+        val started = tone != null && runCatching {
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, START_BEEP_MS)
+        }.getOrDefault(false)
+        if (started) startTone = tone else tone?.release()
+        // Keep the cue out of the microphone even when playback uses a headset.
+        handler.postDelayed(beginAfterBeep, if (started) START_BEEP_MS + START_BEEP_TAIL_MS else 0L)
     }
 
-    private fun playStartBeepAndSchedule() {
-        if (startCueCompleted || stopping || recorder != null || recordingStarted) return
-        startCueCompleted = true
-        playBeep()
-        handler.postDelayed(beginAfterBeep, START_BEEP_GAP_MS)
+    private fun releaseStartTone() {
+        startTone?.release()
+        startTone = null
     }
 
     private fun scheduleRecordingDeadline() {
@@ -566,45 +520,7 @@ class VoiceRecordingService : Service() {
     private fun announceRecordEndedAndComplete() {
         if (stopCompletionStarted) return
         stopCompletionStarted = true
-        var engine: TextToSpeech? = null
-        engine = TextToSpeech(this) { status ->
-            if (status != TextToSpeech.SUCCESS) {
-                engine?.shutdown()
-                finishStopAfterAnnouncement()
-            } else {
-                textToSpeech = engine
-                engine?.setLanguage(Locale.ENGLISH)
-                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) = Unit
-                    override fun onDone(utteranceId: String?) {
-                        handler.post {
-                            engine?.shutdown()
-                            if (textToSpeech === engine) textToSpeech = null
-                            finishStopAfterAnnouncement()
-                        }
-                    }
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        handler.post {
-                            engine?.shutdown()
-                            if (textToSpeech === engine) textToSpeech = null
-                            finishStopAfterAnnouncement()
-                        }
-                    }
-                })
-                val result = engine?.speak(
-                    RECORD_ENDED_ANNOUNCEMENT,
-                    TextToSpeech.QUEUE_FLUSH,
-                    null,
-                    RECORD_ENDED_UTTERANCE_ID
-                )
-                if (result == TextToSpeech.ERROR) {
-                    engine?.shutdown()
-                    if (textToSpeech === engine) textToSpeech = null
-                    finishStopAfterAnnouncement()
-                }
-            }
-        }
+        announcement.play(RecordingAnnouncement.Cue.ENDED, ::finishStopAfterAnnouncement)
     }
 
     private fun finishStopAfterAnnouncement() {
@@ -679,7 +595,7 @@ class VoiceRecordingService : Service() {
             SyncRevisionStore.markLocalModified(this)
         } catch (error: Exception) {
             if (DeviceStorage.isFull(error)) {
-                PhoneStorageFeedback.show(this, "Audio saved. Free up device storage to finish saving recording details.", recording = true)
+                PhoneStorageFeedback.show(this, RecordingFeedback.audioSavedStorageWarning, recording = true)
             }
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
@@ -750,13 +666,6 @@ class VoiceRecordingService : Service() {
         return cleaned.ifBlank { "Media" }
     }
 
-    private fun playBeep() {
-        ToneGenerator(AudioManager.STREAM_MUSIC, 100).apply {
-            startTone(ToneGenerator.TONE_PROP_BEEP, BEEP_MS)
-            handler.postDelayed({ release() }, BEEP_MS + 50L)
-        }
-    }
-
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -819,11 +728,10 @@ class VoiceRecordingService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(beginAfterBeep)
+        releaseStartTone()
         handler.removeCallbacks(callSafetyCheck)
         cancelRecordingDeadline()
-        textToSpeech?.stop()
-        textToSpeech?.shutdown()
-        textToSpeech = null
+        announcement.cancel()
         recorder?.release()
         recorder = null
         RecordingController.isRecordingOrStarting = false
@@ -865,21 +773,13 @@ class VoiceRecordingService : Service() {
         private const val DEADLINE_CHECK_MS = 250L
         private const val WAKE_LOCK_SAFETY_MS = 10_000L
         private const val TOPIC_RECORDING_MAX_WAKE_MS = 12 * 60 * 60 * 1_000L
-        private const val START_BEEP_GAP_MS = 400L
+        private const val START_BEEP_MS = 120
+        private const val START_BEEP_TAIL_MS = 100L
         private const val RESUME_DELAY_MS = 1_500L
-        private const val BEEP_MS = 300
         private const val ROUTE_SETTLE_MS = 300L
         private const val END_BEEP_MS = 160
         private const val END_BEEP_STEP_MS = 320L
         private const val PAUSE_RETRY_MS = 300L
         private const val MAX_PAUSE_ATTEMPTS = 3
-        private const val INDIVIDUAL_MODE_ANNOUNCEMENT = "Individual recording mode"
-        private const val MEDIA_MODE_ANNOUNCEMENT = "Media note taking mode started"
-        private const val TOPIC_MODE_ANNOUNCEMENT = "Topic recording started"
-        private const val TOPIC_MODE_UTTERANCE_ID = "topic-recording-mode"
-        private const val MEDIA_MODE_UTTERANCE_ID = "rider-notes-media-mode"
-        private const val RECORD_ENDED_ANNOUNCEMENT = "Record ended"
-        private const val RECORD_ENDED_UTTERANCE_ID = "rider_notes_record_ended"
-        private const val INDIVIDUAL_MODE_UTTERANCE_ID = "rider-notes-individual-mode"
     }
 }

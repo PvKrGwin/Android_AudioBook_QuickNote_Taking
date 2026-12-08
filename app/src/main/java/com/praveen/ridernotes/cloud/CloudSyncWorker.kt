@@ -77,26 +77,8 @@ class CloudSyncWorker(
             val remoteRevision = CloudSyncManager.remoteRevision(applicationContext)
             val lastSynced = SyncRevisionStore.lastSyncedRevision(applicationContext)
             val dirty = SyncRevisionStore.isDirty(applicationContext)
-            if (remoteRevision != null && SyncRevisionStore.shouldBlockForRemote(
-                    remoteRevisionId = remoteRevision.revisionId,
-                    lastSyncedRevisionId = lastSynced,
-                    remoteDeviceId = remoteRevision.deviceId,
-                    localDeviceId = SyncRevisionStore.deviceId(applicationContext),
-                    localDirty = dirty,
-                    localParentRevisionId = SyncRevisionStore.revisionForDisplay(applicationContext)
-                        ?.parentRevisionId
-                )
-            ) {
-                val local = if (dirty) SyncRevisionStore.currentOrNextRevision(applicationContext) else null
-                if (!dirty || local?.parentRevisionId != remoteRevision.revisionId) {
-                    SyncRevisionStore.setPendingRemote(applicationContext, remoteRevision)
-                    CloudSyncManager.updateSyncState(
-                        applicationContext,
-                        CloudSyncManager.SyncState.CLOUD_UPDATE_AVAILABLE,
-                        "Cloud update available from ${remoteRevision.deviceName}; open Rider Notes to choose"
-                    )
-                    return Result.success()
-                }
+            SyncRevisionStore.pendingRemoteReview(applicationContext, remoteRevision)?.let {
+                return pauseForRemoteReview(it)
             }
             if (checkOnly) {
                 if (dirty) {
@@ -227,6 +209,7 @@ class CloudSyncWorker(
             } else null
             val localRevision = checkpoint?.let(SyncRevisionStore::revisionInside)
                 ?: SyncRevisionStore.currentOrNextRevision(applicationContext)
+            SyncRevisionStore.pendingRemote(applicationContext)?.let { return pauseForRemoteReview(it) }
             val destinationStats = mutableMapOf<CloudSyncManager.Destination, DeltaCloudTransport.Stats>()
             val destinationFailures = mutableMapOf<CloudSyncManager.Destination, Throwable>()
             CloudSyncManager.updateDestinationSyncState(
@@ -358,6 +341,15 @@ class CloudSyncWorker(
             )
             Result.failure()
         }
+    }
+
+    private fun pauseForRemoteReview(revision: CloudRevision): Result {
+        CloudSyncManager.updateSyncState(
+            applicationContext,
+            CloudSyncManager.SyncState.CLOUD_UPDATE_AVAILABLE,
+            "Cloud update available from ${revision.deviceName}. Open Rider Notes to choose."
+        )
+        return Result.success()
     }
 
     private fun recordFailure(destination: CloudSyncManager.Destination, error: Throwable) {
