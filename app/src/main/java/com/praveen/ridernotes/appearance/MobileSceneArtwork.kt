@@ -4,10 +4,12 @@ import kotlin.math.roundToInt
 
 /** Android's offline scene assets, decode limits and reading exposure. */
 internal object MobileSceneArtwork {
-    fun environmentAsset(theme: ArtTheme): String? =
-        if (theme.category == ThemeCatalog.SPACE || theme.motif == ArtMotif.INDIAN_ARCHITECTURE)
+    fun environmentAsset(theme: ArtTheme): String? = when {
+        MobileThemeCatalog.isMobileTheme(theme.id) -> "theme-mobile/${theme.id}.webp"
+        theme.category == ThemeCatalog.SPACE || theme.motif == ArtMotif.INDIAN_ARCHITECTURE ->
             "theme-environments/${theme.id}.webp"
-        else null
+        else -> null
+    }
 
     fun scrimAlpha(strength: Float, fullScene: Boolean, environment: Boolean): Float =
         if (fullScene || environment) CharacterScenes.scrimAlpha(strength) else ThemeCatalog.scrimAlpha(strength)

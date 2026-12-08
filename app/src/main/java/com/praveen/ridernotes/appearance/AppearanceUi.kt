@@ -37,7 +37,7 @@ fun MobileAppearance(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val preferences = remember(context.applicationContext) { ReadingPreferences(context) }
     val settings = preferences.settings
-    val theme = ThemeCatalog.find(settings.themeId)
+    val theme = MobileThemeCatalog.find(settings.themeId)
     val revision = remember { mutableLongStateOf(0L) }
     val darkBackground = if (theme.id == "amoled") Color.Black else Color(0xFF0D1522)
     val colors = if (theme.light) lightColorScheme(
@@ -192,7 +192,7 @@ private fun ToggleChoice(label: String, checked: Boolean, onChange: (Boolean) ->
 fun AppearanceDialog(onDismiss: () -> Unit) {
     val controller = LocalReadingPreferences.current
     val settings = controller.settings
-    val selectedTheme = ThemeCatalog.find(settings.themeId)
+    val selectedTheme = MobileThemeCatalog.find(settings.themeId)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val revision = LocalArtworkRevision.current
@@ -212,7 +212,7 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
             result.onSuccess {
                 revision.longValue++
                 controller.update { it.copy(themeId = "custom") }
-                category = ThemeCatalog.find("custom").category
+                category = MobileThemeCatalog.find("custom").category
                 message = "Artwork saved privately on this device."
             }.onFailure { message = it.message ?: "Artwork could not be opened." }
         }
@@ -246,9 +246,12 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                     item {
                         Text("Historical photos, paintings and sculptures are likeness references only. The default portraits are painterly adaptations; the optional AI artwork pack contains generated illustrations, not authenticated historical likenesses. Source credits and rights are retained for the reference material. Divine and temple art is illustrative.")
                     }
+                    item {
+                        Text("The additional Android wallpapers are AI-generated illustrations. Historical, devotional, and scientific scenes are artistic interpretations.")
+                    }
                     items(PortraitCatalog.sources, key = { it.themeId }) { credit ->
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(ThemeCatalog.find(credit.themeId).name, fontWeight = FontWeight.Bold)
+                            Text(MobileThemeCatalog.find(credit.themeId).name, fontWeight = FontWeight.Bold)
                             Text(credit.kind, style = MaterialTheme.typography.labelSmall)
                             Text(credit.creator, style = MaterialTheme.typography.bodySmall)
                             Text(credit.license, style = MaterialTheme.typography.bodySmall)
@@ -274,7 +277,7 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                         Text(category + " ▾")
                     }
                     DropdownMenu(expanded = chooseCategory, onDismissRequest = { chooseCategory = false }) {
-                        ThemeCatalog.categories.forEach { name ->
+                        MobileThemeCatalog.categories.forEach { name ->
                             DropdownMenuItem(text = { Text(name) }, onClick = { category = name; chooseCategory = false })
                         }
                     }
@@ -282,7 +285,7 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                 Text("Selected: ${selectedTheme.name}", style = MaterialTheme.typography.bodySmall)
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 238.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(ThemeCatalog.themes.filter { it.category == category }, key = { it.id }) { theme ->
+                    items(MobileThemeCatalog.themes.filter { it.category == category }, key = { it.id }) { theme ->
                         Card(onClick = {
                             if (theme.motif == ArtMotif.CUSTOM && !PersonalArtwork.file(context).isFile) {
                                 picker.launch(arrayOf("image/*"))
