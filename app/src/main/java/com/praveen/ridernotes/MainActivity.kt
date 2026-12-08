@@ -2529,6 +2529,15 @@ private fun DetectorScreen(
                             )
                         }
                         item {
+                            Card(Modifier.fillMaxWidth()) {
+                                Box(Modifier.padding(horizontal = 14.dp)) {
+                                    ToggleChoice("Tap sound", readingSettings.tapSound) { enabled ->
+                                        readingPreferences.update { it.copy(tapSound = enabled) }
+                                    }
+                                }
+                            }
+                        }
+                        item {
                             Card {
                                 Column(
                                     modifier = Modifier.padding(14.dp),

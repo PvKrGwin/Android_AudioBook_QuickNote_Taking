@@ -2,7 +2,9 @@ package com.praveen.ridernotes.appearance
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.SoundPool
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
@@ -20,6 +22,7 @@ import com.praveen.ridernotes.recording.RecordingController
 internal class TapFeedbackOutput(context: Context) {
     private val app = context.applicationContext
     private var pool: SoundPool? = null
+    private var fallbackTone: ToneGenerator? = null
     private var sampleId = 0
     private var sampleReady = false
     private var closed = false
@@ -29,7 +32,7 @@ internal class TapFeedbackOutput(context: Context) {
         if (closed || pool != null) return
         val soundPool = runCatching {
             SoundPool.Builder()
-                .setMaxStreams(1)
+                .setMaxStreams(3)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -61,7 +64,7 @@ internal class TapFeedbackOutput(context: Context) {
         val played = sampleReady && runCatching {
             (pool?.play(sampleId, 1f, 1f, 1, 0, 1f) ?: 0) != 0
         }.getOrDefault(false)
-        if (!played) view.playSoundEffect(SoundEffectConstants.CLICK)
+        if (!played && !playMediaFallback()) view.playSoundEffect(SoundEffectConstants.CLICK)
     }
 
     @MainThread
@@ -71,7 +74,17 @@ internal class TapFeedbackOutput(context: Context) {
         pool = null
         soundPool?.setOnLoadCompleteListener(null)
         soundPool?.release()
+        fallbackTone?.release()
+        fallbackTone = null
     }
+
+    private fun playMediaFallback(): Boolean = runCatching {
+        // Keep early taps and unavailable samples on media volume too.
+        val tone = fallbackTone ?: ToneGenerator(AudioManager.STREAM_MUSIC, 55).also {
+            fallbackTone = it
+        }
+        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 55)
+    }.getOrDefault(false)
 
     @Suppress("DEPRECATION")
     private fun playHapticFallback(view: View) {

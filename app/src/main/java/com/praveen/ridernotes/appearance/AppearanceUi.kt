@@ -187,7 +187,7 @@ private fun RadioChoice(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ToggleChoice(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun ToggleChoice(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         TactileCheckbox(checked, onCheckedChange = onChange)
         Text(label, modifier = Modifier.weight(1f))
@@ -348,9 +348,6 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                     onValueChange = { value -> controller.update { it.copy(artworkStrength = value) } })
                 Text("Background is always dimmed for contrast. Notes and controls use protective surfaces.",
                     style = MaterialTheme.typography.bodySmall)
-                ToggleChoice("Tap sound", settings.tapSound) { enabled ->
-                    controller.update { it.copy(tapSound = enabled) }
-                }
                 OutlinedButton(enabled = !importing, onClick = { picker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (importing) "Importing…" else "Use my painting / image")
                 }
