@@ -34,7 +34,8 @@ data class ReadingSettings(
     val themeId: String = "soft-dark",
     val artworkStrength: Float = .60f,
     val startTab: Int = 1,
-    val tapSound: Boolean = true
+    val tapSound: Boolean = true,
+    val tapVibration: Boolean = true
 ) {
     fun sanitized(): ReadingSettings = copy(
         artworkStrength = artworkStrength.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: .60f,
@@ -62,7 +63,8 @@ class ReadingPreferences(context: Context) {
         themeId = prefs.getString("theme", "soft-dark") ?: "soft-dark",
         artworkStrength = prefs.getFloat("artwork", .60f),
         startTab = prefs.getInt("start_tab", 1),
-        tapSound = prefs.getBoolean("tap_sound", true)
+        tapSound = prefs.getBoolean("tap_sound", true),
+        tapVibration = prefs.getBoolean("tap_vibration", true)
     ).sanitized())
         private set
 
@@ -76,7 +78,8 @@ class ReadingPreferences(context: Context) {
             .putBoolean("preview", next.showPreview).putBoolean("source", next.showSource)
             .putBoolean("timestamp", next.showTimestamp).putString("theme", next.themeId)
             .putFloat("artwork", next.artworkStrength).putInt("start_tab", next.startTab)
-            .putBoolean("tap_sound", next.tapSound).apply()
+            .putBoolean("tap_sound", next.tapSound)
+            .putBoolean("tap_vibration", next.tapVibration).apply()
     }
 
     fun expandedTopicIds(): Set<String> = prefs.getStringSet("expanded_topics", emptySet()).orEmpty().toSet()

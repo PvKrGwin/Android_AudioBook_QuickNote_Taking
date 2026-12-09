@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -103,9 +104,12 @@ fun TopicLibraryScreen(
     onStopPlayback: () -> Unit,
     onRefreshNotes: () -> Unit,
     onGoToOriginalNote: (SavedVoiceNote) -> Unit,
+    requestedPointId: String?,
+    onPointRequestHandled: (String) -> Unit,
     readOnly: Boolean = false
 ) {
     val context = LocalContext.current
+    val listState = rememberLazyListState()
     val readingPreferences = LocalReadingPreferences.current
     val readingSettings = readingPreferences.settings
     val mode = readingSettings.topicsMode
@@ -148,11 +152,15 @@ fun TopicLibraryScreen(
     var renameGroupName by remember { mutableStateOf("") }
     var expandedPlacements by remember { mutableStateOf(readingPreferences.expandedTopicIds()) }
     var collapsedDetailedPlacements by remember { mutableStateOf(readingPreferences.collapsedDetailedTopics()) }
+    var pendingPoint by remember { mutableStateOf<TopicPlacement?>(null) }
+    var revealedPointId by remember { mutableStateOf<String?>(null) }
+    var highlightedPointId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(expandedPlacements, collapsedDetailedPlacements) {
         readingPreferences.saveExpandedTopics(expandedPlacements)
         readingPreferences.saveCollapsedDetailedTopics(collapsedDetailedPlacements)
     }
     fun toggleExpanded(id: String, expanded: Boolean) {
+        if (revealedPointId == id) revealedPointId = null
         expandedPlacements = if (expanded) expandedPlacements - id else expandedPlacements + id
         collapsedDetailedPlacements = if (expanded) collapsedDetailedPlacements + id else collapsedDetailedPlacements - id
     }
@@ -210,6 +218,7 @@ fun TopicLibraryScreen(
 
     LaunchedEffect(currentGroupId) {
         selectedPlacementIds = emptySet()
+        revealedPointId = null
     }
 
     fun refresh() { library = TopicLibraryRepository.load(context) }
@@ -287,6 +296,46 @@ fun TopicLibraryScreen(
     } else currentGroup?.id?.let { id ->
         matchingPlacements.filter { it.groupId == id }.sortedBy { it.order }
     }.orEmpty()
+
+    LaunchedEffect(requestedPointId) {
+        pendingPoint = null
+        val id = requestedPointId ?: return@LaunchedEffect
+        val latest = withContext(Dispatchers.IO) { TopicLibraryRepository.load(context) }
+        val placement = latest.placements.firstOrNull { it.id == id }
+        if (placement == null || latest.groups.none { it.id == placement.groupId } ||
+            latest.items.none { it.id == placement.itemId }
+        ) {
+            onPointRequestHandled(id)
+            return@LaunchedEffect
+        }
+        library = latest
+        highlightedPointId = null
+        searchQuery = ""
+        if (filterColor != placement.color) filterColor = null
+        if (!placement.important) filterStarred = false
+        currentGroupId = placement.groupId
+        pendingPoint = placement
+    }
+
+    val pointIndex = pendingPoint?.takeIf { it.groupId == currentGroupId }?.let { point ->
+        placements.indexOfFirst { it.id == point.id }.takeIf { it >= 0 }
+            ?.plus(childGroups.size + if (mediaMessage != null) 1 else 0)
+    }
+    LaunchedEffect(pendingPoint, pointIndex) {
+        val point = pendingPoint ?: return@LaunchedEffect
+        val index = pointIndex ?: return@LaunchedEffect
+        listState.scrollToItem(index)
+        revealedPointId = point.id
+        highlightedPointId = point.id
+        pendingPoint = null
+        onPointRequestHandled(point.id)
+    }
+    LaunchedEffect(highlightedPointId) {
+        if (highlightedPointId != null) {
+            delay(1_000L)
+            highlightedPointId = null
+        }
+    }
 
     legendColor?.let { color ->
         InputDialog(
@@ -1000,7 +1049,11 @@ fun TopicLibraryScreen(
         }
         restoreStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         val cardShape = CardDefaults.shape
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(mode.gap.dp), modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            verticalArrangement = Arrangement.spacedBy(mode.gap.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
             mediaMessage?.let { message -> item { Text(message, style = MaterialTheme.typography.bodySmall) } }
             items(childGroups, key = { "group-${it.id}" }) { group ->
                 val feedback = rememberTactileFeedback()
@@ -1055,6 +1108,7 @@ fun TopicLibraryScreen(
                 }
                 val expanded = (if (mode == ReadingMode.DETAILED) placement.id !in collapsedDetailedPlacements
                     else placement.id in expandedPlacements) ||
+                    placement.id == revealedPointId ||
                     (playingFileName != null && note?.audioFile?.name == playingFileName)
                 if (searchQuery.isNotBlank()) {
                     val group = library.groups.firstOrNull { it.id == placement.groupId }
@@ -1087,7 +1141,9 @@ fun TopicLibraryScreen(
                         containerColor = topicCardColor(placement.color),
                         contentColor = MaterialTheme.colorScheme.onSurface
                     ),
-                    border = if (mode == ReadingMode.COMPACT) null else readingBorder(),
+                    border = if (placement.id == highlightedPointId) {
+                        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                    } else if (mode == ReadingMode.COMPACT) null else readingBorder(),
                     modifier = Modifier.fillMaxWidth()
                         .combinedClickable(
                             indication = LocalIndication.current,

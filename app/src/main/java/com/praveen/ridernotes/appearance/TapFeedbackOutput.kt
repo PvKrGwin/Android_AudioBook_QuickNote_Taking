@@ -2,6 +2,7 @@ package com.praveen.ridernotes.appearance
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.SoundPool
 import android.media.ToneGenerator
@@ -18,13 +19,19 @@ import androidx.annotation.MainThread
 import com.praveen.ridernotes.R
 import com.praveen.ridernotes.recording.RecordingController
 
-/** One local tick sample shared by the controls in the current app window. */
+/** Preloaded tap sounds shared by the controls in the current app window. */
 internal class TapFeedbackOutput(context: Context) {
     private val app = context.applicationContext
+    private val audioManager = app.getSystemService(AudioManager::class.java)
+    private val mediaAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
     private var pool: SoundPool? = null
     private var fallbackTone: ToneGenerator? = null
     private var sampleId = 0
-    private var sampleReady = false
+    private var bluetoothSampleId = 0
+    private val readySamples = mutableSetOf<Int>()
     private var closed = false
 
     @MainThread
@@ -33,38 +40,39 @@ internal class TapFeedbackOutput(context: Context) {
         val soundPool = runCatching {
             SoundPool.Builder()
                 .setMaxStreams(3)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
+                .setAudioAttributes(mediaAttributes)
                 .build()
         }.getOrNull() ?: return
         pool = soundPool
         runCatching {
             soundPool.setOnLoadCompleteListener { loadedPool, id, status ->
-                if (loadedPool === pool && id == sampleId) sampleReady = status == 0
+                if (loadedPool === pool && status == 0) readySamples.add(id)
             }
             sampleId = soundPool.load(app, R.raw.ui_tap_tick, 1)
+            bluetoothSampleId = soundPool.load(app, R.raw.ui_tap_tick_bluetooth, 1)
         }
     }
 
     @MainThread
-    fun play(view: View, soundEnabled: Boolean) {
+    fun play(view: View, soundEnabled: Boolean, vibrationEnabled: Boolean) {
         if (closed) return
-        runCatching {
-            if (!view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)) {
-                playHapticFallback(view)
+        if (vibrationEnabled) {
+            runCatching {
+                if (!view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)) {
+                    playHapticFallback(view)
+                }
             }
         }
         if (!soundEnabled || RecordingController.isRecordingOrStarting ||
             RecordingController.isFinishingRecording
         ) return
-        val played = sampleReady && runCatching {
-            (pool?.play(sampleId, 1f, 1f, 1, 0, 1f) ?: 0) != 0
+        val bluetooth = usesBluetoothMediaRoute()
+        // The Bluetooth clip gives short taps a lead-in before the regular tick.
+        val chosenSample = if (bluetooth && bluetoothSampleId in readySamples) bluetoothSampleId else sampleId
+        val played = chosenSample in readySamples && runCatching {
+            (pool?.play(chosenSample, 1f, 1f, 1, 0, 1f) ?: 0) != 0
         }.getOrDefault(false)
-        if (!played && !playMediaFallback()) view.playSoundEffect(SoundEffectConstants.CLICK)
+        if (!played && !playMediaFallback(bluetooth)) view.playSoundEffect(SoundEffectConstants.CLICK)
     }
 
     @MainThread
@@ -72,18 +80,38 @@ internal class TapFeedbackOutput(context: Context) {
         closed = true
         val soundPool = pool
         pool = null
+        readySamples.clear()
         soundPool?.setOnLoadCompleteListener(null)
         soundPool?.release()
         fallbackTone?.release()
         fallbackTone = null
     }
 
-    private fun playMediaFallback(): Boolean = runCatching {
+    private fun usesBluetoothMediaRoute(): Boolean {
+        val manager = audioManager ?: return false
+        return runCatching {
+            val routed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                manager.getAudioDevicesForAttributes(mediaAttributes)
+            } else {
+                emptyList()
+            }
+            val devices = routed.ifEmpty { manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).asList() }
+            devices.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                    it.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_BROADCAST
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun playMediaFallback(bluetooth: Boolean): Boolean = runCatching {
         // Keep early taps and unavailable samples on media volume too.
         val tone = fallbackTone ?: ToneGenerator(AudioManager.STREAM_MUSIC, 55).also {
             fallbackTone = it
         }
-        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 55)
+        tone.startTone(ToneGenerator.TONE_PROP_BEEP, if (bluetooth) 170 else 55)
     }.getOrDefault(false)
 
     @Suppress("DEPRECATION")

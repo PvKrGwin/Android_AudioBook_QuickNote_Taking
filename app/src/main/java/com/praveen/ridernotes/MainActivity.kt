@@ -63,6 +63,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,12 +92,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -110,10 +116,14 @@ import com.praveen.ridernotes.cloud.CloudSyncManager
 import com.praveen.ridernotes.cloud.PendingDeviceSignals
 import com.praveen.ridernotes.cloud.CloudRevision
 import com.praveen.ridernotes.cloud.PendingChangeSummaryBuilder
+import com.praveen.ridernotes.cloud.PendingChangeRow
+import com.praveen.ridernotes.cloud.PendingChangeTarget
+import com.praveen.ridernotes.cloud.PendingChangeTarget.NoteArea
 import com.praveen.ridernotes.cloud.CloudRevisionNotReady
 import com.praveen.ridernotes.cloud.CloudRecordingUnavailable
 import com.praveen.ridernotes.common.TranscriptEditor
 import com.praveen.ridernotes.common.ChangeDetails
+import com.praveen.ridernotes.common.DialogScrollColumn
 import com.praveen.ridernotes.cloud.PendingChangeSummary
 import com.praveen.ridernotes.common.TranscriptEdits
 import com.praveen.ridernotes.cloud.DeltaChangeJournal
@@ -1784,8 +1794,9 @@ private fun DetectorScreen(
     if (showAppearance) AppearanceDialog { showAppearance = false }
     if (showNotesDisplay) ReadingOptionsDialog(notes = true) { showNotesDisplay = false }
     val selectedNotePaths = remember { mutableStateOf<Set<String>>(emptySet()) }
-    val requestedOriginalNotePath = remember { mutableStateOf<String?>(null) }
-    val highlightedOriginalNotePath = remember { mutableStateOf<String?>(null) }
+    var requestedNote by remember { mutableStateOf<NoteNavigation?>(null) }
+    var highlightedNote by remember { mutableStateOf<NoteNavigation?>(null) }
+    var requestedTopicPointId by remember { mutableStateOf<String?>(null) }
     val notesListState = rememberLazyListState()
     val showDeleteConfirmation = remember { mutableStateOf(false) }
     val showLinkGuide = remember { mutableStateOf(false) }
@@ -1801,6 +1812,19 @@ private fun DetectorScreen(
     val addToTopicNote = remember { mutableStateOf<SavedVoiceNote?>(null) }
     val showTopChanges = remember { mutableStateOf(false) }
     val notesSearchQuery = remember { mutableStateOf("") }
+    fun showNote(note: SavedVoiceNote, area: NoteArea? = null) {
+        notesSearchQuery.value = ""
+        val source = NoteGrouping.sourceLabel(note.sourceApp)
+        expandedSources.value = NoteGrouping.setExpanded(expandedSources.value, source, true)
+        if (NoteGrouping.hasTitleGroups(source)) {
+            val groupKey = NoteGrouping.titleKey(source, note.title, note.author)
+            expandedTitles.value = NoteGrouping.setExpanded(expandedTitles.value, "$source::$groupKey", true)
+        }
+        requestedTopicPointId = null
+        highlightedNote = null
+        requestedNote = NoteNavigation(note.audioFile.absolutePath, area)
+        selectedTab.value = 1
+    }
     val context = LocalContext.current
     val otherDeviceNotices by PendingDeviceSignals.notices.collectAsState()
     val otherDeviceStatuses by PendingDeviceSignals.deviceStatuses.collectAsState()
@@ -2045,12 +2069,14 @@ private fun DetectorScreen(
         )
     }
     val noteCard: @Composable (SavedVoiceNote) -> Unit = { note ->
+        val highlight = highlightedNote?.takeIf { it.path == note.audioFile.absolutePath }
         SavedNoteCard(
             note = note,
             displaySettings = readingSettings,
             isPlaying = playingFileName.value == note.audioFile.name,
             isSelected = note.audioFile.absolutePath in selectedNotePaths.value,
-            isHighlighted = note.audioFile.absolutePath == highlightedOriginalNotePath.value,
+            isHighlighted = highlight != null && highlight.area == null,
+            pendingChangeArea = highlight?.area,
             onSelectionChange = { selected ->
                 selectedNotePaths.value = if (selected) {
                     selectedNotePaths.value + note.audioFile.absolutePath
@@ -2478,7 +2504,8 @@ private fun DetectorScreen(
                         CloudSyncManager.SyncState.FAILED
                     )
                 ) {
-                    val changes = remember(cloudSyncStatus.value, savedNotes.value) {
+                    val journalVersion by DeltaChangeJournal.changeVersion.collectAsState()
+                    val changes = remember(cloudSyncStatus.value, savedNotes.value, journalVersion) {
                         PendingChangeSummaryBuilder.build(context)
                     }
                     Card(
@@ -2491,7 +2518,26 @@ private fun DetectorScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text("Changes waiting for upload", fontWeight = FontWeight.Bold)
-                            ChangeDetails(changes.notes, changes.topics)
+                            PendingChangeDetails(changes.noteRows, changes.topicRows) { target ->
+                                when (target) {
+                                    is PendingChangeTarget.Note -> {
+                                        val note = savedNotes.value.firstOrNull {
+                                            it.audioFile.name == target.audioFileName
+                                        }
+                                        if (note != null) {
+                                            showTopChanges.value = false
+                                            showNote(note, target.area)
+                                        }
+                                    }
+                                    is PendingChangeTarget.TopicPoint -> {
+                                        showTopChanges.value = false
+                                        requestedNote = null
+                                        highlightedNote = null
+                                        requestedTopicPointId = target.placementId
+                                        selectedTab.value = 3
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2530,9 +2576,12 @@ private fun DetectorScreen(
                         }
                         item {
                             Card(Modifier.fillMaxWidth()) {
-                                Box(Modifier.padding(horizontal = 14.dp)) {
+                                Column(Modifier.padding(horizontal = 14.dp)) {
                                     ToggleChoice("Tap sound", readingSettings.tapSound) { enabled ->
                                         readingPreferences.update { it.copy(tapSound = enabled) }
+                                    }
+                                    ToggleChoice("Tap vibration", readingSettings.tapVibration) { enabled ->
+                                        readingPreferences.update { it.copy(tapVibration = enabled) }
                                     }
                                 }
                             }
@@ -3053,7 +3102,7 @@ private fun DetectorScreen(
                     }
 
                     LaunchedEffect(
-                        requestedOriginalNotePath.value,
+                        requestedNote,
                         selectedTab.value,
                         notesBySource,
                         expandedSources.value,
@@ -3061,8 +3110,8 @@ private fun DetectorScreen(
                         readingSettings.notesGrouped,
                         sortedNotes
                     ) {
-                        val requestedPath = requestedOriginalNotePath.value
-                        if (selectedTab.value != 1 || requestedPath == null) return@LaunchedEffect
+                        val navigation = requestedNote ?: return@LaunchedEffect
+                        val requestedPath = navigation.path
                         var targetIndex: Int? = null
                         if (!readingSettings.notesGrouped) {
                             targetIndex = sortedNotes.indexOfFirst { it.audioFile.absolutePath == requestedPath }
@@ -3097,20 +3146,21 @@ private fun DetectorScreen(
                             }
                         }
                         targetIndex?.let {
-                            delay(80)
-                            notesListState.animateScrollToItem(it)
-                            highlightedOriginalNotePath.value = requestedPath
-                            requestedOriginalNotePath.value = null
+                            if (navigation.area == null) {
+                                delay(80)
+                                notesListState.animateScrollToItem(it)
+                            } else {
+                                notesListState.scrollToItem(it)
+                            }
+                            highlightedNote = navigation
+                            requestedNote = null
                         }
                     }
 
-                    LaunchedEffect(highlightedOriginalNotePath.value) {
-                        val highlightedPath = highlightedOriginalNotePath.value
-                            ?: return@LaunchedEffect
-                        delay(3_000)
-                        if (highlightedOriginalNotePath.value == highlightedPath) {
-                            highlightedOriginalNotePath.value = null
-                        }
+                    LaunchedEffect(highlightedNote) {
+                        val highlight = highlightedNote ?: return@LaunchedEffect
+                        delay(if (highlight.area == null) 3_000L else 1_000L)
+                        if (highlightedNote == highlight) highlightedNote = null
                     }
 
                     Row(
@@ -3299,16 +3349,10 @@ private fun DetectorScreen(
                         onSeekRecording = onSeekNote,
                         onStopPlayback = onStopNote,
                         onRefreshNotes = onRefreshNotes,
-                        onGoToOriginalNote = { note ->
-                            notesSearchQuery.value = ""
-                            val source = NoteGrouping.sourceLabel(note.sourceApp)
-                            expandedSources.value = NoteGrouping.setExpanded(expandedSources.value, source, true)
-                            if (NoteGrouping.hasTitleGroups(source)) {
-                                val groupKey = NoteGrouping.titleKey(source, note.title, note.author)
-                                expandedTitles.value = NoteGrouping.setExpanded(expandedTitles.value, "$source::$groupKey", true)
-                            }
-                            requestedOriginalNotePath.value = note.audioFile.absolutePath
-                            selectedTab.value = 1
+                        onGoToOriginalNote = { note -> showNote(note) },
+                        requestedPointId = requestedTopicPointId,
+                        onPointRequestHandled = { id ->
+                            if (requestedTopicPointId == id) requestedTopicPointId = null
                         },
                         readOnly = cloudSyncStatus.value.pendingRemote != null ||
                             cloudSyncStatus.value.syncState == CloudSyncManager.SyncState.CLOUD_UPDATE_AVAILABLE
@@ -3428,6 +3472,40 @@ private fun NoteGroupHeader(
     }
 }
 
+private data class NoteNavigation(val path: String, val area: NoteArea?)
+
+@Composable
+private fun PendingChangeDetails(
+    notes: List<PendingChangeRow>,
+    topics: List<PendingChangeRow>,
+    onNavigate: (PendingChangeTarget) -> Unit
+) {
+    DialogScrollColumn(
+        label = "Cloud change details scrollbar",
+        modifier = Modifier.heightIn(max = 300.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (notes.isEmpty() && topics.isEmpty()) Text("No Notes or Topics changes found.")
+        listOf("Notes" to notes, "Topics" to topics).forEach { (heading, changes) ->
+            if (changes.isNotEmpty()) {
+                Text(heading, fontWeight = FontWeight.SemiBold)
+                changes.forEach { change ->
+                    val target = change.target
+                    Text(
+                        text = "• ${change.label}" + if (target != null) "  ›" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = if (target == null) Modifier else Modifier.fillMaxWidth().clickable(
+                            onClickLabel = "Go to change",
+                            role = Role.Button,
+                            onClick = { onNavigate(target) }
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SavedNoteCard(
     note: SavedVoiceNote,
@@ -3435,6 +3513,7 @@ private fun SavedNoteCard(
     isPlaying: Boolean,
     isSelected: Boolean,
     isHighlighted: Boolean,
+    pendingChangeArea: NoteArea?,
     onSelectionChange: (Boolean) -> Unit,
     playbackPositionMs: Long,
     playbackDurationMs: Long,
@@ -3456,7 +3535,24 @@ private fun SavedNoteCard(
     val mode = displaySettings.notesMode
     val zoom = displaySettings.notesZoom.factor
     var detailExpanded by remember(note.audioFile.absolutePath, mode) { mutableStateOf(mode == ReadingMode.DETAILED) }
-    val expanded = detailExpanded || isPlaying || isHighlighted
+    val jumpToTranscript = pendingChangeArea == NoteArea.TRANSCRIPT && !note.textOnly && !note.transcript.isNullOrBlank()
+    val jumpToTypedText = pendingChangeArea == NoteArea.TYPED_TEXT && note.textOnly
+    val jumpToSection = jumpToTranscript || jumpToTypedText
+    val highlightCard = isHighlighted || (pendingChangeArea != null && !jumpToSection)
+    val expanded = detailExpanded || isPlaying || highlightCard || jumpToSection
+    val sectionRequester = remember { BringIntoViewRequester() }
+    val sectionPreviewHeight = with(LocalDensity.current) { 108.dp.toPx() }
+    LaunchedEffect(jumpToSection) {
+        if (jumpToSection) {
+            detailExpanded = true
+            withFrameNanos { }
+            sectionRequester.bringIntoView(Rect(0f, 0f, 1f, sectionPreviewHeight))
+        }
+    }
+    val highlightSection = Modifier
+        .fillMaxWidth()
+        .bringIntoViewRequester(sectionRequester)
+        .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(4.dp))
     val mediaScope = rememberCoroutineScope()
     var pinStatus by remember(note.audioFile.name) { mutableStateOf<String?>(null) }
     var pinned by remember(note.audioFile.name) { mutableStateOf(PhoneMediaStorage.isPinned(context, note.audioFile)) }
@@ -3496,10 +3592,10 @@ private fun SavedNoteCard(
     Card(
         shape = cardShape,
         colors = CardDefaults.cardColors(
-            containerColor = if (isHighlighted) MaterialTheme.colorScheme.primaryContainer else readingCardColor(),
-            contentColor = if (isHighlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+            containerColor = if (highlightCard) MaterialTheme.colorScheme.primaryContainer else readingCardColor(),
+            contentColor = if (highlightCard) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
         ),
-        border = if (isSelected || isHighlighted) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        border = if (isSelected || highlightCard) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
             else if (mode == ReadingMode.COMPACT) null else readingBorder(),
         modifier = Modifier.fillMaxWidth()
             .combinedClickable(
@@ -3628,7 +3724,12 @@ private fun SavedNoteCard(
                 )
             }
             if (note.textOnly) {
-                Text("Typed note", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Typed note",
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = if (jumpToTypedText) highlightSection else Modifier,
+                    color = if (jumpToTypedText) MaterialTheme.colorScheme.onPrimaryContainer else Color.Unspecified
+                )
                 Text(note.typedNote.orEmpty())
             } else {
                 Text(
@@ -3637,7 +3738,12 @@ private fun SavedNoteCard(
                 )
             }
             if (!note.textOnly && !note.transcript.isNullOrBlank()) {
-                Text("Transcript", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Transcript",
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = if (jumpToTranscript) highlightSection else Modifier,
+                    color = if (jumpToTranscript) MaterialTheme.colorScheme.onPrimaryContainer else Color.Unspecified
+                )
                 if (allowTranscriptEdits && note.transcriptionStatus !in setOf("QUEUED", "TRANSCRIBING")) {
                     TactileTextButton(onClick = {
                         editing = runCatching { JSONObject(transcriptFile.readText()) }.getOrNull()

@@ -27,17 +27,22 @@ internal class RecordingAnnouncement(context: Context) {
     private var active: Playback? = null
 
     @MainThread
-    fun play(cue: Cue, onFinished: () -> Unit) {
+    fun play(cue: Cue, onFinished: () -> Unit) = play(cue, onFinished, onFinished)
+
+    @MainThread
+    fun play(cue: Cue, onFinished: () -> Unit, onFailure: () -> Unit) {
         cancel()
         val player = try {
             MediaPlayer()
         } catch (_: RuntimeException) {
-            onFinished()
+            onFailure()
             return
         }
-        val playback = Playback(player, onFinished)
+        val playback = Playback(player, onFinished, onFailure)
         active = playback
-        main.postDelayed(playback.timeout, PREPARE_TIMEOUT_MS)
+        // Standalone startup requires the cue, so allow a cold audio route time to prepare.
+        val prepareTimeout = if (cue == Cue.INDIVIDUAL) INDIVIDUAL_PREPARE_TIMEOUT_MS else PREPARE_TIMEOUT_MS
+        main.postDelayed(playback.timeout, prepareTimeout)
         try {
             player.setAudioAttributes(
                 AudioAttributes.Builder()
@@ -54,12 +59,12 @@ internal class RecordingAnnouncement(context: Context) {
                     main.removeCallbacks(playback.timeout)
                     main.postDelayed(playback.timeout, timeout)
                 } catch (_: RuntimeException) {
-                    finish(playback, notify = true)
+                    finish(playback, playback.onFailure)
                 }
             }
-            player.setOnCompletionListener { finish(playback, notify = true) }
+            player.setOnCompletionListener { finish(playback, playback.onFinished) }
             player.setOnErrorListener { _, _, _ ->
-                finish(playback, notify = true)
+                finish(playback, playback.onFailure)
                 true
             }
             requireNotNull(app.resources.openRawResourceFd(cue.resourceId)).use { source ->
@@ -67,29 +72,34 @@ internal class RecordingAnnouncement(context: Context) {
             }
             player.prepareAsync()
         } catch (_: Exception) {
-            finish(playback, notify = true)
+            finish(playback, playback.onFailure)
         }
     }
 
     @MainThread
     fun cancel() {
-        active?.let { finish(it, notify = false) }
+        active?.let { finish(it, null) }
     }
 
-    private fun finish(playback: Playback, notify: Boolean) {
+    private fun finish(playback: Playback, notify: (() -> Unit)?) {
         if (playback !== active) return
         active = null
         main.removeCallbacks(playback.timeout)
         playback.player.release()
-        if (notify) playback.onFinished()
+        notify?.invoke()
     }
 
-    private inner class Playback(val player: MediaPlayer, val onFinished: () -> Unit) {
-        val timeout = Runnable { finish(this, notify = true) }
+    private inner class Playback(
+        val player: MediaPlayer,
+        val onFinished: () -> Unit,
+        val onFailure: () -> Unit
+    ) {
+        val timeout = Runnable { finish(this, onFailure) }
     }
 
     private companion object {
         const val PREPARE_TIMEOUT_MS = 800L
+        const val INDIVIDUAL_PREPARE_TIMEOUT_MS = 1_500L
         const val OUTPUT_GRACE_MS = 350L
         const val MAX_CUE_PLAYBACK_MS = 4_000L
     }

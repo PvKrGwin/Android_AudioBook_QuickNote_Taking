@@ -57,7 +57,10 @@ internal fun rememberTactileFeedback(): TactileFeedback {
     val output = LocalTapFeedbackOutput.current
     val preferences = LocalReadingPreferences.current
     return remember(view, scope, output, preferences) {
-        TactileFeedback(scope) { output.play(view, preferences.settings.tapSound) }
+        TactileFeedback(scope) {
+            val settings = preferences.settings
+            output.play(view, soundEnabled = settings.tapSound, vibrationEnabled = settings.tapVibration)
+        }
     }
 }
 

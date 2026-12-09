@@ -6,6 +6,8 @@ import com.praveen.ridernotes.topics.TopicItem
 import com.praveen.ridernotes.topics.TopicLibrary
 import com.praveen.ridernotes.topics.TopicLibraryRepository
 import com.praveen.ridernotes.topics.TopicPlacement
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -15,6 +17,8 @@ import java.util.UUID
 object DeltaChangeJournal {
     const val FILE_NAME = "rider_notes_delta_journal.json"
     private const val SCHEMA_VERSION = 1
+    private val mutableChangeVersion = MutableStateFlow(0L)
+    val changeVersion = mutableChangeVersion.asStateFlow()
 
     data class Entry(
         val revision: DeltaEntityRevision,
@@ -389,6 +393,7 @@ object DeltaChangeJournal {
         temp.writeText(encode(entries))
         temp.copyTo(file, overwrite = true)
         temp.delete()
+        mutableChangeVersion.value += 1
     }
 
     private fun journalFile(context: Context) = File(context.filesDir, "sync/$FILE_NAME")

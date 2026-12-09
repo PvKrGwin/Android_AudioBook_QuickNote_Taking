@@ -17,6 +17,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.praveen.ridernotes.MainActivity
 import com.praveen.ridernotes.input.ButtonEvent
@@ -146,7 +147,17 @@ class VoiceRecordingService : Service() {
                 RecordingAnnouncement.Cue.MEDIA
             else -> RecordingAnnouncement.Cue.INDIVIDUAL
         }
-        announcement.play(cue, ::playStartBeepAndSchedule)
+        if (cue == RecordingAnnouncement.Cue.INDIVIDUAL) {
+            announcement.play(cue, ::playStartBeepAndSchedule, ::failIndividualAnnouncement)
+        } else {
+            announcement.play(cue, ::playStartBeepAndSchedule)
+        }
+    }
+
+    private fun failIndividualAnnouncement() {
+        val message = "Start announcement couldn't play. Tap Record again."
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        failRecordingStart(message)
     }
 
     @Suppress("DEPRECATION")
