@@ -77,18 +77,21 @@ internal fun PendingSyncIndicator(episodeIds: Set<String>) {
     }
 }
 
+internal enum class SyncSparkleStyle(val ring: Color, val highlight: Color) {
+    PENDING(Color(0xFFFF7288), Color(0xFFFFB8C2)),
+    COMPLETE(Color(0xFF68EF88), Color(0xFFC2FFD0))
+}
+
 @Composable
-internal fun Modifier.syncNowSparkles(active: Boolean): Modifier {
-    if (!active) return this
-    val orbit = remember { Animatable(1f) }
-    LaunchedEffect(Unit) {
+internal fun Modifier.syncNowSparkles(style: SyncSparkleStyle?): Modifier {
+    if (style == null) return this
+    val orbit = remember(style) { Animatable(1f) }
+    LaunchedEffect(style) {
         if (ValueAnimator.areAnimatorsEnabled()) {
             orbit.snapTo(0f)
             orbit.animateTo(1f, sparkleOrbit)
         }
     }
-    val red = Color(0xFFFF7288)
-    val highlight = Color(0xFFFFB8C2)
     return drawWithCache {
         val inset = 4.5.dp.toPx()
         if (size.minDimension <= 2 * inset) return@drawWithCache onDrawWithContent { drawContent() }
@@ -111,14 +114,14 @@ internal fun Modifier.syncNowSparkles(active: Boolean): Modifier {
 
         onDrawWithContent {
             drawContent()
-            drawPath(outline, red.copy(alpha = .44f), style = ringStroke)
+            drawPath(outline, style.ring.copy(alpha = .44f), style = ringStroke)
             val progress = orbit.value
             if (progress in 0f..<1f) {
                 val opacity = sparkleOpacity(progress)
                 val distance = progress * perimeter
-                drawTrail(distance, .16f, red.copy(alpha = .55f * opacity), trailStroke)
-                drawTrail(distance, .064f, highlight.copy(alpha = .94f * opacity), highlightStroke)
-                drawSparkles(highlight, opacity) { index ->
+                drawTrail(distance, .16f, style.ring.copy(alpha = .55f * opacity), trailStroke)
+                drawTrail(distance, .064f, style.highlight.copy(alpha = .94f * opacity), highlightStroke)
+                drawSparkles(style.highlight, opacity) { index ->
                     val position = (progress - index * .035f + 1f) % 1f
                     measure.getPosition(position * perimeter)
                 }

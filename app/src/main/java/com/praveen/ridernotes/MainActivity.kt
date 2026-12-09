@@ -2485,9 +2485,7 @@ private fun DetectorScreen(
                     Button(
                         onClick = onSyncNow,
                         enabled = topSyncEnabled,
-                        modifier = Modifier.weight(1f).syncNowSparkles(
-                            active = topSyncEnabled && topSyncState != CloudSyncManager.SyncState.OFFLINE_PENDING
-                        ),
+                        modifier = Modifier.weight(1f).syncNowSparkles(topSyncState.sparkleStyle),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = topSyncColor,
                             contentColor = if (topSyncState == CloudSyncManager.SyncState.OFFLINE_PENDING) {
@@ -2982,9 +2980,7 @@ private fun DetectorScreen(
                                     Button(
                                         onClick = onSyncNow,
                                         enabled = syncEnabled,
-                                        modifier = Modifier.fillMaxWidth().syncNowSparkles(
-                                            active = syncEnabled && syncState != CloudSyncManager.SyncState.OFFLINE_PENDING
-                                        ),
+                                        modifier = Modifier.fillMaxWidth().syncNowSparkles(syncState.sparkleStyle),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = syncContainerColor,
                                             contentColor = if (syncState == CloudSyncManager.SyncState.OFFLINE_PENDING) {
@@ -3836,6 +3832,14 @@ private fun StatusCard(enabled: Boolean, onOpenSettings: () -> Unit) {
         }
     }
 }
+
+private val CloudSyncManager.SyncState.sparkleStyle: SyncSparkleStyle?
+    get() = when (this) {
+        CloudSyncManager.SyncState.RECOMMENDED,
+        CloudSyncManager.SyncState.FAILED -> SyncSparkleStyle.PENDING
+        CloudSyncManager.SyncState.COMPLETED -> SyncSparkleStyle.COMPLETE
+        else -> null
+    }
 
 @Composable
 private fun CloudDestinationStatus(
