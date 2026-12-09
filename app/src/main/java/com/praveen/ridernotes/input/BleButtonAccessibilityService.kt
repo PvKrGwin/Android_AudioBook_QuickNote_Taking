@@ -33,6 +33,7 @@ import com.praveen.ridernotes.recording.RiderRecordTileService
 class BleButtonAccessibilityService : AccessibilityService() {
     private val detector = RemotePressPatternDetector()
     private val handler = Handler(Looper.getMainLooper())
+    private val screenTransitionChimes = ScreenTransitionChimes()
 
     private var lastDeviceId = -1
     private var lastDeviceName = "Beauty-R1"
@@ -101,6 +102,7 @@ class BleButtonAccessibilityService : AccessibilityService() {
         registerScreenOnReceiver()
         registerRecordingIndicatorReceiver()
         refreshRecordingIndicator()
+        screenTransitionChimes.preload(this)
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -401,6 +403,7 @@ class BleButtonAccessibilityService : AccessibilityService() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun playScreenReadyTone() {
+        if (screenTransitionChimes.play(screenOn = true)) return
         playScreenTransitionTone(
             tones = intArrayOf(
                 ToneGenerator.TONE_DTMF_1,
@@ -416,6 +419,7 @@ class BleButtonAccessibilityService : AccessibilityService() {
     }
 
     private fun playScreenOffTone() {
+        if (screenTransitionChimes.play(screenOn = false)) return
         playScreenTransitionTone(
             tones = intArrayOf(
                 ToneGenerator.TONE_DTMF_9,
@@ -486,6 +490,7 @@ class BleButtonAccessibilityService : AccessibilityService() {
             unregisterReceiver(screenOnReceiver)
             screenReceiverRegistered = false
         }
+        screenTransitionChimes.release()
         removeRecordingIndicator()
         if (indicatorReceiverRegistered) {
             unregisterReceiver(recordingStateReceiver)
