@@ -36,6 +36,16 @@ internal object NoteGrouping {
     fun <T> byLabel(notes: Iterable<T>, label: (T) -> String): Map<String, List<T>> =
         notes.groupByTo(sortedMapOf(String.CASE_INSENSITIVE_ORDER)) { label(it).trim() }
 
+    fun <T> byLatestRecording(
+        titles: Map<String, List<T>>,
+        newestFirst: Boolean,
+        recordedAt: (T) -> Long
+    ): List<Map.Entry<String, List<T>>> {
+        val latestRecordingTimes = titles.mapValues { (_, notes) -> notes.maxOf(recordedAt) }
+        val newestTitles = titles.entries.sortedByDescending { latestRecordingTimes.getValue(it.key) }
+        return if (newestFirst) newestTitles else newestTitles.asReversed()
+    }
+
     fun sameLabel(first: String?, second: String?): Boolean =
         first?.trim().equals(second?.trim(), ignoreCase = true)
 

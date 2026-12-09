@@ -48,6 +48,19 @@ class NoteGroupingTest {
     }
 
     @Test
+    fun titleGroupsRankByTheirNewestRecordingInBothDateOrders() {
+        val notes = listOf("Power" to 10L, "AI" to 20L, "ai" to 30L, "Power" to 40L)
+        val groups = NoteGrouping.byLabel(notes) { it.first }
+        val newest = NoteGrouping.byLatestRecording(groups, newestFirst = true) { it.second }
+        val oldest = NoteGrouping.byLatestRecording(groups, newestFirst = false) { it.second }
+
+        assertEquals(listOf("AI", "Power"), groups.keys.toList())
+        assertEquals(listOf("Power", "AI"), newest.map { it.key })
+        assertEquals(newest.asReversed(), oldest)
+        assertEquals(listOf("AI" to 20L, "ai" to 30L), newest.last().value)
+    }
+
+    @Test
     fun youtubeAndMusicKeepSeparateChannelsWhileCoursesGroupByTitle() {
         for (source in listOf(" youtube ", "YouTube Music", "com.google.android.youtube")) {
             val notes = listOf("Talk" to "Channel A", " talk " to " channel a ", "Talk" to "Channel B", "Talk" to "")

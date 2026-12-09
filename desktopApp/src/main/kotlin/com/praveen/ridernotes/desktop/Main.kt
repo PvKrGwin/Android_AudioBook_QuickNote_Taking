@@ -2105,8 +2105,18 @@ private fun NotesScreen(
             NoteGrouping.byLabel(sourceNotes, DesktopNote::title)
         }
     }
+    val orderedTitlesBySource = remember(titlesBySource, reading.noteOrder) {
+        titlesBySource.mapValues { (_, titles) ->
+            when (reading.noteOrder) {
+                PcNoteOrder.NEWEST, PcNoteOrder.OLDEST -> NoteGrouping.byLatestRecording(
+                    titles, reading.noteOrder == PcNoteOrder.NEWEST, DesktopNote::recordedAtEpochMs
+                )
+                PcNoteOrder.TITLE -> titles.entries.toList()
+            }
+        }
+    }
     val firstSource = grouped.keys.firstOrNull()
-    val firstTitle = firstSource?.let { titlesBySource.getValue(it).keys.firstOrNull() }
+    val firstTitle = firstSource?.let { orderedTitlesBySource.getValue(it).firstOrNull()?.key }
     var expandedSources by remember(snapshot.extractedRoot.absolutePath) {
         mutableStateOf(readingPreferences.expansion("noteSources", firstSource?.let(::setOf).orEmpty()))
     }
@@ -2257,12 +2267,12 @@ private fun NotesScreen(
                 ) {
                     grouped.forEach { (source, sourceNotes) ->
                         val expanded = NoteGrouping.isExpanded(expandedSources, source)
-                        val titleFolders = titlesBySource.getValue(source)
+                        val titleFolders = orderedTitlesBySource.getValue(source)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(
                                 onClick = {
                                     expandedSources = NoteGrouping.setExpanded(expandedSources, source, !expanded)
-                                    if (!NoteGrouping.sameLabel(selectedSource, source)) selectedTitle = titleFolders.keys.firstOrNull()
+                                    if (!NoteGrouping.sameLabel(selectedSource, source)) selectedTitle = titleFolders.firstOrNull()?.key
                                     selectedSource = source
                                 },
                                 modifier = Modifier.weight(1f)

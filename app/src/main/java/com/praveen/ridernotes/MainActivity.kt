@@ -3111,9 +3111,17 @@ private fun DetectorScreen(
                             NoteGrouping.byLabel(sortedNotes) { NoteGrouping.sourceLabel(it.sourceApp) }
                         } else emptyMap()
                     }
-                    val titlesBySource = remember(notesBySource) {
+                    val titlesBySource = remember(notesBySource, readingSettings.noteOrder) {
                         notesBySource.filterKeys(NoteGrouping::hasTitleGroups).mapValues { (source, notes) ->
-                            NoteGrouping.byLabel(notes) { NoteGrouping.titleKey(source, it.title, it.author) }
+                            val titles = NoteGrouping.byLabel(notes) { NoteGrouping.titleKey(source, it.title, it.author) }
+                            when (readingSettings.noteOrder) {
+                                NoteOrder.TITLE -> titles.entries.toList()
+                                NoteOrder.NEWEST, NoteOrder.OLDEST -> NoteGrouping.byLatestRecording(
+                                    titles,
+                                    newestFirst = readingSettings.noteOrder == NoteOrder.NEWEST,
+                                    recordedAt = SavedVoiceNote::recordedAtEpochMs
+                                )
+                            }
                         }
                     }
 
@@ -3121,6 +3129,7 @@ private fun DetectorScreen(
                         requestedNote,
                         selectedTab.value,
                         notesBySource,
+                        titlesBySource,
                         expandedSources.value,
                         expandedTitles.value,
                         readingSettings.notesGrouped,
