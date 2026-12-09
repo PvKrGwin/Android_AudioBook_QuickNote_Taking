@@ -2677,7 +2677,7 @@ private fun TopicFolderPickerDialog(
     var newFolderName by remember { mutableStateOf("") }
     var workingSnapshot by remember(snapshot) { mutableStateOf(snapshot) }
     val current = workingSnapshot.groups.firstOrNull { it.id == currentGroupId }
-    val children = workingSnapshot.groups.filter { it.parentId == currentGroupId }.sortedBy { it.order }
+    val children = workingSnapshot.groups.filter { it.parentId == currentGroupId }.sortedWith(topicFolderOrder)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(current?.let { desktopTopicPath(workingSnapshot, it) } ?: "Add note to Topics") },
@@ -2761,7 +2761,6 @@ private fun TopicsScreen(
     val reading = readingPreferences.settings
     var showDisplay by remember { mutableStateOf(false) }
     if (showDisplay) PcReadingDialog(notes = false) { showDisplay = false }
-    val orderedGroups = remember(snapshot) { flattenGroups(snapshot.groups) }
     var expandedGroupIds by remember(snapshot.extractedRoot.absolutePath) {
         mutableStateOf(readingPreferences.expansion("topicGroups", snapshot.groups.filter { it.parentId == null }.map { it.id }.toSet()))
     }
@@ -2773,7 +2772,8 @@ private fun TopicsScreen(
         readingPreferences.saveExpansion("collapsedTopicPoints", collapsedDetailedPointIds)
     }
     var selectedGroupId by remember(snapshot.extractedRoot.absolutePath) {
-        mutableStateOf(orderedGroups.firstOrNull()?.first?.id)
+        val firstGroup = snapshot.groups.asSequence().filter { it.parentId == null }.minWithOrNull(topicFolderOrder)
+        mutableStateOf(firstGroup?.id)
     }
     val pointsListState = rememberLazyListState()
     var jumpExpandedPointId by remember(snapshot.extractedRoot.absolutePath, selectedGroupId) {
@@ -2953,7 +2953,7 @@ private fun TopicsScreen(
         val selectedFolder = snapshot.groups.firstOrNull { it.id == linkPickerGroupId }
         val children = snapshot.groups
             .filter { it.parentId == linkPickerGroupId }
-            .sortedBy { it.order }
+            .sortedWith(topicFolderOrder)
         val alreadyLinkedHere = selectedFolder != null && sourcePlacement != null &&
             snapshot.placements.any {
                 it.itemId == sourcePlacement.itemId && it.groupId == selectedFolder.id
@@ -4433,18 +4433,8 @@ private fun desktopTopicPath(snapshot: BackupSnapshot, group: DesktopTopicGroup)
     return names.joinToString(" › ")
 }
 
-private fun flattenGroups(groups: List<DesktopTopicGroup>): List<Pair<DesktopTopicGroup, Int>> {
-    val byParent = groups.groupBy { it.parentId }
-    val output = mutableListOf<Pair<DesktopTopicGroup, Int>>()
-    fun visit(parentId: String?, depth: Int) {
-        byParent[parentId].orEmpty().sortedBy { it.order }.forEach { group ->
-            output += group to depth
-            visit(group.id, depth + 1)
-        }
-    }
-    visit(null, 0)
-    return output
-}
+private val topicFolderOrder = compareBy<DesktopTopicGroup, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
+    .thenBy { it.order }
 
 internal fun visibleTopicGroups(
     groups: List<DesktopTopicGroup>,
@@ -4453,7 +4443,7 @@ internal fun visibleTopicGroups(
     val byParent = groups.groupBy { it.parentId }
     val output = mutableListOf<Pair<DesktopTopicGroup, Int>>()
     fun visit(parentId: String?, depth: Int) {
-        byParent[parentId].orEmpty().sortedBy { it.order }.forEach { group ->
+        byParent[parentId].orEmpty().sortedWith(topicFolderOrder).forEach { group ->
             output += group to depth
             if (group.id in expandedIds) visit(group.id, depth + 1)
         }

@@ -2133,9 +2133,7 @@ private fun DetectorScreen(
     addToTopicNote.value?.let { note ->
         val library = topicPickerLibrary.value
         val currentFolder = library.groups.firstOrNull { it.id == topicPickerGroupId.value }
-        val visibleFolders = library.groups
-            .filter { it.parentId == topicPickerGroupId.value }
-            .sortedBy { it.order }
+        val visibleFolders = library.childGroupsByName(topicPickerGroupId.value)
         AlertDialog(
             onDismissRequest = { addToTopicNote.value = null },
             title = {

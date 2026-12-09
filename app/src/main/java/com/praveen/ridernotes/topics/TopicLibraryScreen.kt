@@ -284,9 +284,8 @@ fun TopicLibraryScreen(
         } while (changed)
     }
     val filtering = filterColor != null || filterStarred || searchQuery.isNotBlank()
-    val childGroups = library.groups
-        .filter { it.parentId == currentGroup?.id && (!filtering || it.id in relevantGroupIds) }
-        .sortedBy { it.order }
+    val childGroups = library.childGroupsByName(currentGroup?.id)
+        .filter { !filtering || it.id in relevantGroupIds }
     val allCurrentPlacements = currentGroup?.id?.let { id ->
         library.placements.filter { it.groupId == id }.sortedBy { it.order }
     }.orEmpty()
@@ -537,9 +536,7 @@ fun TopicLibraryScreen(
     }
     if (linkItemId != null) {
         val selectedFolder = library.groups.firstOrNull { it.id == linkPickerGroupId }
-        val visibleFolders = library.groups
-            .filter { it.parentId == linkPickerGroupId }
-            .sortedBy { it.order }
+        val visibleFolders = library.childGroupsByName(linkPickerGroupId)
         val alreadyLinkedHere = selectedFolder?.let { folder ->
             library.placements.any {
                 it.itemId == linkItemId && it.groupId == folder.id

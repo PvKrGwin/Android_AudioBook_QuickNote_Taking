@@ -46,7 +46,14 @@ data class TopicLibrary(
     val items: List<TopicItem> = emptyList(),
     val placements: List<TopicPlacement> = emptyList(),
     val colorLegend: Map<String, String> = emptyMap()
-)
+) {
+    internal fun childGroupsByName(parentId: String?): List<TopicGroup> =
+        groups.filter { it.parentId == parentId }
+            .sortedWith(
+                compareBy<TopicGroup, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
+                    .thenBy { it.order }
+            )
+}
 
 object TopicLibraryRepository {
     const val TYPE_RECORDING = "RECORDING"

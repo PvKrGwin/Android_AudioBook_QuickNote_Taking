@@ -453,12 +453,14 @@ class BackupEditingTest {
     }
 
     @Test
-    fun topicTreeOnlyShowsChildrenOfExpandedFolders() {
+    fun topicTreeShowsExpandedFoldersInAlphabeticalOrderAtEveryLevel() {
         val groups = listOf(
-            DesktopTopicGroup("biology", "Biology", null, 0),
+            DesktopTopicGroup("history", "History", null, 0),
             DesktopTopicGroup("plants", "Plants", "biology", 0),
             DesktopTopicGroup("cells", "Plant cells", "plants", 0),
-            DesktopTopicGroup("history", "History", null, 1)
+            DesktopTopicGroup("biology", "biology", null, 1),
+            DesktopTopicGroup("animals", " Animals ", "biology", 1),
+            DesktopTopicGroup("flowers", "flowers", "plants", 1)
         )
 
         assertEquals(
@@ -466,12 +468,12 @@ class BackupEditingTest {
             visibleTopicGroups(groups, emptySet()).map { it.first.id }
         )
         assertEquals(
-            listOf("biology", "plants", "history"),
+            listOf("biology", "animals", "plants", "history"),
             visibleTopicGroups(groups, setOf("biology")).map { it.first.id }
         )
         assertEquals(
-            listOf("biology", "plants", "cells", "history"),
-            visibleTopicGroups(groups, setOf("biology", "plants")).map { it.first.id }
+            listOf("biology" to 0, "animals" to 1, "plants" to 1, "flowers" to 2, "cells" to 2, "history" to 0),
+            visibleTopicGroups(groups, setOf("biology", "plants")).map { (group, depth) -> group.id to depth }
         )
     }
 
