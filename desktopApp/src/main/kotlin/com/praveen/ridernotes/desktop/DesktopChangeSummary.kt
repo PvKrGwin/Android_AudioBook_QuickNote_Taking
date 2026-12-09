@@ -7,11 +7,26 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
+sealed interface DesktopPendingChangeTarget {
+    data class Note(val noteId: String, val area: NoteArea) : DesktopPendingChangeTarget
+    data class TopicPoint(val placementId: String) : DesktopPendingChangeTarget
+
+    enum class NoteArea { NOTE, TYPED_TEXT, TRANSCRIPT }
+}
+
+data class DesktopPendingChangeRow(
+    val entityId: String,
+    val label: String,
+    val target: DesktopPendingChangeTarget? = null
+)
+
 data class DesktopChangeSummary(
-    val notes: List<String>,
-    val topics: List<String>
+    val noteRows: List<DesktopPendingChangeRow>,
+    val topicRows: List<DesktopPendingChangeRow>
 ) {
-    val isEmpty: Boolean get() = notes.isEmpty() && topics.isEmpty()
+    val notes: List<String> get() = noteRows.map(DesktopPendingChangeRow::label).distinct()
+    val topics: List<String> get() = topicRows.map(DesktopPendingChangeRow::label).distinct()
+    val isEmpty: Boolean get() = noteRows.isEmpty() && topicRows.isEmpty()
 }
 
 /** Human-readable preview of local work waiting for Sync now. */
@@ -28,61 +43,109 @@ object DesktopChangeSummaryBuilder {
 
     fun lastApplied(): DesktopChangeSummary? = runCatching {
         val json = JSONObject(lastAppliedFile.readText())
-        fun entries(key: String) = json.getJSONArray(key).let { array -> (0 until array.length()).map(array::getString) }
+        fun entries(key: String) = json.getJSONArray(key).let { array ->
+            (0 until array.length()).map { index ->
+                DesktopPendingChangeRow("last-applied:$key:$index", array.getString(index))
+            }
+        }
         DesktopChangeSummary(entries("notes"), entries("topics"))
     }.getOrNull()
-    fun build(base: BackupSnapshot?, current: BackupSnapshot?): DesktopChangeSummary {
+
+    fun build(
+        base: BackupSnapshot?,
+        current: BackupSnapshot?,
+        includeNavigation: Boolean = false
+    ): DesktopChangeSummary {
         if (base == null || current == null) return DesktopChangeSummary(emptyList(), emptyList())
-        val noteChanges = mutableListOf<String>()
-        val topicChanges = mutableListOf<String>()
+        val noteChanges = mutableListOf<DesktopPendingChangeRow>()
+        val topicChanges = mutableListOf<DesktopPendingChangeRow>()
+
+        val oldGroups = base.groups.associateBy(DesktopTopicGroup::id)
+        val newGroups = current.groups.associateBy(DesktopTopicGroup::id)
+        val oldItems = base.items.associateBy(DesktopTopicItem::id)
+        val newItems = current.items.associateBy(DesktopTopicItem::id)
+        val oldPlacements = base.placements.associateBy(DesktopTopicPlacement::id)
+        val newPlacements = current.placements.associateBy(DesktopTopicPlacement::id)
+        val livePlacements = if (includeNavigation) {
+            current.placements.filter { it.groupId in newGroups && it.itemId in newItems }
+        } else emptyList()
+        val livePlacementIds = livePlacements.mapTo(hashSetOf()) { it.id }
+        val placementByItem = livePlacements.distinctBy { it.itemId }.associateBy { it.itemId }
+        val placementByRecording = livePlacements.mapNotNull { placement ->
+            newItems[placement.itemId]?.takeIf { it.type == "RECORDING" }?.target?.let {
+                File(it).nameWithoutExtension to placement.id
+            }
+        }.distinctBy { it.first }.toMap()
+        fun noteTarget(note: DesktopNote, area: DesktopPendingChangeTarget.NoteArea): DesktopPendingChangeTarget? = when {
+            !includeNavigation -> null
+            note.topicOnly -> placementByRecording[note.id]?.let { DesktopPendingChangeTarget.TopicPoint(it) }
+            else -> DesktopPendingChangeTarget.Note(note.id, area)
+        }
+        fun itemTarget(itemId: String): DesktopPendingChangeTarget.TopicPoint? =
+            placementByItem[itemId]?.let { DesktopPendingChangeTarget.TopicPoint(it.id) }
+        fun addNote(id: String, label: String, target: DesktopPendingChangeTarget? = null) {
+            noteChanges += DesktopPendingChangeRow("note:$id", label, target)
+        }
+        fun addTopic(id: String, label: String, target: DesktopPendingChangeTarget.TopicPoint? = null) {
+            topicChanges += DesktopPendingChangeRow(id, label, target)
+        }
 
         val oldNotes = base.notes.associateBy(DesktopNote::id)
         val newNotes = current.notes.associateBy(DesktopNote::id)
         (newNotes.keys - oldNotes.keys).sorted().forEach { id ->
-            newNotes[id]?.let { noteChanges += "Added ${it.label()}${it.typedNote?.let { text -> "\n$text" }.orEmpty()}" }
+            val note = newNotes.getValue(id)
+            val area = if (note.textOnly) DesktopPendingChangeTarget.NoteArea.TYPED_TEXT
+                else DesktopPendingChangeTarget.NoteArea.NOTE
+            addNote(id, "Added ${note.label()}${note.typedNote?.let { "\n$it" }.orEmpty()}", noteTarget(note, area))
         }
         (oldNotes.keys - newNotes.keys).sorted().forEach { id ->
-            oldNotes[id]?.let { noteChanges += "Deleted ${it.label()}" }
+            addNote(id, "Deleted ${oldNotes.getValue(id).label()}")
         }
         (oldNotes.keys intersect newNotes.keys).sorted().forEach { id ->
             val old = oldNotes.getValue(id)
             val new = newNotes.getValue(id)
+            val changedTranscript = old.transcript != new.transcript
+            val changedTranscriptSegments = includeNavigation && old.transcriptSegments != new.transcriptSegments
             val details = listOfNotNull(
                 changed("Title", old.title, new.title), changed("Source", old.sourceApp, new.sourceApp),
                 changed("Author", old.author, new.author), changed("Module", old.module, new.module),
                 changed("Chapter", old.chapter, new.chapter), changed("Source link", old.sourceUrl, new.sourceUrl),
                 changed("Media position (ms)", old.playbackPositionMs, new.playbackPositionMs),
                 changed("Note text", old.typedNote, new.typedNote), changed("Transcript", old.transcript, new.transcript),
+                "Transcript segments updated".takeIf { !changedTranscript && changedTranscriptSegments },
                 changed("Transcription status", old.transcriptionStatus, new.transcriptionStatus),
                 changed("Audio file", old.audioFile?.name, new.audioFile?.name)
             )
-            if (details.isNotEmpty()) noteChanges += "Updated ${new.label()}\n${details.joinToString("\n")}"
+            if (details.isNotEmpty()) {
+                val area = when {
+                    new.textOnly && old.typedNote != new.typedNote -> DesktopPendingChangeTarget.NoteArea.TYPED_TEXT
+                    changedTranscript || changedTranscriptSegments -> DesktopPendingChangeTarget.NoteArea.TRANSCRIPT
+                    else -> DesktopPendingChangeTarget.NoteArea.NOTE
+                }
+                addNote(id, "Updated ${new.label()}\n${details.joinToString("\n")}", noteTarget(new, area))
+            }
         }
 
-        val oldGroups = base.groups.associateBy(DesktopTopicGroup::id)
-        val newGroups = current.groups.associateBy(DesktopTopicGroup::id)
         (newGroups.keys - oldGroups.keys).sorted().forEach { id ->
-            newGroups[id]?.let { topicChanges += "Folder added: ${it.name}" }
+            addTopic("topic-group:$id", "Folder added: ${newGroups.getValue(id).name}")
         }
         (oldGroups.keys - newGroups.keys).sorted().forEach { id ->
-            oldGroups[id]?.let { topicChanges += "Folder deleted: ${it.name}" }
+            addTopic("topic-group:$id", "Folder deleted: ${oldGroups.getValue(id).name}")
         }
         (oldGroups.keys intersect newGroups.keys).sorted().forEach { id ->
             val old = oldGroups.getValue(id)
             val new = newGroups.getValue(id)
             when {
-                old.name != new.name -> topicChanges += "Folder renamed: ${old.name} → ${new.name}"
-                old.parentId != new.parentId -> topicChanges += "Folder moved: ${new.name}"
+                old.name != new.name -> addTopic("topic-group:$id", "Folder renamed: ${old.name} → ${new.name}")
+                old.parentId != new.parentId -> addTopic("topic-group:$id", "Folder moved: ${new.name}")
             }
         }
 
-        val oldItems = base.items.associateBy(DesktopTopicItem::id)
-        val newItems = current.items.associateBy(DesktopTopicItem::id)
         (newItems.keys - oldItems.keys).sorted().forEach { id ->
-            newItems[id]?.let { topicChanges += "Point added: ${it.displayName()}" }
+            addTopic("topic-item:$id", "Point added: ${newItems.getValue(id).displayName()}", itemTarget(id))
         }
         (oldItems.keys - newItems.keys).sorted().forEach { id ->
-            oldItems[id]?.let { topicChanges += "Point deleted: ${it.displayName()}" }
+            addTopic("topic-item:$id", "Point deleted: ${oldItems.getValue(id).displayName()}")
         }
         (oldItems.keys intersect newItems.keys).sorted().forEach { id ->
             val old = oldItems.getValue(id)
@@ -92,34 +155,51 @@ object DesktopChangeSummaryBuilder {
                     changed("Title", old.title, new.title), changed("Text", old.text, new.text),
                     changed("Target", old.target, new.target), changed("Notes", old.additionalNotes, new.additionalNotes)
                 ).joinToString("\n")
-                topicChanges += "Point updated: ${new.displayName()}${if (detail.isBlank()) "" else "\n$detail"}"
+                addTopic(
+                    "topic-item:$id",
+                    "Point updated: ${new.displayName()}${if (detail.isBlank()) "" else "\n$detail"}",
+                    itemTarget(id)
+                )
             }
         }
 
-        val oldPlacements = base.placements.associateBy(DesktopTopicPlacement::id)
-        val newPlacements = current.placements.associateBy(DesktopTopicPlacement::id)
+        fun placementTarget(id: String): DesktopPendingChangeTarget.TopicPoint? =
+            id.takeIf { it in livePlacementIds }?.let { DesktopPendingChangeTarget.TopicPoint(it) }
         (newPlacements.keys - oldPlacements.keys).forEach { id ->
             val placement = newPlacements.getValue(id)
-            if (placement.itemId in oldItems) topicChanges +=
-                "Point linked: ${newItems[placement.itemId]?.displayName()} → ${newGroups[placement.groupId]?.name}"
+            if (placement.itemId in oldItems) addTopic(
+                "topic-placement:$id",
+                "Point linked: ${newItems[placement.itemId]?.displayName()} → ${newGroups[placement.groupId]?.name}",
+                placementTarget(id)
+            )
         }
         (oldPlacements.keys - newPlacements.keys).forEach { id ->
             val placement = oldPlacements.getValue(id)
-            if (placement.itemId in newItems) topicChanges +=
+            if (placement.itemId in newItems) addTopic(
+                "topic-placement:$id",
                 "Point unlinked: ${oldItems[placement.itemId]?.displayName()} ← ${oldGroups[placement.groupId]?.name}"
+            )
         }
         (oldPlacements.keys intersect newPlacements.keys).sorted().forEach { id ->
             val old = oldPlacements.getValue(id)
             val new = newPlacements.getValue(id)
             val itemName = newItems[new.itemId]?.displayName() ?: "Topic point"
-            if (old.important != new.important) topicChanges +=
-                if (new.important) "Starred: $itemName" else "Unstarred: $itemName"
-            if (old.color != new.color) topicChanges += "Highlight changed: $itemName · ${old.color} → ${new.color}"
-            if (old.groupId != new.groupId) topicChanges +=
-                "Point moved: $itemName · ${oldGroups[old.groupId]?.name} → ${newGroups[new.groupId]?.name}"
-            if (old.order != new.order) topicChanges += "Point reordered: $itemName · ${old.order + 1} → ${new.order + 1}"
+            val target = placementTarget(id)
+            if (old.important != new.important) addTopic(
+                "topic-placement:$id:star", if (new.important) "Starred: $itemName" else "Unstarred: $itemName", target
+            )
+            if (old.color != new.color) addTopic(
+                "topic-placement:$id:color", "Highlight changed: $itemName · ${old.color} → ${new.color}", target
+            )
+            if (old.groupId != new.groupId) addTopic(
+                "topic-placement:$id:move",
+                "Point moved: $itemName · ${oldGroups[old.groupId]?.name} → ${newGroups[new.groupId]?.name}", target
+            )
+            if (old.order != new.order) addTopic(
+                "topic-placement:$id:order", "Point reordered: $itemName · ${old.order + 1} → ${new.order + 1}", target
+            )
         }
-        return DesktopChangeSummary(noteChanges.distinct(), topicChanges.distinct())
+        return DesktopChangeSummary(noteChanges, topicChanges)
     }
 
     private fun changed(label: String, from: Any?, to: Any?): String? =

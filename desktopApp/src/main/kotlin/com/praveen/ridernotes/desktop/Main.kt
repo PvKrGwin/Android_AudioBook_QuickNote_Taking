@@ -35,6 +35,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,17 +59,25 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.DropdownMenuItem
@@ -85,10 +95,12 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import com.praveen.ridernotes.common.ChangeDetails
 import com.praveen.ridernotes.common.ChangeDetailRows
 import com.praveen.ridernotes.common.MediaStorageDialog
+import com.praveen.ridernotes.desktop.DesktopPendingChangeTarget.NoteArea
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
@@ -218,7 +230,8 @@ private fun RiderNotesDesktopApp(
     }
     var selectedTab by remember { mutableStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
-    var requestedNoteId by remember { mutableStateOf<String?>(null) }
+    var requestedNote by remember { mutableStateOf<DesktopNoteJump?>(null) }
+    var requestedTopicPointId by remember { mutableStateOf<String?>(null) }
     var showBackupStatus by remember { mutableStateOf(false) }
     var showCloudSyncReminder by remember { mutableStateOf(true) }
     var dirty by remember { mutableStateOf(false) }
@@ -1109,7 +1122,8 @@ private fun RiderNotesDesktopApp(
                 status = "Saved locally in ${lastSavedNoteLocation}. Sync now is recommended."
             }
             searchQuery = ""
-            requestedNoteId = note.id
+            requestedTopicPointId = null
+            requestedNote = DesktopNoteJump(note.id)
             selectedTab = 0
             closeMediaNote()
         }.onFailure {
@@ -1629,6 +1643,15 @@ private fun RiderNotesDesktopApp(
                         else -> "No local changes"
                     }, fontSize = 12.sp)
                 }
+                if (dirty) {
+                    PcAction(
+                        if (showPendingChanges) "▴" else "▾",
+                        { showPendingChanges = !showPendingChanges },
+                        modifier = Modifier.semantics {
+                            contentDescription = if (showPendingChanges) "Hide pending changes" else "View pending changes"
+                        }
+                    )
+                }
                 Box {
                     PcAction("More ⋮", { showHeaderMenu = true })
                     DesktopOverflowMenu(showHeaderMenu, { showHeaderMenu = false },
@@ -1712,7 +1735,9 @@ private fun RiderNotesDesktopApp(
                             confirmButton = { TextButton(onClick = { showDeviceStatuses = false }) { Text("Close") } })
                     }
                     if (showPendingChanges && dirty) {
-                        val changes = DesktopChangeSummaryBuilder.build(baseSnapshot, snapshot)
+                        val changes = remember(baseSnapshot, snapshot) {
+                            DesktopChangeSummaryBuilder.build(baseSnapshot, snapshot, includeNavigation = true)
+                        }
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
                             modifier = Modifier.fillMaxWidth()
@@ -1732,7 +1757,24 @@ private fun RiderNotesDesktopApp(
                                         fontSize = 12.sp
                                     )
                                 }
-                                if (!changes.isEmpty) ChangeDetailRows(changes.notes, changes.topics)
+                                if (!changes.isEmpty) {
+                                    DesktopPendingChangeRows(changes) { target ->
+                                        searchQuery = ""
+                                        showPendingChanges = false
+                                        when (target) {
+                                            is DesktopPendingChangeTarget.Note -> {
+                                                requestedTopicPointId = null
+                                                requestedNote = DesktopNoteJump(target.noteId, target.area)
+                                                selectedTab = 0
+                                            }
+                                            is DesktopPendingChangeTarget.TopicPoint -> {
+                                                requestedNote = null
+                                                requestedTopicPointId = target.placementId
+                                                selectedTab = 1
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -1970,9 +2012,9 @@ private fun RiderNotesDesktopApp(
                 NotesScreen(
                     loaded, ::markChanged, audioPlayer, searchQuery,
                     onSearchQueryChange = { searchQuery = it },
-                    requestedNoteId = requestedNoteId,
+                    requestedNote = requestedNote,
                     readOnly = cloudWriteLocked,
-                    onRequestedNoteShown = { requestedNoteId = null }
+                    onRequestedNoteShown = { jump -> if (requestedNote == jump) requestedNote = null }
                 )
             } else if (selectedTab == 1) {
                 ReadingTextScale(readingPreferences.settings.topicsZoom.factor) {
@@ -1985,13 +2027,52 @@ private fun RiderNotesDesktopApp(
                         },
                         onGoToOriginalNote = { note ->
                             searchQuery = ""
-                            requestedNoteId = note.id
+                            requestedTopicPointId = null
+                            requestedNote = DesktopNoteJump(note.id)
                             selectedTab = 0
+                        },
+                        requestedPointId = requestedTopicPointId,
+                        onPointRequestHandled = { id ->
+                            if (requestedTopicPointId == id) requestedTopicPointId = null
                         }
                     )
                 }
             } else {
                 UserManualScreen()
+            }
+        }
+    }
+}
+
+private data class DesktopNoteJump(val id: String, val area: NoteArea? = null)
+
+@Composable
+private fun DesktopPendingChangeRows(
+    changes: DesktopChangeSummary,
+    onNavigate: (DesktopPendingChangeTarget) -> Unit
+) {
+    listOf("Notes" to changes.noteRows, "Topics" to changes.topicRows).forEach { (heading, rows) ->
+        if (rows.isNotEmpty()) {
+            Text(heading, fontWeight = FontWeight.SemiBold)
+            rows.forEach { row ->
+                key(row.entityId) {
+                    val target = row.target
+                    if (target == null) {
+                        Text("• ${row.label}", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable(
+                                onClickLabel = "Go to change",
+                                role = Role.Button,
+                                onClick = { onNavigate(target) }
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("• ${row.label}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            Text("›", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
             }
         }
     }
@@ -2004,9 +2085,9 @@ private fun NotesScreen(
     audioPlayer: DesktopAudioPlayer,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
-    requestedNoteId: String?,
+    requestedNote: DesktopNoteJump?,
     readOnly: Boolean,
-    onRequestedNoteShown: () -> Unit
+    onRequestedNoteShown: (DesktopNoteJump) -> Unit
 ) {
     val readingPreferences = LocalPcReading.current
     val reading = readingPreferences.settings
@@ -2040,7 +2121,7 @@ private fun NotesScreen(
     var pendingDeleteLabel by remember { mutableStateOf("") }
     var sidebarWidth by remember { mutableStateOf(reading.notesSidebar) }
     LaunchedEffect(sidebarWidth) { delay(300); readingPreferences.update { it.copy(notesSidebar = sidebarWidth) } }
-    var highlightedNoteId by remember { mutableStateOf<String?>(null) }
+    var highlightedNote by remember { mutableStateOf<DesktopNoteJump?>(null) }
     val notesListState = rememberLazyListState()
     val searching = searchQuery.isNotBlank()
     val searchMatches = if (searching) notes.filter { noteMatchesSearch(it, searchQuery) } else emptyList()
@@ -2088,24 +2169,38 @@ private fun NotesScreen(
         }
     }
 
-    LaunchedEffect(requestedNoteId, notes) {
-        val target = notes.firstOrNull { it.id == requestedNoteId } ?: return@LaunchedEffect
+    LaunchedEffect(requestedNote, notes) {
+        val jump = requestedNote ?: return@LaunchedEffect
+        val target = notes.firstOrNull { it.id == jump.id }
+        if (target == null) {
+            onRequestedNoteShown(jump)
+            return@LaunchedEffect
+        }
+        highlightedNote = null
         selectNoteFolder(target)
         onSearchQueryChange("")
         val targetList = ordered(if (reading.grouped) notesInFolder(selectedSource, selectedTitle) else notes)
         val index = targetList.indexOfFirst { it.id == target.id }
         if (index >= 0) {
-            delay(80)
-            notesListState.animateScrollToItem(index)
-            highlightedNoteId = target.id
+            if (jump.area == null) {
+                delay(80)
+                notesListState.animateScrollToItem(index)
+            } else {
+                withFrameNanos { }
+                notesListState.requestScrollToItem(index)
+                snapshotFlow {
+                    notesListState.layoutInfo.visibleItemsInfo.any { it.key == jump.id && it.size > 0 }
+                }.first { it }
+            }
+            highlightedNote = jump
         }
-        onRequestedNoteShown()
+        onRequestedNoteShown(jump)
     }
 
-    LaunchedEffect(highlightedNoteId) {
-        val noteId = highlightedNoteId ?: return@LaunchedEffect
-        delay(3_000)
-        if (highlightedNoteId == noteId) highlightedNoteId = null
+    LaunchedEffect(highlightedNote) {
+        val jump = highlightedNote ?: return@LaunchedEffect
+        delay(if (jump.area == null) 3_000L else 1_000L)
+        if (highlightedNote == jump) highlightedNote = null
     }
 
     fun requestDelete(ids: Set<String>, label: String) {
@@ -2246,6 +2341,7 @@ private fun NotesScreen(
                 verticalArrangement = Arrangement.spacedBy(reading.notesMode.gap.dp)
             ) {
                 items(visibleNotes, key = { it.id }) { note ->
+                    val highlight = highlightedNote?.takeIf { it.id == note.id }
                     val goToSource = {
                                 readingPreferences.update { it.copy(grouped = true) }
                                 selectNoteFolder(note)
@@ -2268,7 +2364,8 @@ private fun NotesScreen(
                         snapshot = snapshot,
                         audioPlayer = audioPlayer,
                         selected = note.id in selectedNoteIds,
-                        highlighted = note.id == highlightedNoteId,
+                        highlighted = highlight != null && highlight.area == null,
+                        pendingChangeArea = highlight?.area,
                         onSelectedChange = { selected ->
                             selectedNoteIds = if (selected) selectedNoteIds + note.id else selectedNoteIds - note.id
                         },
@@ -2387,6 +2484,7 @@ private fun NoteCard(
     audioPlayer: DesktopAudioPlayer,
     selected: Boolean = false,
     highlighted: Boolean = false,
+    pendingChangeArea: NoteArea? = null,
     onSelectedChange: ((Boolean) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onAddToTopics: (() -> Unit)? = null,
@@ -2398,12 +2496,28 @@ private fun NoteCard(
     var detailExpanded by remember(note.id, mode) { mutableStateOf(mode == PcReadingMode.DETAILED) }
     val playback = audioPlayer.state
     val isCurrent = playback.file != null && playback.file?.name == note.audioFile?.name
-    val expanded = detailExpanded || isCurrent || highlighted
+    val jumpToTypedText = pendingChangeArea == NoteArea.TYPED_TEXT && !note.typedNote.isNullOrBlank()
+    val jumpToTranscript = pendingChangeArea == NoteArea.TRANSCRIPT && !note.transcript.isNullOrBlank()
+    val jumpToSection = jumpToTypedText || jumpToTranscript
+    val highlightCard = highlighted || (pendingChangeArea != null && !jumpToSection)
+    val expanded = detailExpanded || isCurrent || highlightCard || jumpToSection
+    val sectionRequester = remember { BringIntoViewRequester() }
+    val sectionPreviewHeight = with(LocalDensity.current) { 108.dp.toPx() }
+    LaunchedEffect(jumpToSection) {
+        if (jumpToSection) {
+            detailExpanded = true
+            withFrameNanos { }
+            sectionRequester.bringIntoView(Rect(0f, 0f, 1f, sectionPreviewHeight))
+        }
+    }
+    val sectionHighlight = Modifier.fillMaxWidth()
+        .bringIntoViewRequester(sectionRequester)
+        .background(MaterialTheme.colorScheme.primaryContainer)
     Card(
         modifier = Modifier.fillMaxWidth().clickable { detailExpanded = !detailExpanded },
         colors = CardDefaults.cardColors(
-            containerColor = if (highlighted) MaterialTheme.colorScheme.primaryContainer else pcCardColor(),
-            contentColor = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+            containerColor = if (highlightCard) MaterialTheme.colorScheme.primaryContainer else pcCardColor(),
+            contentColor = if (highlightCard) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
         ),
         border = pcReadingBorder(mode)
     ) {
@@ -2468,7 +2582,12 @@ private fun NoteCard(
                         note.author?.let { Text("Author / channel: $it") }
                         note.playbackPositionMs?.let { Text("Media position: ${formatPosition(it)}") }
                         note.typedNote?.takeIf(String::isNotBlank)?.let {
-                            Text("Typed note", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Typed note",
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = if (jumpToTypedText) sectionHighlight else Modifier,
+                                color = if (jumpToTypedText) MaterialTheme.colorScheme.onPrimaryContainer else Color.Unspecified
+                            )
                             Text(it)
                         }
                     }
@@ -2476,7 +2595,12 @@ private fun NoteCard(
                 Text("Transcription: ${note.transcriptionStatus}")
                 note.transcript?.takeIf(String::isNotBlank)?.let { transcript ->
                     Spacer(Modifier.height(4.dp))
-                    Text("Transcript", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Transcript",
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = if (jumpToTranscript) sectionHighlight else Modifier,
+                        color = if (jumpToTranscript) MaterialTheme.colorScheme.onPrimaryContainer else Color.Unspecified
+                    )
                     if (onEditTranscript != null) {
                         TextButton(onClick = onEditTranscript) { Text("Edit transcript") }
                     }
@@ -2619,7 +2743,9 @@ private fun TopicsScreen(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onWarning: (String) -> Unit,
-    onGoToOriginalNote: (DesktopNote) -> Unit
+    onGoToOriginalNote: (DesktopNote) -> Unit,
+    requestedPointId: String?,
+    onPointRequestHandled: (String) -> Unit
 ) {
     val readingPreferences = LocalPcReading.current
     val reading = readingPreferences.settings
@@ -2638,6 +2764,13 @@ private fun TopicsScreen(
     }
     var selectedGroupId by remember(snapshot.extractedRoot.absolutePath) {
         mutableStateOf(orderedGroups.firstOrNull()?.first?.id)
+    }
+    val pointsListState = rememberLazyListState()
+    var jumpExpandedPointId by remember(snapshot.extractedRoot.absolutePath, selectedGroupId) {
+        mutableStateOf<String?>(null)
+    }
+    var pointHighlight by remember(snapshot.extractedRoot.absolutePath) {
+        mutableStateOf<Pair<String, Long>?>(null)
     }
     var groupDialogParent by remember { mutableStateOf<String?>(null) }
     var showGroupDialog by remember { mutableStateOf(false) }
@@ -2714,12 +2847,12 @@ private fun TopicsScreen(
     }
 
     val searchMode = searchQuery.isNotBlank()
-    val itemByIdForSearch = snapshot.items.associateBy { it.id }
+    val itemById = snapshot.items.associateBy { it.id }
     val noteByTarget = snapshot.notes.flatMap { note ->
         listOfNotNull(note.audioFile?.name, note.id).map { it to note }
     }.toMap()
     val searchedPlacements = if (searchMode) snapshot.placements.filter { placement ->
-        val item = itemByIdForSearch[placement.itemId] ?: return@filter false
+        val item = itemById[placement.itemId] ?: return@filter false
         val linked = item.target?.let { target ->
             noteByTarget[File(target).name] ?: noteByTarget[File(target).nameWithoutExtension]
         }
@@ -2734,6 +2867,50 @@ private fun TopicsScreen(
     val filteredVisibleGroups = visibleTopicGroups(filteredGroups, expandedGroupIds)
     LaunchedEffect(searchQuery, filterColor, filterStarred, relevantGroupIds) {
         if (filtering) expandedGroupIds = expandedGroupIds + relevantGroupIds
+    }
+
+    val placements = matchingPlacements
+        .filter { searchMode || it.groupId == selectedGroupId }
+        .sortedBy { it.order }
+    val requestedPlacement = requestedPointId?.let { id -> snapshot.placements.firstOrNull { it.id == id } }
+    val requestedPointExists = requestedPlacement != null && requestedPlacement.itemId in itemById &&
+        snapshot.groups.any { it.id == requestedPlacement.groupId }
+    val requestedPointIndex = requestedPointId?.let { id -> placements.indexOfFirst { it.id == id } } ?: -1
+
+    LaunchedEffect(requestedPointId, requestedPlacement, requestedPointExists, selectedGroupId, snapshot.extractedRoot) {
+        val id = requestedPointId ?: return@LaunchedEffect
+        if (requestedPlacement == null || !requestedPointExists) {
+            onWarning("This Topic point is no longer available locally.")
+            onPointRequestHandled(id)
+            return@LaunchedEffect
+        }
+        selectedGroupId = requestedPlacement.groupId
+        expandedGroupIds = expandedGroupIds + topicGroupAndAncestorIds(snapshot.groups, requestedPlacement.groupId)
+        if (searchMode && searchedPlacements.none { it.id == id }) onSearchQueryChange("")
+        if (filterColor != null && filterColor != requestedPlacement.color) filterColor = null
+        if (filterStarred && !requestedPlacement.important) filterStarred = false
+    }
+
+    LaunchedEffect(
+        requestedPointId, requestedPointExists, requestedPlacement?.groupId,
+        selectedGroupId, requestedPointIndex, snapshot.extractedRoot
+    ) {
+        val id = requestedPointId ?: return@LaunchedEffect
+        if (!requestedPointExists || selectedGroupId != requestedPlacement?.groupId || requestedPointIndex < 0) {
+            return@LaunchedEffect
+        }
+        jumpExpandedPointId = id
+        pointsListState.requestScrollToItem(requestedPointIndex)
+        snapshotFlow { pointsListState.layoutInfo.visibleItemsInfo.any { it.key == id && it.size > 0 } }
+            .first { it }
+        pointHighlight = id to System.nanoTime()
+        onPointRequestHandled(id)
+    }
+
+    LaunchedEffect(pointHighlight) {
+        val highlight = pointHighlight ?: return@LaunchedEffect
+        delay(1_000)
+        if (pointHighlight == highlight) pointHighlight = null
     }
 
     if (showFilterColorDialog) {
@@ -3241,10 +3418,6 @@ private fun TopicsScreen(
 
         }
         val selected = snapshot.groups.firstOrNull { it.id == selectedGroupId }
-        val itemById = snapshot.items.associateBy { it.id }
-        val placements = (if (searchMode) searchedPlacements else snapshot.placements.filter { it.groupId == selectedGroupId })
-            .filter { topicPlacementMatches(it, filterColor, filterStarred) }
-            .sortedBy { it.order }
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 12.dp)) {
             DesktopScrollRow("Topics toolbar scrollbar", minimumWidth = 380.dp) {
                 Text(
@@ -3323,6 +3496,7 @@ private fun TopicsScreen(
                         })
                         PcAction("Collapse points", {
                             val ids = placements.map { it.id }.toSet()
+                            if (jumpExpandedPointId?.let(ids::contains) == true) jumpExpandedPointId = null
                             expandedPointIds = expandedPointIds - ids
                             collapsedDetailedPointIds = collapsedDetailedPointIds + ids
                         })
@@ -3418,6 +3592,7 @@ private fun TopicsScreen(
             DesktopLazyColumn(
                 label = "Topic points scrollbar",
                 modifier = Modifier.weight(1f).fillMaxWidth(),
+                state = pointsListState,
                 verticalArrangement = Arrangement.spacedBy(reading.topicsMode.gap.dp)
             ) {
                 itemsIndexed(placements, key = { _, placement -> placement.id }) { index, placement ->
@@ -3450,15 +3625,18 @@ private fun TopicsScreen(
                                         TextButton(onClick = goToSource) { Text("Go to source") }
                                     }
                                 }
+                                val savedExpanded = if (reading.topicsMode == PcReadingMode.DETAILED)
+                                    placement.id !in collapsedDetailedPointIds else placement.id in expandedPointIds
                                 TopicPointCard(
                                     snapshot = snapshot,
                                     item = item,
                                     placement = placement,
                                     serialNumber = index + 1,
                                     selected = placement.id in selectedPlacementIds,
-                                    detailExpanded = if (reading.topicsMode == PcReadingMode.DETAILED)
-                                        placement.id !in collapsedDetailedPointIds else placement.id in expandedPointIds,
+                                    highlighted = pointHighlight?.first == placement.id,
+                                    detailExpanded = placement.id == jumpExpandedPointId || savedExpanded,
                                     onExpandedChange = { expanded ->
+                                        if (jumpExpandedPointId == placement.id) jumpExpandedPointId = null
                                         expandedPointIds = if (expanded) expandedPointIds + placement.id else expandedPointIds - placement.id
                                         collapsedDetailedPointIds = if (expanded) collapsedDetailedPointIds - placement.id else collapsedDetailedPointIds + placement.id
                                     },
@@ -3610,6 +3788,7 @@ private fun TopicPointCard(
     placement: DesktopTopicPlacement,
     serialNumber: Int,
     selected: Boolean,
+    highlighted: Boolean,
     detailExpanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onSelectedChange: (Boolean) -> Unit,
@@ -3834,7 +4013,8 @@ private fun TopicPointCard(
     Card(
         modifier = Modifier.fillMaxWidth().clickable { onExpandedChange(!detailExpanded) },
         colors = CardDefaults.cardColors(containerColor = topicColor(placement.color), contentColor = MaterialTheme.colorScheme.onSurface),
-        border = pcReadingBorder(mode)
+        border = if (highlighted) androidx.compose.foundation.BorderStroke(3.dp, MaterialTheme.colorScheme.primary)
+            else pcReadingBorder(mode)
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = mode.padding.dp, vertical = (mode.padding / 2).dp),
             verticalArrangement = Arrangement.spacedBy(mode.gap.dp)) {
