@@ -2485,7 +2485,9 @@ private fun DetectorScreen(
                     Button(
                         onClick = onSyncNow,
                         enabled = topSyncEnabled,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).syncNowSparkles(
+                            active = topSyncEnabled && topSyncState != CloudSyncManager.SyncState.OFFLINE_PENDING
+                        ),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = topSyncColor,
                             contentColor = if (topSyncState == CloudSyncManager.SyncState.OFFLINE_PENDING) {
@@ -2980,7 +2982,9 @@ private fun DetectorScreen(
                                     Button(
                                         onClick = onSyncNow,
                                         enabled = syncEnabled,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().syncNowSparkles(
+                                            active = syncEnabled && syncState != CloudSyncManager.SyncState.OFFLINE_PENDING
+                                        ),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = syncContainerColor,
                                             contentColor = if (syncState == CloudSyncManager.SyncState.OFFLINE_PENDING) {

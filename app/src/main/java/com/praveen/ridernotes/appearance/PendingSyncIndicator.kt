@@ -13,15 +13,24 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.cos
 import kotlin.math.sin
+
+private val sparkleOrbit = tween<Float>(durationMillis = 3_600, easing = LinearEasing)
 
 @Composable
 internal fun PendingSyncIndicator(episodeIds: Set<String>) {
@@ -33,7 +42,7 @@ internal fun PendingSyncIndicator(episodeIds: Set<String>) {
         previousEpisodes.addAll(episodeIds)
         if (hasNewEpisode && ValueAnimator.areAnimatorsEnabled()) {
             orbit.snapTo(0f)
-            orbit.animateTo(1f, tween(durationMillis = 3_600, easing = LinearEasing))
+            orbit.animateTo(1f, sparkleOrbit)
         } else {
             orbit.snapTo(1f)
         }
@@ -48,7 +57,7 @@ internal fun PendingSyncIndicator(episodeIds: Set<String>) {
 
             val progress = orbit.value
             if (progress in 0f..<1f) {
-                val opacity = minOf(progress * 6f, (1f - progress) * 5f, 1f)
+                val opacity = sparkleOpacity(progress)
                 val angle = -90f + 360f * progress
                 val topLeft = center - Offset(radius, radius)
                 val bounds = Size(radius * 2f, radius * 2f)
@@ -57,20 +66,79 @@ internal fun PendingSyncIndicator(episodeIds: Set<String>) {
                 drawArc(yellow.copy(alpha = .94f * opacity), angle - 23f, 23f, useCenter = false,
                     topLeft = topLeft, size = bounds, style = Stroke(1.35.dp.toPx(), cap = StrokeCap.Round))
 
-                repeat(3) { index ->
+                drawSparkles(yellow, opacity) { index ->
                     val radians = Math.toRadians((angle - index * 36f).toDouble())
                     val distance = radius + 2.15.dp.toPx()
-                    val sparkle = center + Offset(cos(radians).toFloat(), sin(radians).toFloat()) * distance
-                    val extent = (1.14f - .24f * index).dp.toPx()
-                    val color = yellow.copy(alpha = opacity * (.9f - .19f * index))
-                    val horizontal = Offset(extent, 0f)
-                    val vertical = Offset(0f, extent)
-                    val width = .55.dp.toPx()
-                    drawLine(color, sparkle - horizontal, sparkle + horizontal, width, StrokeCap.Round)
-                    drawLine(color, sparkle - vertical, sparkle + vertical, width, StrokeCap.Round)
+                    center + Offset(cos(radians).toFloat(), sin(radians).toFloat()) * distance
                 }
             }
         }
         Text("›", fontSize = 20.sp)
+    }
+}
+
+@Composable
+internal fun Modifier.syncNowSparkles(active: Boolean): Modifier {
+    if (!active) return this
+    val orbit = remember { Animatable(1f) }
+    LaunchedEffect(Unit) {
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            orbit.snapTo(0f)
+            orbit.animateTo(1f, sparkleOrbit)
+        }
+    }
+    val red = Color(0xFFFF7288)
+    val highlight = Color(0xFFFFB8C2)
+    return drawWithCache {
+        val inset = 4.5.dp.toPx()
+        if (size.minDimension <= 2 * inset) return@drawWithCache onDrawWithContent { drawContent() }
+        val rect = Rect(inset, inset, size.width - inset, size.height - inset)
+        val outline = Path().apply { addRoundRect(RoundRect(rect, CornerRadius(rect.minDimension / 2f))) }
+        val measure = PathMeasure().apply { setPath(outline, forceClosed = true) }
+        val perimeter = measure.length
+        val trail = Path()
+        val ringStroke = Stroke(.85.dp.toPx())
+        val trailStroke = Stroke(1.05.dp.toPx(), cap = StrokeCap.Round)
+        val highlightStroke = Stroke(1.35.dp.toPx(), cap = StrokeCap.Round)
+
+        fun DrawScope.drawTrail(end: Float, fraction: Float, color: Color, stroke: Stroke) {
+            trail.reset()
+            val start = end - perimeter * fraction
+            if (start < 0f) measure.getSegment(perimeter + start, perimeter, trail, startWithMoveTo = true)
+            measure.getSegment(start.coerceAtLeast(0f), end, trail, startWithMoveTo = true)
+            drawPath(trail, color, style = stroke)
+        }
+
+        onDrawWithContent {
+            drawContent()
+            drawPath(outline, red.copy(alpha = .44f), style = ringStroke)
+            val progress = orbit.value
+            if (progress in 0f..<1f) {
+                val opacity = sparkleOpacity(progress)
+                val distance = progress * perimeter
+                drawTrail(distance, .16f, red.copy(alpha = .55f * opacity), trailStroke)
+                drawTrail(distance, .064f, highlight.copy(alpha = .94f * opacity), highlightStroke)
+                drawSparkles(highlight, opacity) { index ->
+                    val position = (progress - index * .035f + 1f) % 1f
+                    measure.getPosition(position * perimeter)
+                }
+            }
+        }
+    }
+}
+
+private fun sparkleOpacity(progress: Float): Float =
+    minOf(progress * 6f, (1f - progress) * 5f, 1f)
+
+private fun DrawScope.drawSparkles(tint: Color, opacity: Float, positionAt: (Int) -> Offset) {
+    val width = .55.dp.toPx()
+    repeat(3) { index ->
+        val sparkle = positionAt(index)
+        val extent = (1.14f - .24f * index).dp.toPx()
+        val color = tint.copy(alpha = opacity * (.9f - .19f * index))
+        val horizontal = Offset(extent, 0f)
+        val vertical = Offset(0f, extent)
+        drawLine(color, sparkle - horizontal, sparkle + horizontal, width, StrokeCap.Round)
+        drawLine(color, sparkle - vertical, sparkle + vertical, width, StrokeCap.Round)
     }
 }
