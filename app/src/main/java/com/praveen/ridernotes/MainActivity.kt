@@ -42,6 +42,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -362,6 +364,12 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             RiderNotesTheme {
+                val sound = LocalTapFeedbackOutput.current
+                LaunchedEffect(sound) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                        CloudSyncManager.completedUploads.collect { sound.playSyncCompletion() }
+                    }
+                }
                 DetectorScreen(
                     detectorEnabled = detectorEnabled,
                     onOpenAccessibilitySettings = {
@@ -2389,7 +2397,7 @@ private fun DetectorScreen(
                                 "${it.displayName}: ${it.statusLabel(deviceStatusClock)}"
                             }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        Text("›", fontSize = 20.sp)
+                        PendingSyncIndicator(freshPendingDevices.mapTo(mutableSetOf()) { it.episodeId })
                     }
                 }
             }

@@ -16,10 +16,20 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import java.io.File
 import java.util.concurrent.TimeUnit
 
 object CloudSyncManager {
+    // Send to one active foreground listener, with no pending chime to replay on resume.
+    private val uploadCompletions = Channel<Unit>()
+    internal val completedUploads = uploadCompletions.receiveAsFlow()
+
+    internal fun reportUploadCompletion() {
+        uploadCompletions.trySend(Unit)
+    }
+
     enum class Destination(val label: String, internal val key: String) {
         PRIMARY("Cloud 1 (primary)", "primary"),
         SECONDARY("Cloud 2 (secondary mirror)", "secondary")

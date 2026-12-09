@@ -31,6 +31,7 @@ internal class TapFeedbackOutput(context: Context) {
     private var fallbackTone: ToneGenerator? = null
     private var sampleId = 0
     private var bluetoothSampleId = 0
+    private var syncChimeId = 0
     private val readySamples = mutableSetOf<Int>()
     private var closed = false
 
@@ -39,7 +40,7 @@ internal class TapFeedbackOutput(context: Context) {
         if (closed || pool != null) return
         val soundPool = runCatching {
             SoundPool.Builder()
-                .setMaxStreams(3)
+                .setMaxStreams(4)
                 .setAudioAttributes(mediaAttributes)
                 .build()
         }.getOrNull() ?: return
@@ -50,6 +51,7 @@ internal class TapFeedbackOutput(context: Context) {
             }
             sampleId = soundPool.load(app, R.raw.ui_tap_tick, 1)
             bluetoothSampleId = soundPool.load(app, R.raw.ui_tap_tick_bluetooth, 1)
+            syncChimeId = soundPool.load(app, R.raw.ui_sync_complete_chime, 1)
         }
     }
 
@@ -73,6 +75,14 @@ internal class TapFeedbackOutput(context: Context) {
             (pool?.play(chosenSample, 1f, 1f, 1, 0, 1f) ?: 0) != 0
         }.getOrDefault(false)
         if (!played && !playMediaFallback(bluetooth)) view.playSoundEffect(SoundEffectConstants.CLICK)
+    }
+
+    @MainThread
+    fun playSyncCompletion() {
+        if (closed || syncChimeId !in readySamples || RecordingController.isRecordingOrStarting ||
+            RecordingController.isFinishingRecording
+        ) return
+        runCatching { pool?.play(syncChimeId, .85f, .85f, 2, 0, 1f) }
     }
 
     @MainThread

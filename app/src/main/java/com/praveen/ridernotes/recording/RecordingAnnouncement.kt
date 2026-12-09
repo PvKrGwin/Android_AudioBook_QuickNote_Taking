@@ -32,6 +32,7 @@ internal class RecordingAnnouncement(context: Context) {
     @MainThread
     fun play(cue: Cue, onFinished: () -> Unit, onFailure: () -> Unit) {
         cancel()
+        val standaloneStart = cue == Cue.INDIVIDUAL
         val player = try {
             MediaPlayer()
         } catch (_: RuntimeException) {
@@ -41,7 +42,7 @@ internal class RecordingAnnouncement(context: Context) {
         val playback = Playback(player, onFinished, onFailure)
         active = playback
         // Standalone startup requires the cue, so allow a cold audio route time to prepare.
-        val prepareTimeout = if (cue == Cue.INDIVIDUAL) INDIVIDUAL_PREPARE_TIMEOUT_MS else PREPARE_TIMEOUT_MS
+        val prepareTimeout = if (standaloneStart) INDIVIDUAL_PREPARE_TIMEOUT_MS else PREPARE_TIMEOUT_MS
         main.postDelayed(playback.timeout, prepareTimeout)
         try {
             player.setAudioAttributes(
@@ -53,9 +54,17 @@ internal class RecordingAnnouncement(context: Context) {
             player.setOnPreparedListener {
                 if (active !== playback) return@setOnPreparedListener
                 try {
-                    val timeout = (it.duration.toLong() + OUTPUT_GRACE_MS)
-                        .coerceIn(OUTPUT_GRACE_MS, MAX_CUE_PLAYBACK_MS)
+                    val timeout = if (standaloneStart) {
+                        val durationMs = runCatching { it.duration.toLong() }
+                            .getOrDefault(INDIVIDUAL_CLIP_DURATION_MS)
+                        durationMs.coerceIn(INDIVIDUAL_CLIP_DURATION_MS, MAX_CUE_PLAYBACK_MS) +
+                            INDIVIDUAL_OUTPUT_GRACE_MS
+                    } else {
+                        (it.duration.toLong() + OUTPUT_GRACE_MS)
+                            .coerceIn(OUTPUT_GRACE_MS, MAX_CUE_PLAYBACK_MS)
+                    }
                     it.start()
+                    playback.standalonePlaybackStarted = standaloneStart
                     main.removeCallbacks(playback.timeout)
                     main.postDelayed(playback.timeout, timeout)
                 } catch (_: RuntimeException) {
@@ -64,7 +73,9 @@ internal class RecordingAnnouncement(context: Context) {
             }
             player.setOnCompletionListener { finish(playback, playback.onFinished) }
             player.setOnErrorListener { _, _, _ ->
-                finish(playback, playback.onFailure)
+                // After a successful standalone start, leave the full cue and
+                // output grace before handing off to recording on an output error.
+                if (!playback.standalonePlaybackStarted) finish(playback, playback.onFailure)
                 true
             }
             requireNotNull(app.resources.openRawResourceFd(cue.resourceId)).use { source ->
@@ -94,13 +105,21 @@ internal class RecordingAnnouncement(context: Context) {
         val onFinished: () -> Unit,
         val onFailure: () -> Unit
     ) {
-        val timeout = Runnable { finish(this, onFailure) }
+        var standalonePlaybackStarted = false
+        val timeout = Runnable {
+            // After a successful standalone start, allow the full clip and output
+            // grace even if Android never delivers the completion event.
+            finish(this, if (standalonePlaybackStarted) onFinished else onFailure)
+        }
     }
 
     private companion object {
         const val PREPARE_TIMEOUT_MS = 800L
         const val INDIVIDUAL_PREPARE_TIMEOUT_MS = 1_500L
         const val OUTPUT_GRACE_MS = 350L
+        // Rounded up from cue_start_individual.wav for devices missing duration metadata.
+        const val INDIVIDUAL_CLIP_DURATION_MS = 1_900L
+        const val INDIVIDUAL_OUTPUT_GRACE_MS = 1_500L
         const val MAX_CUE_PLAYBACK_MS = 4_000L
     }
 }

@@ -321,6 +321,7 @@ class CloudSyncWorker(
             } else {
                 CloudSyncManager.markLocalChange(applicationContext)
             }
+            CloudSyncManager.reportUploadCompletion()
             Result.success()
         } catch (error: Exception) {
             CloudSyncManager.updateDestinationWaitingState(
