@@ -106,16 +106,18 @@ object TopicLibraryRepository {
         }
     }
 
-    @Synchronized fun deleteGroup(context: Context, groupId: String) {
+    @Synchronized fun deleteGroup(context: Context, groupId: String): Boolean {
         val current = load(context)
         val ids = mutableSetOf(groupId)
         do {
             val added = current.groups.filter { it.parentId in ids }.map { it.id }.filter(ids::add)
         } while (added.isNotEmpty())
+        val remaining = current.groups.filterNot { it.id in ids }
         save(context, pruneOrphans(context, current.copy(
-            groups = current.groups.filterNot { it.id in ids },
+            groups = remaining,
             placements = current.placements.filterNot { it.groupId in ids }
         )))
+        return remaining.size < current.groups.size
     }
 
     @Synchronized fun addText(
@@ -186,11 +188,12 @@ object TopicLibraryRepository {
         removePlacements(context, setOf(placementId))
     }
 
-    @Synchronized fun removePlacements(context: Context, placementIds: Set<String>) {
-        if (placementIds.isEmpty()) return
+    @Synchronized fun removePlacements(context: Context, placementIds: Set<String>): Boolean {
+        if (placementIds.isEmpty()) return false
         val current = load(context)
         val remaining = current.placements.filterNot { it.id in placementIds }
         save(context, pruneOrphans(context, current.copy(placements = normalizePlacements(remaining))))
+        return remaining.size < current.placements.size
     }
 
     @Synchronized fun setAdditionalNotes(context: Context, itemId: String, notes: String) {

@@ -31,6 +31,8 @@ internal class TapFeedbackOutput(context: Context) {
     private var fallbackTone: ToneGenerator? = null
     private var sampleId = 0
     private var bluetoothSampleId = 0
+    private var deleteSampleId = 0
+    private var bluetoothDeleteSampleId = 0
     private var syncChimeId = 0
     private val readySamples = mutableSetOf<Int>()
     private var closed = false
@@ -51,6 +53,8 @@ internal class TapFeedbackOutput(context: Context) {
             }
             sampleId = soundPool.load(app, R.raw.ui_tap_tick, 1)
             bluetoothSampleId = soundPool.load(app, R.raw.ui_tap_tick_bluetooth, 1)
+            deleteSampleId = soundPool.load(app, R.raw.ui_delete_shatter, 1)
+            bluetoothDeleteSampleId = soundPool.load(app, R.raw.ui_delete_shatter_bluetooth, 1)
             syncChimeId = soundPool.load(app, R.raw.ui_sync_complete_chime, 1)
         }
     }
@@ -65,25 +69,35 @@ internal class TapFeedbackOutput(context: Context) {
                 }
             }
         }
-        if (!soundEnabled || RecordingController.isRecordingOrStarting ||
-            RecordingController.isFinishingRecording
-        ) return
+        if (!soundEnabled || !canPlaySound()) return
         val bluetooth = usesBluetoothMediaRoute()
         // The Bluetooth clip gives short taps a lead-in before the regular tick.
         val chosenSample = if (bluetooth && bluetoothSampleId in readySamples) bluetoothSampleId else sampleId
-        val played = chosenSample in readySamples && runCatching {
-            (pool?.play(chosenSample, 1f, 1f, 1, 0, 1f) ?: 0) != 0
-        }.getOrDefault(false)
-        if (!played && !playMediaFallback(bluetooth)) view.playSoundEffect(SoundEffectConstants.CLICK)
+        if (!playSample(chosenSample) && !playMediaFallback(bluetooth)) view.playSoundEffect(SoundEffectConstants.CLICK)
+    }
+
+    @MainThread
+    fun playDelete(soundEnabled: Boolean) {
+        if (!soundEnabled || !canPlaySound()) return
+        val bluetooth = usesBluetoothMediaRoute()
+        val shatter = if (bluetooth && bluetoothDeleteSampleId in readySamples) {
+            bluetoothDeleteSampleId
+        } else deleteSampleId
+        if (!playSample(shatter)) playMediaFallback(bluetooth)
     }
 
     @MainThread
     fun playSyncCompletion() {
-        if (closed || syncChimeId !in readySamples || RecordingController.isRecordingOrStarting ||
-            RecordingController.isFinishingRecording
-        ) return
-        runCatching { pool?.play(syncChimeId, .85f, .85f, 2, 0, 1f) }
+        if (canPlaySound()) playSample(syncChimeId, volume = .85f, priority = 2)
     }
+
+    private fun canPlaySound(): Boolean =
+        !closed && !RecordingController.isRecordingOrStarting && !RecordingController.isFinishingRecording
+
+    private fun playSample(id: Int, volume: Float = 1f, priority: Int = 1): Boolean =
+        id in readySamples && runCatching {
+            (pool?.play(id, volume, volume, priority, 0, 1f) ?: 0) != 0
+        }.getOrDefault(false)
 
     @MainThread
     fun close() {

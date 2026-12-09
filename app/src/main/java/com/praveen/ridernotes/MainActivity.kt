@@ -892,14 +892,19 @@ class MainActivity : ComponentActivity() {
         cloudSyncStatus.value = CloudSyncManager.status(this)
     }
 
-    private fun deleteNotes(notes: List<SavedVoiceNote>) {
-        if (blockWriteForPendingCloud("deleting notes")) return
+    private fun deleteNotes(notes: List<SavedVoiceNote>): Boolean {
+        if (blockWriteForPendingCloud("deleting notes")) return false
         if (notes.any { it.audioFile.name == playingFileName.value }) {
             stopNotePlayback()
         }
-        notes.forEach { SavedVoiceNoteRepository.delete(this, it) }
+        val visibleBefore = savedNotes.value.mapTo(mutableSetOf(), SavedVoiceNote::audioFile)
+        val deleted = notes.filter {
+            SavedVoiceNoteRepository.delete(this, it) && it.audioFile in visibleBefore
+        }
         if (notes.isNotEmpty()) SyncRevisionStore.markLocalModified(this)
         refreshSavedNotes()
+        val visibleAfter = savedNotes.value.mapTo(mutableSetOf(), SavedVoiceNote::audioFile)
+        return deleted.any { it.audioFile !in visibleAfter }
     }
 
     private fun chooseCloudFolder() {
@@ -1734,7 +1739,7 @@ private fun DetectorScreen(
     onPlayNote: (SavedVoiceNote) -> Unit,
     onStopNote: () -> Unit,
     onSeekNote: (Long) -> Unit,
-    onDeleteNotes: (List<SavedVoiceNote>) -> Unit,
+    onDeleteNotes: (List<SavedVoiceNote>) -> Boolean,
     backupStatus: State<String>,
     sharedLinkStatus: State<String>,
     onExportNotes: (List<SavedVoiceNote>) -> Unit,
@@ -2214,6 +2219,7 @@ private fun DetectorScreen(
     }
 
     if (showDeleteConfirmation.value) {
+        val sound = LocalTapFeedbackOutput.current
         AlertDialog(
             onDismissRequest = { showDeleteConfirmation.value = false },
             title = { Text("Delete selected notes?") },
@@ -2226,10 +2232,12 @@ private fun DetectorScreen(
             confirmButton = {
                 TactileTextButton(
                     enabled = !cloudWriteLocked,
+                    playTapSound = false,
                     onClick = {
-                        onDeleteNotes(selectedNotes)
+                        val deleted = onDeleteNotes(selectedNotes)
                         selectedNotePaths.value = emptySet()
                         showDeleteConfirmation.value = false
+                        if (deleted) sound.playDelete(soundEnabled = readingSettings.tapSound)
                     }
                 ) {
                     Text("Delete")

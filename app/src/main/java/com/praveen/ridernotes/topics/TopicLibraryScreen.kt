@@ -112,6 +112,7 @@ fun TopicLibraryScreen(
     val listState = rememberLazyListState()
     val readingPreferences = LocalReadingPreferences.current
     val readingSettings = readingPreferences.settings
+    val sound = LocalTapFeedbackOutput.current
     val mode = readingSettings.topicsMode
     val folderFont = if (mode == ReadingMode.COMPACT) 14.sp else 16.sp
     val itemFont = 14.sp
@@ -429,13 +430,17 @@ fun TopicLibraryScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    TopicLibraryRepository.removePlacements(context, pendingPointDeleteIds)
-                    selectedPlacementIds = selectedPlacementIds - pendingPointDeleteIds
-                    pendingPointDeleteIds = emptySet()
-                    onRefreshNotes()
-                    refresh()
-                }) { Text("Yes, delete") }
+                TextButton(
+                    playTapSound = false,
+                    onClick = {
+                        val deleted = TopicLibraryRepository.removePlacements(context, pendingPointDeleteIds)
+                        selectedPlacementIds = selectedPlacementIds - pendingPointDeleteIds
+                        pendingPointDeleteIds = emptySet()
+                        onRefreshNotes()
+                        refresh()
+                        if (deleted) sound.playDelete(soundEnabled = readingSettings.tapSound)
+                    }
+                ) { Text("Yes, delete") }
             },
             dismissButton = {
                 TextButton(onClick = { pendingPointDeleteIds = emptySet() }) { Text("No") }
@@ -732,7 +737,17 @@ fun TopicLibraryScreen(
             onDismissRequest = { deleteGroupTarget = null },
             title = { Text("Delete ${group.name}?") },
             text = { Text("This removes the group, its subgroups, and their placements. Shared points and original recordings remain available elsewhere.") },
-            confirmButton = { TextButton(onClick = { TopicLibraryRepository.deleteGroup(context, group.id); deleteGroupTarget = null; refresh() }) { Text("Delete group") } },
+            confirmButton = {
+                TextButton(
+                    playTapSound = false,
+                    onClick = {
+                        val deleted = TopicLibraryRepository.deleteGroup(context, group.id)
+                        deleteGroupTarget = null
+                        refresh()
+                        if (deleted) sound.playDelete(soundEnabled = readingSettings.tapSound)
+                    }
+                ) { Text("Delete group") }
+            },
             dismissButton = { TextButton(onClick = { deleteGroupTarget = null }) { Text("Cancel") } }
         )
     }

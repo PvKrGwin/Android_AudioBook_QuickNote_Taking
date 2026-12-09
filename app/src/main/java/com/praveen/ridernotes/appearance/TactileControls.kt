@@ -51,15 +51,19 @@ internal val LocalTapFeedbackOutput = staticCompositionLocalOf<TapFeedbackOutput
 }
 
 @Composable
-internal fun rememberTactileFeedback(): TactileFeedback {
+internal fun rememberTactileFeedback(playTapSound: Boolean = true): TactileFeedback {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val output = LocalTapFeedbackOutput.current
     val preferences = LocalReadingPreferences.current
-    return remember(view, scope, output, preferences) {
+    return remember(view, scope, output, preferences, playTapSound) {
         TactileFeedback(scope) {
             val settings = preferences.settings
-            output.play(view, soundEnabled = settings.tapSound, vibrationEnabled = settings.tapVibration)
+            output.play(
+                view,
+                soundEnabled = playTapSound && settings.tapSound,
+                vibrationEnabled = settings.tapVibration
+            )
         }
     }
 }
@@ -197,9 +201,10 @@ internal fun TactileTextButton(
     shape: Shape = ButtonDefaults.shape,
     colors: ButtonColors = ButtonDefaults.textButtonColors(),
     contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
+    playTapSound: Boolean = true,
     content: @Composable RowScope.() -> Unit
 ) {
-    val feedback = rememberTactileFeedback()
+    val feedback = rememberTactileFeedback(playTapSound)
     TextButton(
         onClick = { feedback.activate(onClick) },
         modifier = modifier.then(feedback.motion(shape)),
