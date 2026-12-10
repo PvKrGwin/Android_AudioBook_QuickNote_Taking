@@ -543,11 +543,13 @@ object DesktopDeltaCloudTransport {
         } ?: DesktopDeviceIdentity.lastBackupPath()?.let(::File)?.takeUnless {
             runCatching { it.canonicalFile == zipFile.canonicalFile }.getOrDefault(it == zipFile)
         }
+        val activeTargets = revisions.asSequence().filter { it.operation == DeltaOperation.UPSERT }
+            .mapNotNull { it.relativePath }.map { File(extractedRoot, archivePath(it)).canonicalFile }.toSet()
         revisions.filter { it.relativePath != null }.forEach { revision ->
             val target = File(extractedRoot, archivePath(revision.relativePath.orEmpty())).canonicalFile
             require(target.path.startsWith(extractedRoot.canonicalPath + File.separator))
             if (revision.operation == DeltaOperation.DELETE) {
-                target.delete()
+                if (target !in activeTargets) target.delete()
             } else if (DesktopMediaStorage.isEvicted(zipFile, revision)) {
                 target.delete()
             } else {

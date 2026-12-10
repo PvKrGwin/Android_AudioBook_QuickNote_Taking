@@ -25,16 +25,8 @@ object BackupEditor {
         val existingIds = snapshot.notes.mapTo(mutableSetOf()) { it.id }
         val targets = noteIds.intersect(existingIds)
         if (targets.isEmpty()) return snapshot
-        DesktopUndoStore.capture(snapshot)
-        val companionExtensions = setOf("m4a", "wav", "json", "txt", "vtt", "srt")
-        snapshot.extractedRoot.walkTopDown()
-            .filter { it.isFile }
-            .filter {
-                it.nameWithoutExtension in targets &&
-                    it.extension.lowercase() in companionExtensions
-            }
-            .toList()
-            .forEach(File::delete)
+        prepareDeletion(snapshot)
+        deleteRecordingFiles(snapshot, targets)
         return BackupImporter.reload(snapshot)
     }
 
@@ -210,7 +202,7 @@ object BackupEditor {
 
     fun deleteGroup(snapshot: BackupSnapshot, groupId: String): BackupSnapshot {
         DesktopWriteGate.allow(snapshot) ?: return snapshot
-        DesktopUndoStore.capture(snapshot)
+        prepareDeletion(snapshot)
         val ids = mutableSetOf(groupId)
         do {
             val before = ids.size
@@ -218,7 +210,7 @@ object BackupEditor {
         } while (ids.size != before)
         val placements = snapshot.placements.filterNot { it.groupId in ids }
         val usedItemIds = placements.mapTo(mutableSetOf()) { it.itemId }
-        deleteOrphanFiles(snapshot, snapshot.items.filter { it.id !in usedItemIds })
+        deleteOrphanFiles(snapshot, usedItemIds)
         return saveLibrary(
             snapshot,
             groups = snapshot.groups.filterNot { it.id in ids },
@@ -347,10 +339,10 @@ object BackupEditor {
         val existingIds = snapshot.placements.mapTo(mutableSetOf()) { it.id }
         val targets = placementIds.intersect(existingIds)
         if (targets.isEmpty()) return snapshot
-        DesktopUndoStore.capture(snapshot)
+        prepareDeletion(snapshot)
         val placements = snapshot.placements.filterNot { it.id in targets }
         val usedIds = placements.mapTo(mutableSetOf()) { it.itemId }
-        deleteOrphanFiles(snapshot, snapshot.items.filter { it.id !in usedIds })
+        deleteOrphanFiles(snapshot, usedIds)
         return saveLibrary(
             snapshot,
             items = snapshot.items.filter { it.id in usedIds },
@@ -481,7 +473,9 @@ object BackupEditor {
             if (BackupImporter.reload(snapshot).items.none { it.target == relative }) destination.delete()
             throw error
         }
-        item.target?.let { File(snapshot.libraryRoot, it).delete() }
+        item.target?.takeIf { target ->
+            updated.items.none { it.type == "ATTACHMENT" && it.target == target }
+        }?.let { File(snapshot.libraryRoot, it).delete() }
         return updated
     }
 
@@ -538,10 +532,44 @@ object BackupEditor {
             siblings.sortedBy { it.order }.mapIndexed { index, value -> value.copy(order = index) }
         }
 
-    private fun deleteOrphanFiles(snapshot: BackupSnapshot, removed: List<DesktopTopicItem>) {
-        removed.filter { it.type == "ATTACHMENT" }.forEach { item ->
-            item.target?.let { File(snapshot.libraryRoot, it).delete() }
+    private fun prepareDeletion(snapshot: BackupSnapshot) {
+        DesktopUndoStore.capture(snapshot)
+        val journal = File(snapshot.extractedRoot, DesktopDeltaJournal.FILE_NAME)
+        if (!journal.isFile) {
+            // Legacy checkpoints need a baseline before their first deletion.
+            DesktopDeltaJournal.reconcile(snapshot)
         }
+    }
+
+    private fun deleteRecordingFiles(snapshot: BackupSnapshot, noteIds: Set<String>) {
+        if (noteIds.isEmpty()) return
+        val companionExtensions = setOf("m4a", "wav", "json", "txt", "vtt", "srt")
+        snapshot.extractedRoot.walkTopDown()
+            .filter { it.isFile && it.nameWithoutExtension in noteIds && it.extension.lowercase() in companionExtensions }
+            .toList()
+            .forEach(File::delete)
+    }
+
+    private fun deleteOrphanFiles(snapshot: BackupSnapshot, retainedItemIds: Set<String>) {
+        val (retained, removed) = snapshot.items.partition { it.id in retainedItemIds }
+        val retainedAttachments = retained.filter { it.type == "ATTACHMENT" }
+            .mapNotNull { item -> item.target?.let { File(snapshot.libraryRoot, it).normalize() } }
+            .toSet()
+        removed.filter { it.type == "ATTACHMENT" }.forEach { item ->
+            item.target?.let { File(snapshot.libraryRoot, it).normalize() }
+                ?.takeUnless { it in retainedAttachments }?.delete()
+        }
+        val removedRecordingIds = removed.filter { it.type == "RECORDING" }
+            .mapNotNull { item -> item.target?.let { File(it).nameWithoutExtension } }
+            .toSet()
+        val retainedRecordingIds = retained.filter { it.type == "RECORDING" }
+            .mapNotNull { item -> item.target?.let { File(it).nameWithoutExtension } }
+            .toSet()
+        val orphanRecordingIds = removedRecordingIds - retainedRecordingIds
+        val topicOnlyIds = snapshot.notes.asSequence()
+            .filter { it.topicOnly && it.id in orphanRecordingIds }
+            .mapTo(mutableSetOf()) { it.id }
+        deleteRecordingFiles(snapshot, topicOnlyIds)
     }
 
     private fun id(): String = UUID.randomUUID().toString()

@@ -1,8 +1,11 @@
 package com.praveen.ridernotes.desktop
 
 import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -121,6 +124,67 @@ class DesktopChangeSummaryTest {
         val change = DesktopChangeSummaryBuilder.build(base, current, includeNavigation = true).noteRows.single()
 
         assertEquals(DesktopPendingChangeTarget.TopicPoint("clip-location"), change.target)
+    }
+
+    @Test
+    fun receivedChangesKeepTargetsAcrossRestartAndMetadataOnlyReload() {
+        val directory = createTempDirectory("applied-changes").toFile()
+        try {
+            val marker = File(directory, "last-applied-changes.json")
+            val base = snapshot().copy(sourceZip = File(directory, "Cloud1.zip"))
+            val accepted = base.copy(
+                notes = listOf(note("received-note", textOnly = true)),
+                groups = listOf(DesktopTopicGroup("g", "Folder", null, 0)),
+                items = listOf(DesktopTopicItem("i", "TEXT", "Received point", null, null, 1L)),
+                placements = listOf(DesktopTopicPlacement("p", "g", "i", 0, false, "WHITE")),
+                sourceZipLastModified = 1L
+            )
+            val store = DesktopAppliedChanges(marker)
+            val applied = assertNotNull(store.afterAccept(base, accepted, null))
+            assertTrue(applied.recent)
+            assertEquals(DesktopPendingChangeTarget.Note("received-note", DesktopPendingChangeTarget.NoteArea.TYPED_TEXT),
+                applied.summary.noteRows.single().target)
+            assertEquals(DesktopPendingChangeTarget.TopicPoint("p"),
+                applied.summary.topicRows.single { it.entityId == "topic-item:i" }.target)
+            assertEquals(applied, DesktopAppliedChanges(marker).read(accepted))
+            assertNull(store.read(accepted.copy(sourceZip = File(directory, "Different.zip"))))
+
+            val metadataOnly = accepted.copy(sourceZipLastModified = 2L)
+            assertFalse(assertNotNull(store.read(metadataOnly)).recent)
+            assertEquals(applied, store.afterAccept(accepted, metadataOnly, applied))
+            assertEquals(applied, DesktopAppliedChanges(marker).read(metadataOnly))
+
+            val history = applied.copy(recent = false)
+            store.save(metadataOnly, history)
+            assertEquals(history, DesktopAppliedChanges(marker).read(metadataOnly))
+
+            val nextUpdate = metadataOnly.copy(
+                notes = metadataOnly.notes + note("newer-note"),
+                sourceZipLastModified = 3L
+            )
+            val newest = assertNotNull(store.afterAccept(metadataOnly, nextUpdate, history))
+            assertTrue(newest.recent)
+            assertEquals(listOf("note:newer-note"), newest.summary.noteRows.map { it.entityId })
+            assertTrue(newest.summary.topicRows.isEmpty())
+            assertEquals(newest, DesktopAppliedChanges(marker).read(nextUpdate))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyLastAppliedRowsRemainReadableWithoutNavigation() {
+        val directory = createTempDirectory("applied-changes-legacy").toFile()
+        try {
+            val marker = File(directory, "last-applied-changes.json")
+            marker.writeText("""{"notes":["Added a note"],"topics":[]}""")
+            val applied = assertNotNull(DesktopAppliedChanges(marker).read(snapshot()))
+            assertFalse(applied.recent)
+            assertEquals(listOf("Added a note"), applied.summary.notes)
+            assertNull(applied.summary.noteRows.single().target)
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     private fun snapshot(

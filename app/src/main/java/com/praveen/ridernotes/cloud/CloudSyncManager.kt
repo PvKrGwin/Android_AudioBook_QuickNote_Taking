@@ -19,12 +19,14 @@ import androidx.work.workDataOf
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 object CloudSyncManager {
     // Send to one active foreground listener, with no pending chime to replay on resume.
     private val uploadCompletions = Channel<Unit>()
     internal val completedUploads = uploadCompletions.receiveAsFlow()
+    private var runningManualUpload: UUID? = null
 
     internal fun reportUploadCompletion() {
         uploadCompletions.trySend(Unit)
@@ -114,17 +116,20 @@ object CloudSyncManager {
         ?.let { DocumentFile.fromTreeUri(context, it) }
 
     fun status(context: Context): Status {
+        expireQueuedUpload(context)
         val uri = destinationUri(context)
         val secondaryUri = destinationUri(context, Destination.SECONDARY)
-        val name = uri?.let {
-            runCatching { DocumentFile.fromTreeUri(context, it)?.name }.getOrNull()
-        }
-        val secondaryName = secondaryUri?.let {
-            runCatching { DocumentFile.fromTreeUri(context, it)?.name }.getOrNull()
-        }
         val selectedMode = mode(context)
+        val online = isNetworkReady(context, selectedMode)
+        val name = uri?.takeIf { online }?.let {
+            runCatching { DocumentFile.fromTreeUri(context, it)?.name }.getOrNull()
+        }
+        val secondaryName = secondaryUri?.takeIf { online }?.let {
+            runCatching { DocumentFile.fromTreeUri(context, it)?.name }.getOrNull()
+        }
         val dirty = SyncRevisionStore.syncRecommended(context)
         val prefs = preferences(context)
+        val uploadPause = prefs.getString(KEY_UPLOAD_PAUSE, null)
         val storedState = if (!prefs.contains(KEY_SYNC_STATE)) {
             if (dirty) SyncState.RECOMMENDED else SyncState.UP_TO_DATE
         } else runCatching {
@@ -142,13 +147,15 @@ object CloudSyncManager {
         val effectiveState = when {
             uri == null || selectedMode == Mode.OFF -> SyncState.DISABLED
             SyncRevisionStore.pendingRemote(context) != null -> SyncState.CLOUD_UPDATE_AVAILABLE
-            destinationFailed && storedState in setOf(SyncState.QUEUED, SyncState.SYNCING) -> storedState
+            uploadPause != null -> SyncState.FAILED
+            prefs.contains(KEY_MANUAL_UPLOAD_ID) &&
+                storedState in setOf(SyncState.QUEUED, SyncState.SYNCING) -> storedState
             storedState == SyncState.FAILED || destinationFailed -> SyncState.FAILED
             dirty && storedState !in setOf(SyncState.QUEUED, SyncState.SYNCING) ->
-                if (isNetworkReady(context, selectedMode)) SyncState.RECOMMENDED
+                if (online) SyncState.RECOMMENDED
                 else SyncState.OFFLINE_PENDING
             destinationPending && storedState !in setOf(SyncState.QUEUED, SyncState.SYNCING) ->
-                if (isNetworkReady(context, selectedMode)) SyncState.RECOMMENDED
+                if (online) SyncState.RECOMMENDED
                 else SyncState.OFFLINE_PENDING
             !dirty && storedState in setOf(
                 SyncState.RECOMMENDED,
@@ -162,7 +169,8 @@ object CloudSyncManager {
         return Status(
             destinationName = name ?: uri?.lastPathSegment,
             mode = selectedMode,
-            message = preferences(context).getString(KEY_STATUS, "").orEmpty(),
+            message = if (effectiveState == SyncState.FAILED && uploadPause != null) uploadPause
+                else prefs.getString(KEY_STATUS, "").orEmpty(),
             destinationPath = name,
             destinationWebUrl = preferences(context)
                 .getString(webUrlKey(Destination.PRIMARY), null)
@@ -203,6 +211,7 @@ object CloudSyncManager {
         destination: Destination = Destination.PRIMARY
     ) {
         val previous = destinationUri(context, destination)
+        if (previous != uri) cancelManualUpload(context)
         preferences(context).edit()
             .putString(treeUriKey(destination), uri.toString())
             .putString(
@@ -224,7 +233,7 @@ object CloudSyncManager {
                 "Baseline upload required"
             )
             requestFullCheckpointUpload(context)
-            SyncRevisionStore.markLocalModified(context)
+            SyncRevisionStore.markLocalModified(context, contentChanged = false)
         }
         schedule(context)
         PendingDeviceSignals.configure(context)
@@ -235,6 +244,7 @@ object CloudSyncManager {
         destination: Destination = Destination.PRIMARY
     ) {
         val previous = destinationUri(context, destination)
+        if (previous != null) cancelManualUpload(context)
         preferences(context).edit()
             .remove(treeUriKey(destination))
             .remove(webUrlKey(destination))
@@ -262,6 +272,7 @@ object CloudSyncManager {
     }.getOrDefault(Mode.OFF)
 
     fun setMode(context: Context, mode: Mode) {
+        if (this.mode(context) != mode) cancelManualUpload(context)
         preferences(context).edit()
             .putString(KEY_MODE, mode.name)
             .putString(
@@ -275,42 +286,152 @@ object CloudSyncManager {
         PendingDeviceSignals.configure(context)
     }
 
-    fun enqueueNow(context: Context, replaceQueuedWork: Boolean = true) {
+    @Synchronized
+    fun enqueueNow(context: Context) {
         val selectedMode = mode(context)
         if (destinationUri(context, Destination.PRIMARY) == null || selectedMode == Mode.OFF) return
+        expireQueuedUpload(context)
+        val prefs = preferences(context)
+        if (runningManualUpload != null || prefs.contains(KEY_MANUAL_UPLOAD_ID)) return
+        val connectionProblem = connectionProblem(context, selectedMode)
+        if (connectionProblem != null) {
+            recordUploadPause(context, connectionProblem)
+            return
+        }
         val request = OneTimeWorkRequestBuilder<CloudSyncWorker>()
             .setConstraints(constraints(selectedMode))
             .setInputData(workDataOf(CloudSyncWorker.KEY_MANUAL_UPLOAD to true))
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            IMMEDIATE_WORK,
-            if (replaceQueuedWork) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
-            request
-        )
-        if (isNetworkReady(context, selectedMode)) {
-            configuredDestinations(context).forEach { (destination, _) ->
-                updateDestinationWaitingState(
-                    context,
-                    destination,
-                    DestinationSyncState.QUEUED,
-                    "Upload queued"
-                )
-            }
-            updateSyncState(context, SyncState.QUEUED, "Sync queued")
-        } else {
-            configuredDestinations(context).forEach { (destination, _) ->
-                updateDestinationWaitingState(
-                    context,
-                    destination,
-                    DestinationSyncState.PENDING,
-                    "Waiting for the required network"
-                )
-            }
-            updateSyncState(
+        prefs.edit()
+            .putString(KEY_MANUAL_UPLOAD_ID, request.id.toString())
+            .putLong(KEY_MANUAL_UPLOAD_QUEUED_AT, System.currentTimeMillis())
+            .putString(KEY_SYNC_STATE, SyncState.QUEUED.name)
+            .putString(KEY_STATUS, "Upload queued")
+            .remove(KEY_UPLOAD_PAUSE)
+            .apply()
+        configuredDestinations(context).forEach { (destination, _) ->
+            updateDestinationWaitingState(
                 context,
-                SyncState.OFFLINE_PENDING,
-                "Offline — sync will start automatically when the required connection returns"
+                destination,
+                DestinationSyncState.QUEUED,
+                "Upload queued"
             )
+        }
+        val timeout = OneTimeWorkRequestBuilder<CloudUploadQueueTimeoutWorker>()
+            .setInputData(workDataOf(CloudUploadQueueTimeoutWorker.KEY_UPLOAD_ID to request.id.toString()))
+            .setInitialDelay(ManualUploadPolicy.START_WINDOW_MS, TimeUnit.MILLISECONDS)
+            .build()
+        val workManager = WorkManager.getInstance(context)
+        workManager.enqueueUniqueWork(IMMEDIATE_WORK, ExistingWorkPolicy.REPLACE, request)
+        workManager.enqueueUniqueWork(UPLOAD_TIMEOUT_WORK, ExistingWorkPolicy.REPLACE, timeout)
+    }
+
+    @Synchronized
+    internal fun expireQueuedUpload(context: Context, expectedId: String? = null) {
+        val prefs = preferences(context)
+        val state = prefs.getString(KEY_SYNC_STATE, null)
+        val id = prefs.getString(KEY_MANUAL_UPLOAD_ID, null)
+        if (expectedId != null && id != expectedId) return
+        if (id == null) {
+            if (state != SyncState.QUEUED.name && state != SyncState.SYNCING.name) return
+            recordUploadPause(context, "The previous upload was interrupted.")
+            WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE_WORK)
+            return
+        }
+        if (runningManualUpload?.toString() == id) return
+        val problem = ManualUploadPolicy.expirationProblem(
+            prefs.getLong(KEY_MANUAL_UPLOAD_QUEUED_AT, 0), System.currentTimeMillis(),
+            orphanedUpload = state == SyncState.SYNCING.name
+        ) ?: return
+        pauseManualUpload(context, UUID.fromString(id), connectionProblem(context) ?: problem)
+    }
+
+    @Synchronized
+    internal fun beginManualUpload(context: Context, id: UUID, runAttemptCount: Int): Boolean {
+        val prefs = preferences(context)
+        if (prefs.getString(KEY_MANUAL_UPLOAD_ID, null) != id.toString() || runningManualUpload != null) {
+            expireQueuedUpload(context)
+            return false
+        }
+        val problem = ManualUploadPolicy.startProblem(
+            runAttemptCount, prefs.getLong(KEY_MANUAL_UPLOAD_QUEUED_AT, 0), System.currentTimeMillis(),
+            connectionProblem(context)
+        )
+        if (problem != null) {
+            pauseManualUpload(context, id, problem)
+            return false
+        }
+        runningManualUpload = id
+        updateSyncState(context, SyncState.SYNCING, "Checking the cloud before upload…")
+        return true
+    }
+
+    internal fun ownsManualUpload(context: Context, id: UUID): Boolean =
+        preferences(context).getString(KEY_MANUAL_UPLOAD_ID, null) == id.toString()
+
+    internal fun manualUploadPending(context: Context): Boolean =
+        preferences(context).contains(KEY_MANUAL_UPLOAD_ID)
+
+    @Synchronized
+    internal fun pauseManualUpload(context: Context, id: UUID, reason: String) {
+        if (!ownsManualUpload(context, id)) return
+        recordUploadPause(context, reason)
+        WorkManager.getInstance(context).cancelWorkById(id)
+    }
+
+    @Synchronized
+    internal fun finishManualUpload(context: Context, id: UUID) {
+        if (runningManualUpload == id) runningManualUpload = null
+        if (ownsManualUpload(context, id)) {
+            preferences(context).edit()
+                .remove(KEY_MANUAL_UPLOAD_ID)
+                .remove(KEY_MANUAL_UPLOAD_QUEUED_AT)
+                .apply()
+            WorkManager.getInstance(context).cancelUniqueWork(UPLOAD_TIMEOUT_WORK)
+        }
+    }
+
+    @Synchronized
+    private fun cancelManualUpload(context: Context) {
+        val editor = preferences(context).edit()
+            .remove(KEY_MANUAL_UPLOAD_ID)
+            .remove(KEY_MANUAL_UPLOAD_QUEUED_AT)
+            .remove(KEY_UPLOAD_PAUSE)
+            .putString(KEY_SYNC_STATE, if (SyncRevisionStore.isDirty(context)) {
+                SyncState.RECOMMENDED.name
+            } else SyncState.UP_TO_DATE.name)
+        setPendingAfterInterruption(context, editor, "Upload pending after sync settings changed")
+        editor.apply()
+        WorkManager.getInstance(context).apply {
+            cancelUniqueWork(IMMEDIATE_WORK)
+            cancelUniqueWork(UPLOAD_TIMEOUT_WORK)
+        }
+    }
+
+    private fun recordUploadPause(context: Context, reason: String) {
+        val message = "$reason Local changes are safe. Tap Retry when ready."
+        val editor = preferences(context).edit()
+            .remove(KEY_MANUAL_UPLOAD_ID)
+            .remove(KEY_MANUAL_UPLOAD_QUEUED_AT)
+            .putString(KEY_UPLOAD_PAUSE, message)
+            .putString(KEY_SYNC_STATE, SyncState.FAILED.name)
+            .putLong(KEY_SYNC_STATE_AT, System.currentTimeMillis())
+            .putString(KEY_STATUS, message)
+        setPendingAfterInterruption(context, editor, reason)
+        editor.apply()
+        if (isNetworkReady(context)) PendingDeviceSignals.requestExchange(context)
+    }
+
+    private fun setPendingAfterInterruption(context: Context, editor: SharedPreferences.Editor, reason: String) {
+        configuredDestinations(context).forEach { (destination, _) ->
+            if (destinationStatus(context, destination, configured = true).state in setOf(
+                    DestinationSyncState.QUEUED, DestinationSyncState.SYNCING
+                )
+            ) {
+                editor.putString(destinationStateKey(destination), DestinationSyncState.PENDING.name)
+                    .putString(destinationMessageKey(destination), reason)
+                    .putLong(destinationUpdatedAtKey(destination), System.currentTimeMillis())
+            }
         }
     }
 
@@ -350,6 +471,9 @@ object CloudSyncManager {
             .putString(KEY_SYNC_STATE, state.name)
             .putLong(KEY_SYNC_STATE_AT, System.currentTimeMillis())
             .putString(KEY_STATUS, message)
+            .apply {
+                if (state == SyncState.COMPLETED || state == SyncState.UP_TO_DATE) remove(KEY_UPLOAD_PAUSE)
+            }
             .apply()
     }
 
@@ -407,9 +531,14 @@ object CloudSyncManager {
         preferences(context).edit().putBoolean(KEY_FULL_CHECKPOINT_PENDING, false).apply()
     }
 
-    fun markLocalChange(context: Context) {
+    @Synchronized
+    fun markLocalChange(context: Context, afterUpload: Boolean = false) {
         val selectedMode = mode(context)
         if (destinationUri(context, Destination.PRIMARY) == null || selectedMode == Mode.OFF) return
+        val prefs = preferences(context)
+        if (prefs.contains(KEY_UPLOAD_PAUSE)) return
+        if (!afterUpload && (manualUploadPending(context) ||
+                prefs.getString(KEY_SYNC_STATE, null) == SyncState.FAILED.name)) return
         configuredDestinations(context).forEach { (destination, _) ->
             val current = destinationStatus(context, destination, configured = true)
             if (!current.state.failed) {
@@ -421,11 +550,12 @@ object CloudSyncManager {
                 )
             }
         }
+        val online = isNetworkReady(context, selectedMode)
         updateSyncState(
             context,
-            if (isNetworkReady(context, selectedMode)) SyncState.RECOMMENDED
+            if (online) SyncState.RECOMMENDED
             else SyncState.OFFLINE_PENDING,
-            if (isNetworkReady(context, selectedMode)) {
+            if (online) {
                 "Local changes are ready — upload is recommended"
             } else {
                 "Local changes are waiting — upload will be available when internet returns"
@@ -454,13 +584,28 @@ object CloudSyncManager {
         listener: SharedPreferences.OnSharedPreferenceChangeListener
     ) = preferences(context).unregisterOnSharedPreferenceChangeListener(listener)
 
-    fun isNetworkReady(context: Context, selectedMode: Mode = mode(context)): Boolean {
-        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = manager.activeNetwork ?: return false
-        val capabilities = manager.getNetworkCapabilities(network) ?: return false
-        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
-        return selectedMode != Mode.WIFI_ONLY ||
-            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    @Synchronized
+    internal fun reportRemoteCheck(context: Context) {
+        if (manualUploadPending(context) || preferences(context).getString(KEY_SYNC_STATE, null) == SyncState.FAILED.name) return
+        if (SyncRevisionStore.isDirty(context)) markLocalChange(context)
+        else updateSyncState(context, SyncState.UP_TO_DATE, "Up to date with cloud folder")
+    }
+
+    fun isNetworkReady(context: Context, selectedMode: Mode = mode(context)): Boolean =
+        connectionProblem(context, selectedMode) == null
+
+    internal fun connectionProblem(context: Context, selectedMode: Mode = mode(context)): String? {
+        if (selectedMode == Mode.OFF) return "Cloud sync is turned off."
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+            ?: return "An internet connection is unavailable."
+        val capabilities = manager.activeNetwork?.let(manager::getNetworkCapabilities)
+        if (capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true ||
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        ) return "An internet connection is unavailable."
+        if (selectedMode == Mode.WIFI_ONLY &&
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        ) return "Connect to unmetered Wi-Fi to continue."
+        return null
     }
 
     fun remoteRevision(
@@ -580,7 +725,7 @@ object CloudSyncManager {
     private fun markerKey(destination: Destination, fileName: String): String =
         "$MARKER_PREFIX${destination.key}:$fileName"
 
-    private fun destinationStatus(
+    internal fun destinationStatus(
         context: Context,
         destination: Destination,
         configured: Boolean
@@ -637,12 +782,16 @@ object CloudSyncManager {
     private const val KEY_STATUS = "status"
     private const val KEY_SYNC_STATE = "sync_state"
     private const val KEY_SYNC_STATE_AT = "sync_state_at"
+    private const val KEY_MANUAL_UPLOAD_ID = "manual_upload_id"
+    private const val KEY_MANUAL_UPLOAD_QUEUED_AT = "manual_upload_queued_at"
+    private const val KEY_UPLOAD_PAUSE = "upload_pause"
     private const val KEY_WEB_URL = "web_url"
     private const val KEY_SECONDARY_WEB_URL = "secondary_web_url"
     private const val KEY_FULL_CHECKPOINT_PENDING = "full_checkpoint_pending"
     private const val MARKER_PREFIX = "uploaded:"
     private const val PERIODIC_WORK = "rider-notes-cloud-periodic"
     private const val IMMEDIATE_WORK = "rider-notes-cloud-now"
+    private const val UPLOAD_TIMEOUT_WORK = "rider-notes-cloud-upload-timeout"
     private const val FULL_BACKUP_NAME = "RiderNotes_Full_Backup.zip"
     private const val COMPLETION_CONFIRMATION_MS = 5_000L
     private val SYNCED_EXTENSIONS = setOf("m4a", "wav", "json", "txt", "vtt", "srt")

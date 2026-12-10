@@ -130,6 +130,37 @@ class PendingChangeNavigationTest {
         assertNull(deleted.noteRows.single().target)
     }
 
+    @Test
+    fun lastAppliedSummaryPersistsExactTargetsAndReadsLegacyLabels() {
+        val applied = PendingChangeSummary(
+            noteRows = listOf(
+                PendingChangeRow("transcript:audio", "Updated transcript", PendingChangeTarget.Note("audio.m4a", PendingChangeTarget.NoteArea.TRANSCRIPT)),
+                PendingChangeRow("recording-audio:old", "Deleted old recording")
+            ),
+            topicRows = listOf(PendingChangeRow("point:placed", "Added point", PendingChangeTarget.TopicPoint("placed")))
+        )
+        assertEquals(applied, PendingChangeSummaryBuilder.decodeApplied(PendingChangeSummaryBuilder.encodeApplied(applied)))
+        val legacy = PendingChangeSummaryBuilder.decodeApplied("""{"notes":["Imported note"],"topics":[]}""")
+        assertEquals(listOf("Imported note"), legacy?.notes)
+        assertNull(legacy?.noteRows?.single()?.target)
+    }
+
+    @Test
+    fun appliedMergeOmitsRemoteDeletesAndEditsToLocallyKeptEntities() {
+        val candidates = listOf(
+            entry("topic-item:existing", DeltaEntityKind.TOPIC_ITEM),
+            entry("topic-item:new", DeltaEntityKind.TOPIC_ITEM),
+            entry("topic-item:deleted", DeltaEntityKind.TOPIC_ITEM, operation = DeltaOperation.DELETE),
+            entry("recording-audio:existing", DeltaEntityKind.RECORDING_AUDIO, path = "recordings/existing.m4a"),
+            entry("recording-audio:new", DeltaEntityKind.RECORDING_AUDIO, path = "recordings/new.m4a")
+        )
+        val accepted = PendingChangeSummaryBuilder.changesAcceptedByMerge(
+            candidates, TopicLibrary(items = listOf(item("existing")))
+        ) { it.relativePath == "recordings/existing.m4a" }
+
+        assertEquals(listOf("topic-item:new", "recording-audio:new"), accepted.map { it.revision.entityId })
+    }
+
     private fun entry(
         entityId: String,
         kind: DeltaEntityKind,

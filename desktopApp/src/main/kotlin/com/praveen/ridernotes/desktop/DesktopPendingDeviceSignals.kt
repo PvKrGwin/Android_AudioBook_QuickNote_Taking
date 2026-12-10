@@ -127,11 +127,16 @@ internal class DesktopPendingDeviceSignals(
             PendingDeviceNotice.mergeKnown(acc, notices)
         }
         val previous = combined.firstOrNull { it.deviceId == selfId }
-        // Keep pending while the authoritative primary revision is explicitly awaiting
-        // provider upload. An unavailable secondary never changes the primary dirty flag.
+        // Keep pending while a configured provider explicitly reports the backup or
+        // its published revision files are still waiting to upload.
         val awaitingProvider = !localPending && previous?.pending == true &&
-            runCatching { providerInSync(File(primary, SyncManifestCodec.SIBLING_FILE_NAME)) == false }
-                .getOrDefault(false)
+            listOfNotNull(primaryZip, secondaryZip.takeIf { secondary != null }).any { zip ->
+                val root = zip.absoluteFile.parentFile
+                sequenceOf(zip, File(root, DesktopDeltaCloudTransport.INDEX_FILE),
+                    File(root, SyncManifestCodec.SIBLING_FILE_NAME)).any { file ->
+                    runCatching { providerInSync(file) == false }.getOrDefault(false)
+                }
+            }
         val desired = if (localState == null) {
             PendingDeviceNotice.desiredOwnStatus(
                 combined, selfId, selfName, "WINDOWS_PC", localPending || awaitingProvider

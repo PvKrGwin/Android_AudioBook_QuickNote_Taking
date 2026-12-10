@@ -295,4 +295,40 @@ class DesktopPendingDeviceSignalsTest {
             temp.deleteRecursively()
         }
     }
+
+    @Test
+    fun secondaryProviderIndexKeepsTheSamePendingEpisodeUntilBothFoldersAreReady() {
+        val temp = createTempDirectory("rider-secondary-provider-notice-").toFile()
+        try {
+            val cloud1 = File(temp, "cloud1").apply { mkdirs() }
+            val cloud2 = File(temp, "cloud2").apply { mkdirs() }
+            val primary = File(cloud1, "backup.zip").apply { writeText("primary") }
+            val secondary = File(cloud2, "backup.zip").apply { writeText("secondary") }
+            val mirrorIndex = File(cloud2, DesktopDeltaCloudTransport.INDEX_FILE).apply { writeText("index") }
+            var waiting = true
+            val writer = DesktopPendingDeviceSignals(File(temp, "writer-cache"), pc, "PC") { file ->
+                if (file == mirrorIndex) !waiting else true
+            }
+            val observer = DesktopPendingDeviceSignals(File(temp, "observer-cache"), laptop, "Laptop") { true }
+
+            writer.exchange(primary, true, secondary, localState = "PENDING")
+            val pending = assertNotNull(readNotice(cloud1, pc))
+            assertEquals(listOf(pending), observer.exchange(secondary, false).notices)
+
+            writer.exchange(primary, false, secondary, localState = "SYNCED")
+            val uploading = assertNotNull(readNotice(cloud2, pc))
+            assertEquals("UPLOADING", uploading.state)
+            assertEquals(pending.episodeId, uploading.episodeId)
+            assertEquals(listOf(uploading), observer.exchange(secondary, false).notices)
+
+            waiting = false
+            writer.exchange(primary, false, secondary, localState = "SYNCED")
+            val clear = assertNotNull(readNotice(cloud2, pc))
+            assertEquals("SYNCED", clear.state)
+            assertEquals(pending.episodeId, clear.episodeId)
+            assertTrue(observer.exchange(secondary, false).notices.isEmpty())
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
 }

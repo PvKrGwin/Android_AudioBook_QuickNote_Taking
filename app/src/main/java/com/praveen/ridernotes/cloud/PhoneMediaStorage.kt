@@ -70,6 +70,10 @@ object PhoneMediaStorage {
     fun runNow(context: Context) {
         val settings = settings(context)
         if (!settings.enabled) return
+        if (!connected(context)) {
+            setStatus(context, "Cleanup is waiting for the selected connection. Local copies are safe.")
+            return
+        }
         setStatus(context, "Cleanup queued. Waiting for the selected connection.")
         WorkManager.getInstance(context).enqueueUniqueWork(
             IMMEDIATE, ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<PhoneMediaStorageWorker>()
@@ -277,15 +281,13 @@ object PhoneMediaStorage {
                 setStatus(context, "Enable Cloud 1 sync to protect pending changes. Local copies are safe.")
                 return false
             }
-            if (cloud.syncState !in setOf(
-                    CloudSyncManager.SyncState.QUEUED,
-                    CloudSyncManager.SyncState.SYNCING,
-                    CloudSyncManager.SyncState.OFFLINE_PENDING
-                )) {
-                CloudSyncManager.enqueueNow(context, replaceQueuedWork = false)
+            val uploading = cloud.syncState in setOf(CloudSyncManager.SyncState.QUEUED, CloudSyncManager.SyncState.SYNCING)
+            if (uploading) {
+                setStatus(context, "Cleanup is waiting for the current upload. Local copies are safe.")
+            } else {
+                setStatus(context, "Upload pending changes before freeing up media. Local copies are safe.")
             }
-            setStatus(context, "Syncing pending changes before checking media. Keep your connection active.")
-            return false
+            return !uploading
         }
         val head = SyncRevisionStore.lastSyncedRevision(context) ?: run {
             setStatus(context, "Sync a cloud backup first. Local copies are safe.")
@@ -422,7 +424,11 @@ object PhoneMediaStorage {
 }
 
 class PhoneMediaStorageWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
-    override fun doWork(): Result = runCatching {
-        if (PhoneMediaStorage.cleanup(applicationContext) { isStopped }) Result.success() else Result.retry()
-    }.getOrElse { Result.retry() }
+    override fun doWork(): Result {
+        val complete = runCatching { PhoneMediaStorage.cleanup(applicationContext) { isStopped } }
+            .getOrDefault(false)
+        return if (!complete && runAttemptCount < 2 && PhoneMediaStorage.connected(applicationContext)) {
+            Result.retry()
+        } else Result.success()
+    }
 }

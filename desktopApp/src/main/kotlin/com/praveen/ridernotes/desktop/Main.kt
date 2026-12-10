@@ -240,6 +240,9 @@ private fun RiderNotesDesktopApp(
     var undoReturnsDirty by remember { mutableStateOf(false) }
     var undoReturnsSecondaryOnly by remember { mutableStateOf(false) }
     val pendingChanges = remember { DesktopPendingChanges() }
+    val appliedChanges = remember { DesktopAppliedChanges() }
+    var lastAppliedChanges by remember { mutableStateOf<DesktopAppliedChange?>(null) }
+    var showReceivedChanges by remember { mutableStateOf(false) }
     var showSyncPrompt by remember { mutableStateOf(false) }
     var showPendingChanges by remember { mutableStateOf(false) }
     var showLastApplied by remember { mutableStateOf(false) }
@@ -316,7 +319,37 @@ private fun RiderNotesDesktopApp(
     SideEffect { DesktopWriteGate.readOnly = cloudWriteLocked }
     DisposableEffect(Unit) { onDispose { DesktopWriteGate.readOnly = false } }
 
-    lateinit var syncBeforeCleanup: () -> Unit
+    fun rememberAppliedCloud(previous: BackupSnapshot?, accepted: BackupSnapshot) {
+        val applied = appliedChanges.afterAccept(previous, accepted, lastAppliedChanges)
+        if (applied !== lastAppliedChanges) showReceivedChanges = false
+        lastAppliedChanges = applied
+    }
+
+    fun dismissReceivedChanges(current: BackupSnapshot) {
+        val recent = lastAppliedChanges?.takeIf { it.recent } ?: return
+        val history = recent.copy(recent = false)
+        appliedChanges.save(current, history)
+        lastAppliedChanges = history
+        showReceivedChanges = false
+    }
+
+    fun navigateToChange(target: DesktopPendingChangeTarget) {
+        searchQuery = ""
+        showPendingChanges = false
+        showReceivedChanges = false
+        when (target) {
+            is DesktopPendingChangeTarget.Note -> {
+                requestedTopicPointId = null
+                requestedNote = DesktopNoteJump(target.noteId, target.area)
+                selectedTab = 0
+            }
+            is DesktopPendingChangeTarget.TopicPoint -> {
+                requestedNote = null
+                requestedTopicPointId = target.placementId
+                selectedTab = 1
+            }
+        }
+    }
 
     fun runStorageCleanup() {
         val starting = snapshot ?: return
@@ -334,38 +367,18 @@ private fun RiderNotesDesktopApp(
             retryCleanupAt = System.currentTimeMillis() + 60_000
             return
         }
+        if (dirty) {
+            storageStatus = "Upload pending changes before freeing up media. Local copies are safe."
+            return
+        }
         storageBusy = true
         mediaScope.launch {
-            if (dirty) {
-                val ready = withContext(Dispatchers.IO) {
-                    DesktopMediaStorage.connectionAllowed() &&
-                        DesktopSyncMonitor.inspect(starting).health == DesktopSyncHealth.CURRENT
-                }
-                if (ready && storageSettings.enabled && snapshot === starting && dirty && !DesktopWriteGate.readOnly) {
-                    storageStatus = "Syncing pending changes before checking media. Keep your connection active."
-                    delay(100)
-                    if (storageSettings.enabled && snapshot === starting && dirty && !DesktopWriteGate.readOnly) {
-                        syncBeforeCleanup()
-                    }
-                } else {
-                    storageStatus = "Waiting for the selected connection and current cloud revision. Local copies are safe."
-                }
-            }
-            val current = snapshot
-            if (current == null || dirty || !storageSettings.enabled) {
-                if (dirty && storageStatus.startsWith("Syncing")) {
-                    storageStatus = "Cloud sync is incomplete. Local copies are safe."
-                }
-                retryCleanupAt = System.currentTimeMillis() + 60_000
-                storageBusy = false
-                return@launch
-            }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     DesktopMediaStorage.cleanup(
-                        current,
+                        starting,
                         mayRemove = {
-                            snapshot?.extractedRoot == current.extractedRoot && !dirty &&
+                            storageSettings.enabled && snapshot?.extractedRoot == starting.extractedRoot && !dirty &&
                                 !DesktopWriteGate.readOnly && DesktopBattery.lowPercent() == null
                         },
                         activeFile = { audioPlayer.state.file.takeIf { audioPlayer.state.playing } },
@@ -376,7 +389,7 @@ private fun RiderNotesDesktopApp(
             if (result.getOrDefault(false)) lastCleanupDate = LocalDate.now()
             else retryCleanupAt = System.currentTimeMillis() + 60_000
             result.exceptionOrNull()?.let { storageStatus = it.message ?: "Cleanup paused. Local copies are safe." }
-            if (snapshot === current) snapshot = BackupImporter.reload(current)
+            if (snapshot === starting) snapshot = BackupImporter.reload(starting)
             storageBusy = false
         }
     }
@@ -385,7 +398,7 @@ private fun RiderNotesDesktopApp(
         while (true) {
             val playback = audioPlayer.state
             withContext(Dispatchers.IO) { DesktopMediaStorage.pruneCache(playback.file.takeIf { playback.playing }) }
-            if (storageSettings.enabled && lastCleanupDate != LocalDate.now() &&
+            if (storageSettings.enabled && !dirty && lastCleanupDate != LocalDate.now() &&
                 LocalTime.now() >= storageSettings.dailyTime && System.currentTimeMillis() >= retryCleanupAt) {
                 runStorageCleanup()
             }
@@ -532,6 +545,7 @@ private fun RiderNotesDesktopApp(
     }
 
     fun loadBackup(zip: File, discardPending: Boolean = false): Boolean {
+        val previous = baseSnapshot
         var loaded = false
         runCatching { BackupImporter.import(zip) }
             .onSuccess {
@@ -539,6 +553,7 @@ private fun RiderNotesDesktopApp(
                 audioPlayer.stop()
                 snapshot = it
                 baseSnapshot = runCatching { BackupImporter.import(zip) }.getOrDefault(it)
+                rememberAppliedCloud(previous, it)
                 selectedTab = 0
                 secondaryRetryOnly = secondaryZipPath != null && (
                     secondaryUploadStatus.state.failed ||
@@ -572,13 +587,8 @@ private fun RiderNotesDesktopApp(
     }
 
     fun loadCloudOneAndMirror(zip: File, discardPending: Boolean = false) {
-        val previous = baseSnapshot
         if (!loadBackup(zip, discardPending)) return
         val accepted = snapshot ?: return
-        if (previous != null && previous.sourceZip == accepted.sourceZip &&
-            accepted.syncManifest?.revisionId != previous.syncManifest?.revisionId) {
-            DesktopChangeSummaryBuilder.rememberApplied(DesktopChangeSummaryBuilder.build(previous, accepted))
-        }
         DesktopDeviceIdentity.rememberPrimaryCloudStatus(
             DesktopDestinationSyncState.COMPLETED,
             "Accepted the current Cloud 1 revision; verify the provider client reports Up to date"
@@ -695,6 +705,8 @@ private fun RiderNotesDesktopApp(
         audioPlayer.stop()
         snapshot = saved.working
         baseSnapshot = saved.base
+        lastAppliedChanges = appliedChanges.read(saved.working)
+        showReceivedChanges = false
         selectedTab = 0
         dirty = true
         secondaryRetryOnly = false
@@ -741,6 +753,7 @@ private fun RiderNotesDesktopApp(
                 sourceZipLength = current.sourceZipLength
             )
             snapshot = working
+            if (!discardOfflineEdit) dismissReceivedChanges(working)
             dirty = undoReturnsDirty
             secondaryRetryOnly = undoReturnsSecondaryOnly
             syncSucceeded = false
@@ -800,6 +813,7 @@ private fun RiderNotesDesktopApp(
             immediateObservation.health == DesktopSyncHealth.NEW_CLOUD_VERSION
         ) {
             snapshot = working
+            dismissReceivedChanges(working)
             dirty = true
             localChangedAt = changedAt
             showCloudChangeDialog = true
@@ -816,6 +830,7 @@ private fun RiderNotesDesktopApp(
             return
         }
         snapshot = working
+        dismissReceivedChanges(working)
         dirty = true
         localChangedAt = changedAt
         status = persistenceError ?: "Local changes are ready — Sync now is recommended"
@@ -867,6 +882,7 @@ private fun RiderNotesDesktopApp(
                 val published = result.snapshot
                 val markerError = runCatching { pendingChanges.clear(current.sourceZip) }.exceptionOrNull()
                 snapshot = published
+                lastAppliedChanges?.takeIf { it.recent }?.let { appliedChanges.save(published, it) }
                 baseSnapshot = runCatching {
                     BackupImporter.import(published.sourceZip)
                 }.getOrDefault(published)
@@ -928,7 +944,11 @@ private fun RiderNotesDesktopApp(
                     status += ". The old pending marker could not be cleared: ${markerError.message}"
                 }
                 syncObservation = DesktopSyncMonitor.inspect(published)
-                tray.notify("Rider Notes synchronized", status)
+                tray.notify(
+                    if (result.secondaryError == null) "Rider Notes cloud folder updated"
+                    else "Rider Notes sync incomplete",
+                    status
+                )
                 if (deferredMediaNoteRequest) {
                     deferredMediaNoteRequest = false
                     showMediaNoteDialog = true
@@ -957,7 +977,6 @@ private fun RiderNotesDesktopApp(
             }
     }
 
-    syncBeforeCleanup = { publishNow() }
 
     fun configureCloudZip(destination: DesktopCloudDestination, file: File) {
         val absolute = file.absoluteFile
@@ -1326,6 +1345,7 @@ private fun RiderNotesDesktopApp(
                 TextButton(onClick = {
                     offlineEditAcknowledged = true
                     snapshot = pendingOfflineSnapshot
+                    pendingOfflineSnapshot?.let(::dismissReceivedChanges)
                     pendingOfflineSnapshot = null
                     dirty = true
                     val changedAt = System.currentTimeMillis()
@@ -1436,12 +1456,11 @@ private fun RiderNotesDesktopApp(
                                 cloudBase.sourceZipLength == cloud.sourceZipLength) {
                                 "The cloud changed again while opening the comparison copy."
                             }
-                            val review = DesktopChangeSummaryBuilder.build(base, cloud)
-                            Triple(BackupMerger.keepBoth(base, current, cloud), cloudBase, review)
-                        }.onSuccess { (merged, cloudBase, review) ->
-                            DesktopChangeSummaryBuilder.rememberApplied(review)
+                            BackupMerger.keepBoth(base, current, cloud) to cloudBase
+                        }.onSuccess { (merged, cloudBase) ->
                             snapshot = merged
                             baseSnapshot = cloudBase
+                            rememberAppliedCloud(current, merged)
                             dirty = true
                             val changedAt = localChangedAt ?: System.currentTimeMillis()
                             localChangedAt = changedAt
@@ -1494,7 +1513,7 @@ private fun RiderNotesDesktopApp(
     }
 
     if (showLastApplied) {
-        val last = DesktopChangeSummaryBuilder.lastApplied()
+        val last = lastAppliedChanges?.summary
         AlertDialog(onDismissRequest = { showLastApplied = false },
             title = { Text("Last applied cloud update") },
             text = { if (last == null) Text("No update has been recorded yet.") else ChangeDetails(last.notes, last.topics) },
@@ -1616,6 +1635,7 @@ private fun RiderNotesDesktopApp(
     DeviceStorageDialog { message ->
         DesktopScrollColumn("Storage warning scrollbar", Modifier.heightIn(max = 360.dp)) { Text(message) }
     }
+    val receivedChanges = lastAppliedChanges?.takeIf { it.recent }?.summary
     Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) {
         Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
             // The title and credit are outside every tab and scrolling content area.
@@ -1652,10 +1672,19 @@ private fun RiderNotesDesktopApp(
                         }
                     )
                 }
+                if (receivedChanges != null) {
+                    PcAction(
+                        if (showReceivedChanges) "Synced changes ▴" else "Synced changes ▾",
+                        { showReceivedChanges = !showReceivedChanges },
+                        modifier = Modifier.semantics {
+                            contentDescription = if (showReceivedChanges) "Hide synced changes" else "View synced changes"
+                        }
+                    )
+                }
                 Box {
                     PcAction("More ⋮", { showHeaderMenu = true })
                     DesktopOverflowMenu(showHeaderMenu, { showHeaderMenu = false },
-                        itemCount = if (WindowsStartupManager.isSupported()) 7 else 6) {
+                        itemCount = (if (WindowsStartupManager.isSupported()) 7 else 6) + if (receivedChanges != null) 1 else 0) {
                         DropdownMenuItem(text = { Text("Add media note · " +
                             if (globalHotkeyAvailable) WindowsGlobalHotkey.DISPLAY_SHORTCUT else "Shortcut unavailable") },
                             enabled = snapshot != null, onClick = { showHeaderMenu = false; requestMediaNote() })
@@ -1663,6 +1692,10 @@ private fun RiderNotesDesktopApp(
                             onClick = { showHeaderMenu = false; snapshot?.let { restoreUndo(it) } })
                         DropdownMenuItem(text = { Text(if (showPendingChanges) "Hide pending changes" else "View pending changes") },
                             enabled = dirty, onClick = { showHeaderMenu = false; showPendingChanges = !showPendingChanges })
+                        if (receivedChanges != null) {
+                            DropdownMenuItem(text = { Text(if (showReceivedChanges) "Hide synced changes" else "View synced changes") },
+                                onClick = { showHeaderMenu = false; showReceivedChanges = !showReceivedChanges })
+                        }
                         DropdownMenuItem(text = { Text("Other devices (${otherDeviceStatuses.size})") },
                             enabled = otherDeviceStatuses.isNotEmpty(), onClick = { showHeaderMenu = false; showDeviceStatuses = true })
                         if (WindowsStartupManager.isSupported()) {
@@ -1699,8 +1732,7 @@ private fun RiderNotesDesktopApp(
                             )
                         }
                     }
-                    val freshPendingDevices = otherDeviceNotices.filterNot { it.isStale(deviceStatusClock) }
-                    if (freshPendingDevices.isNotEmpty()) {
+                    if (otherDeviceNotices.isNotEmpty()) {
                         Card(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                             colors = CardDefaults.cardColors(containerColor = pcStatusColor(Color(0xFFFFF3D0), Color(0xFF493A1D)), contentColor = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2)))
@@ -1712,7 +1744,7 @@ private fun RiderNotesDesktopApp(
                                     color = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2))
                                 )
                                 Text(
-                                    freshPendingDevices.joinToString("\n", limit = 3, truncated = "and others") {
+                                    otherDeviceNotices.joinToString("\n", limit = 3, truncated = "and others") {
                                         "${it.displayName}: ${it.statusLabel(deviceStatusClock)}"
                                     } + "\nYou can continue editing.",
                                     fontSize = 12.sp,
@@ -1758,26 +1790,25 @@ private fun RiderNotesDesktopApp(
                                     )
                                 }
                                 if (!changes.isEmpty) {
-                                    DesktopPendingChangeRows(changes) { target ->
-                                        searchQuery = ""
-                                        showPendingChanges = false
-                                        when (target) {
-                                            is DesktopPendingChangeTarget.Note -> {
-                                                requestedTopicPointId = null
-                                                requestedNote = DesktopNoteJump(target.noteId, target.area)
-                                                selectedTab = 0
-                                            }
-                                            is DesktopPendingChangeTarget.TopicPoint -> {
-                                                requestedNote = null
-                                                requestedTopicPointId = target.placementId
-                                                selectedTab = 1
-                                            }
-                                        }
-                                    }
+                                    DesktopPendingChangeRows(changes, ::navigateToChange)
                                 }
                             }
                         }
                         Spacer(Modifier.height(6.dp))
+                    }
+                    if (showReceivedChanges && receivedChanges != null) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Changes received from the cloud", fontWeight = FontWeight.Bold)
+                                DesktopPendingChangeRows(receivedChanges, ::navigateToChange)
+                            }
+                        }
                     }
                     if (snapshot == null) {
                         Card(

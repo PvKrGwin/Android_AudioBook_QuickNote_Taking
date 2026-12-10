@@ -57,12 +57,18 @@ class CloudRecoveryPolicyTest {
         assertTrue(heartbeat.isStale(heartbeat.reportedAtEpochMs + PendingDeviceNotice.STALE_AFTER_MS))
         assertTrue(heartbeat.statusLabel(heartbeat.reportedAtEpochMs + PendingDeviceNotice.STALE_AFTER_MS)
             .contains("last reported"))
+        assertEquals(listOf(heartbeat), PendingDeviceNotice.pendingOthers(listOf(heartbeat), pc))
         val clear = requireNotNull(PendingDeviceNotice.detailedStatus(
             listOf(heartbeat), phone, "Phone", "ANDROID", "SYNCED", heartbeat.reportedAtEpochMs + 1
         ))
         assertFalse(clear.pending)
+        assertEquals(pending.episodeId, clear.episodeId)
         assertEquals(clear, PendingDeviceNotice.decode(clear.encode(), clear.fileName))
         assertEquals(listOf(clear), PendingDeviceNotice.mergeDestinations(listOf(listOf(heartbeat), listOf(clear))))
+        val next = requireNotNull(PendingDeviceNotice.detailedStatus(
+            listOf(clear), phone, "Phone", "ANDROID", "PENDING", clear.reportedAtEpochMs + 1
+        ))
+        assertNotEquals(clear.episodeId, next.episodeId)
     }
 
     @Test

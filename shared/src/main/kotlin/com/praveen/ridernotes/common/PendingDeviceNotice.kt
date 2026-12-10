@@ -164,7 +164,7 @@ data class PendingDeviceNotice(
             // Do not create a new marker just to advertise a never-dirty device.
             if (old == null && !pending) return null
             if (old != null && old.state == state && now - old.reportedAtEpochMs < HEARTBEAT_MS) return old
-            val episode = if (old != null && old.pending == pending && old.state != "DETACHED")
+            val episode = if (old != null && old.state != "DETACHED" && (old.pending || !pending))
                 old.episodeId else UUID.randomUUID().toString()
             return PendingDeviceNotice(selfId, safeName(selfName), selfType, pending, episode,
                 maxOf(now, (old?.reportedAtEpochMs ?: 0L) + 1L), state)

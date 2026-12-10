@@ -26,6 +26,7 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.net.Uri
 import android.os.Bundle
@@ -222,12 +223,20 @@ class MainActivity : ComponentActivity() {
             }
         }
     private val cloudNetworkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            PendingDeviceSignals.requestExchange(this@MainActivity)
+        private var connection: Pair<Boolean, Boolean>? = null
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val next = validated to capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            if (next == connection) return
+            connection = next
+            if (validated) PendingDeviceSignals.requestExchange(this@MainActivity)
             runOnUiThread { cloudSyncStatus.value = CloudSyncManager.status(this@MainActivity) }
         }
 
         override fun onLost(network: Network) {
+            connection = null
             runOnUiThread { cloudSyncStatus.value = CloudSyncManager.status(this@MainActivity) }
         }
     }
@@ -275,7 +284,7 @@ class MainActivity : ComponentActivity() {
                 downloadedRecordingsRevision = revision.revisionId
                 downloadedRecordings[requested.second] = source
                 cloudConflict.value = revision
-                resolveCloudRevision(revision, merge = true, preview = null)
+                resolveCloudRevision(revision, merge = true)
             }
         }
     }
@@ -511,13 +520,13 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         confirmButton = {
-                            TextButton(enabled = progress == null, onClick = { resolveCloudRevision(revision, true, incoming) }) {
+                            TextButton(enabled = progress == null, onClick = { resolveCloudRevision(revision, true) }) {
                                 Text("Merge both (recommended)")
                             }
                         },
                         dismissButton = {
                             Row {
-                                TextButton(enabled = progress == null, onClick = { resolveCloudRevision(revision, false, incoming) }) {
+                                TextButton(enabled = progress == null, onClick = { resolveCloudRevision(revision, false) }) {
                                     Text("Use cloud")
                                 }
                                 TextButton(enabled = progress == null, onClick = { keepLocalAsCloudBase(revision) }) {
@@ -610,7 +619,7 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun resolveCloudRevision(revision: CloudRevision, merge: Boolean, preview: PendingChangeSummary?) {
+    private fun resolveCloudRevision(revision: CloudRevision, merge: Boolean) {
         if (cloudResolutionProgress.value != null) return
         val supplied = if (downloadedRecordingsRevision == revision.revisionId) {
             downloadedRecordings.toMap()
@@ -627,8 +636,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val stagedRevision = SyncRevisionStore.revisionInside(remote)?.takeIf { it.revisionId == revision.revisionId }
                     ?: throw CloudRevisionNotReady("The cloud backup is still synchronizing. Please retry.")
-                val review = preview?.takeUnless { it.isEmpty }
-                    ?: runCatching { PendingChangeSummaryBuilder.fromStagedBackup(this, remote) }.getOrNull()
+                val changes = runCatching { PendingChangeSummaryBuilder.stagedChanges(this, remote, merge) }.getOrDefault(emptyList())
                 progress(if (merge) "Merging cloud and phone content…" else "Preparing the verified cloud version…")
                 val message = remote.inputStream().use {
                     if (merge) TopicLibraryRepository.mergeFromFullBackup(this, it)
@@ -641,7 +649,7 @@ class MainActivity : ComponentActivity() {
                     check(message.startsWith("Cloud snapshot restored")) { message }
                     SyncRevisionStore.acceptRemote(this, stagedRevision)
                 }
-                review?.let { PendingChangeSummaryBuilder.rememberApplied(this, it) }
+                runCatching { PendingChangeSummaryBuilder.rememberApplied(this, changes) }
                 if (merge) "$message; upload local changes is recommended" else message
             } finally {
                 remote.delete()
@@ -1086,6 +1094,11 @@ class MainActivity : ComponentActivity() {
             val download = runCatching { CloudSyncManager.downloadRemoteFullBackup(this, cloud) }
             val remote = download.getOrNull()
             val revision = remote?.let(SyncRevisionStore::revisionInside)
+            val incoming = if (remote != null && cloud == CloudSyncManager.Destination.PRIMARY &&
+                revision != null && revision.deviceId != SyncRevisionStore.deviceId(this)
+            ) {
+                runCatching { PendingChangeSummaryBuilder.stagedChanges(this, remote, merge = false) }.getOrDefault(emptyList())
+            } else emptyList()
             val result = if (download.isFailure) {
                 val error = requireNotNull(download.exceptionOrNull())
                 if (DeviceStorage.isFull(error)) {
@@ -1101,6 +1114,7 @@ class MainActivity : ComponentActivity() {
             if (succeeded) {
                 if (cloud == CloudSyncManager.Destination.PRIMARY && revision != null) {
                     SyncRevisionStore.acceptRemote(this, revision)
+                    runCatching { PendingChangeSummaryBuilder.rememberApplied(this, incoming) }
                 } else {
                     // A secondary recovery becomes a new local base. Cloud 1 remains the
                     // only authority for ordinary update checks and must be updated explicitly.
@@ -1128,6 +1142,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncCloudNow() {
+        if (backupStatus.value.startsWith("Creating fresh full backup")) return
         CloudSyncManager.enqueueNow(this)
         cloudSyncStatus.value = CloudSyncManager.status(this)
     }
@@ -1158,10 +1173,11 @@ class MainActivity : ComponentActivity() {
 
     private fun createFreshBackup() {
         if (blockWriteForPendingCloud("creating a new backup")) return
+        if (CloudSyncManager.manualUploadPending(this)) return
         if (backupStatus.value.startsWith("Creating fresh full backup")) return
         backupStatus.value = "Creating fresh full backup… Please keep Rider Notes open."
         CloudSyncManager.requestFullCheckpointUpload(this)
-        SyncRevisionStore.markLocalModified(this)
+        SyncRevisionStore.markLocalModified(this, contentChanged = false)
         Thread {
             TopicLibraryRepository.createFreshBackup(this)
                 .onSuccess { backup ->
@@ -1838,7 +1854,25 @@ private fun DetectorScreen(
         requestedNote = NoteNavigation(note.audioFile.absolutePath, area)
         selectedTab.value = 1
     }
+    fun openChangeTarget(target: PendingChangeTarget): Boolean {
+        when (target) {
+            is PendingChangeTarget.Note -> {
+                val note = savedNotes.value.firstOrNull { it.audioFile.name == target.audioFileName } ?: return false
+                showNote(note, target.area)
+            }
+            is PendingChangeTarget.TopicPoint -> {
+                requestedNote = null
+                highlightedNote = null
+                requestedTopicPointId = target.placementId
+                selectedTab.value = 3
+            }
+        }
+        return true
+    }
     val context = LocalContext.current
+    val appliedVersion by PendingChangeSummaryBuilder.appliedVersion.collectAsState()
+    val appliedChanges = remember(context, appliedVersion) { PendingChangeSummaryBuilder.visibleApplied(context) }
+    var showSyncedChanges by remember(appliedChanges) { mutableStateOf(false) }
     val otherDeviceNotices by PendingDeviceSignals.notices.collectAsState()
     val otherDeviceStatuses by PendingDeviceSignals.deviceStatuses.collectAsState()
     var showDeviceStatuses by remember { mutableStateOf(false) }
@@ -2384,8 +2418,7 @@ private fun DetectorScreen(
                 }
             }
 
-            val freshPendingDevices = otherDeviceNotices.filterNot { it.isStale(deviceStatusClock) }
-            if (freshPendingDevices.isNotEmpty()) {
+            if (otherDeviceNotices.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     colors = CardDefaults.cardColors(
@@ -2399,11 +2432,12 @@ private fun DetectorScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Other devices: local changes reported", fontWeight = FontWeight.SemiBold,
                                 style = MaterialTheme.typography.labelMedium)
-                            Text(freshPendingDevices.joinToString(" · ", limit = 2, truncated = "and others") {
+                            Text(otherDeviceNotices.joinToString(" · ", limit = 2, truncated = "and others") {
                                 "${it.displayName}: ${it.statusLabel(deviceStatusClock)}"
                             }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        PendingSyncIndicator(freshPendingDevices.mapTo(mutableSetOf()) { it.episodeId })
+                        PendingSyncIndicator(otherDeviceNotices.filterNot { it.isStale(deviceStatusClock) }
+                            .mapTo(mutableSetOf()) { it.episodeId })
                     }
                 }
             }
@@ -2513,6 +2547,14 @@ private fun DetectorScreen(
                         Text(if (showTopChanges.value) "▴" else "▾")
                     }
                 }
+                if (topSyncState == CloudSyncManager.SyncState.FAILED && cloudSyncStatus.value.message.isNotBlank()) {
+                    Text(
+                        cloudSyncStatus.value.message,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (showTopChanges.value && topSyncState in setOf(
                         CloudSyncManager.SyncState.RECOMMENDED,
                         CloudSyncManager.SyncState.FAILED
@@ -2533,26 +2575,23 @@ private fun DetectorScreen(
                         ) {
                             Text("Changes waiting for upload", fontWeight = FontWeight.Bold)
                             PendingChangeDetails(changes.noteRows, changes.topicRows) { target ->
-                                when (target) {
-                                    is PendingChangeTarget.Note -> {
-                                        val note = savedNotes.value.firstOrNull {
-                                            it.audioFile.name == target.audioFileName
-                                        }
-                                        if (note != null) {
-                                            showTopChanges.value = false
-                                            showNote(note, target.area)
-                                        }
-                                    }
-                                    is PendingChangeTarget.TopicPoint -> {
-                                        showTopChanges.value = false
-                                        requestedNote = null
-                                        highlightedNote = null
-                                        requestedTopicPointId = target.placementId
-                                        selectedTab.value = 3
-                                    }
-                                }
+                                if (openChangeTarget(target)) showTopChanges.value = false
                             }
                         }
+                    }
+                }
+            }
+
+            appliedChanges?.let { changes ->
+                OutlinedButton(
+                    onClick = { showSyncedChanges = !showSyncedChanges },
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                ) {
+                    Text(if (showSyncedChanges) "Synced changes ▴" else "Synced changes ▾")
+                }
+                if (showSyncedChanges) {
+                    PendingChangeDetails(changes.noteRows, changes.topicRows) { target ->
+                        if (openChangeTarget(target)) showSyncedChanges = false
                     }
                 }
             }
@@ -3025,7 +3064,8 @@ private fun DetectorScreen(
                                     }
                                     OutlinedButton(
                                         onClick = onCreateFreshBackup,
-                                        enabled = !backupStatus.value.startsWith("Creating fresh full backup"),
+                                        enabled = !backupStatus.value.startsWith("Creating fresh full backup") &&
+                                            syncState != CloudSyncManager.SyncState.QUEUED && syncState != CloudSyncManager.SyncState.SYNCING,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
@@ -3839,10 +3879,13 @@ private fun StatusCard(enabled: Boolean, onOpenSettings: () -> Unit) {
                     "Enable ‘Rider Notes button detector’ for background hardware-key observation."
                 }
             )
-            if (!enabled) {
-                Button(onClick = onOpenSettings) {
-                    Text("Open Accessibility settings")
-                }
+            Text(
+                text = "If a payment app asks, turn off Rider Notes button detector in Android Accessibility " +
+                    "settings. You can still record with the Rider Record Quick Settings tile.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Button(onClick = onOpenSettings) {
+                Text("Open Accessibility settings")
             }
         }
     }

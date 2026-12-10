@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.cloud
 
 import android.content.Context
+import com.praveen.ridernotes.common.DeviceStorage
 import com.praveen.ridernotes.topics.TopicGroup
 import com.praveen.ridernotes.topics.TopicItem
 import com.praveen.ridernotes.topics.TopicLibrary
@@ -387,12 +388,10 @@ object DeltaChangeJournal {
     }.getOrDefault(emptyList())
 
     private fun write(context: Context, entries: List<Entry>) {
-        val file = journalFile(context)
-        file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, ".${file.name}.tmp")
-        temp.writeText(encode(entries))
-        temp.copyTo(file, overwrite = true)
-        temp.delete()
+        val bytes = encode(entries).toByteArray(Charsets.UTF_8)
+        DeviceStorage.writeAtomically(journalFile(context), bytes.size.toLong(), keepReserve = false) {
+            it.write(bytes)
+        }
         mutableChangeVersion.value += 1
     }
 

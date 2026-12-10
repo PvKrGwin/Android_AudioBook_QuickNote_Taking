@@ -39,14 +39,16 @@ object SyncRevisionStore {
         .joinToString(" ")
         .ifBlank { "Android phone" }
 
-    fun markLocalModified(context: Context) {
-        val prefs = preferences(context)
-        prefs.edit()
-            .putLong(KEY_DIRTY_AT, System.currentTimeMillis())
-            .putBoolean(KEY_DIRTY, true)
-            // Any already-prepared manifest predates this edit and must not be reused.
-            .remove(KEY_PENDING_LOCAL)
-            .apply()
+    fun markLocalModified(context: Context, contentChanged: Boolean = true) {
+        if (contentChanged) PendingChangeSummaryBuilder.hideApplied(context)
+        synchronized(this) {
+            preferences(context).edit()
+                .putLong(KEY_DIRTY_AT, System.currentTimeMillis())
+                .putBoolean(KEY_DIRTY, true)
+                // Any already-prepared manifest predates this edit and must not be reused.
+                .remove(KEY_PENDING_LOCAL)
+                .apply()
+        }
         CloudSyncManager.markLocalChange(context)
         PendingDeviceSignals.requestExchange(context)
     }
@@ -154,7 +156,8 @@ object SyncRevisionStore {
         val fullySynced = shouldClearDirtyAfterUpload(
             dirty = prefs.getBoolean(KEY_DIRTY, false),
             pendingRevisionId = pendingRevisionId,
-            uploadedRevisionId = revision.revisionId
+            uploadedRevisionId = revision.revisionId,
+            hasPendingDeltas = DeltaChangeJournal.pending(context).isNotEmpty()
         )
         prefs.edit()
             .putString(KEY_LAST_SYNCED_REVISION, revision.revisionId)
@@ -176,6 +179,7 @@ object SyncRevisionStore {
                     // Recreate it on the next upload so it correctly descends from the
                     // revision that just reached the cloud.
                     remove(KEY_PENDING_LOCAL)
+                    putBoolean(KEY_DIRTY, true)
                 }
             }
             .apply()
@@ -186,8 +190,9 @@ object SyncRevisionStore {
     internal fun shouldClearDirtyAfterUpload(
         dirty: Boolean,
         pendingRevisionId: String?,
-        uploadedRevisionId: String
-    ): Boolean = !dirty || pendingRevisionId == uploadedRevisionId
+        uploadedRevisionId: String,
+        hasPendingDeltas: Boolean = false
+    ): Boolean = !hasPendingDeltas && (!dirty || pendingRevisionId == uploadedRevisionId)
 
     internal fun shouldBlockForRemote(
         remoteRevisionId: String,
@@ -242,6 +247,7 @@ object SyncRevisionStore {
 
     @Synchronized
     internal fun clearRemoteReviewForDestinationChange(context: Context) {
+        PendingChangeSummaryBuilder.hideApplied(context)
         preferences(context).edit()
             .remove(KEY_PENDING_REMOTE)
             .remove(KEY_REVIEWED_REMOTE_PARENT)
@@ -283,7 +289,7 @@ object SyncRevisionStore {
                 if (resolving?.revisionId == remote.revisionId) remove(KEY_PENDING_REMOTE)
             }
             .apply()
-        markLocalModified(context)
+        markLocalModified(context, contentChanged = false)
         currentOrNextRevision(context, forceNew = true)
     }
 

@@ -6,6 +6,10 @@ import com.praveen.ridernotes.recording.SavedVoiceNote
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import com.praveen.ridernotes.topics.TopicLibrary
 import com.praveen.ridernotes.topics.TopicLibraryRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.zip.ZipFile
@@ -34,6 +38,11 @@ data class PendingChangeSummary(
 
 /** Brief, non-destructive preview of local changes waiting for an explicit upload. */
 object PendingChangeSummaryBuilder {
+    private const val LAST_APPLIED = "last_applied"
+    private const val SHOW_LAST_APPLIED = "show_last_applied"
+    private val mutableAppliedVersion = MutableStateFlow(0L)
+    val appliedVersion = mutableAppliedVersion.asStateFlow()
+
     fun build(context: Context): PendingChangeSummary {
         return summarize(context, DeltaChangeJournal.pendingEntries(context), includeNavigation = true)
     }
@@ -82,30 +91,99 @@ object PendingChangeSummaryBuilder {
         }
     }
 
-    fun fromStagedBackup(context: Context, backup: File): PendingChangeSummary? {
+    fun stagedChanges(context: Context, backup: File, merge: Boolean): List<DeltaChangeJournal.Entry> {
         return ZipFile(backup).use { archive ->
-            val journal = archive.getEntry(DeltaChangeJournal.FILE_NAME) ?: return@use null
+            val journal = archive.getEntry(DeltaChangeJournal.FILE_NAME) ?: return@use emptyList()
             val entries = archive.getInputStream(journal).bufferedReader().use {
                 DeltaChangeJournal.decodeCloudIndex(it.readText())
             }
             val changes = incomingEntries(DeltaChangeJournal.entries(context), entries)
-            summarize(context, changes)
+            if (!merge) changes else changesAcceptedByMerge(changes, TopicLibraryRepository.load(context)) {
+                DeltaCloudTransport.localFile(context, it) != null
+            }
         }
     }
 
-    fun rememberApplied(context: Context, summary: PendingChangeSummary) {
-        context.getSharedPreferences("rider_change_review", Context.MODE_PRIVATE).edit()
-            .putString("last_applied", JSONObject()
-                .put("notes", org.json.JSONArray(summary.notes))
-                .put("topics", org.json.JSONArray(summary.topics)).toString()).apply()
+    internal fun changesAcceptedByMerge(
+        changes: List<DeltaChangeJournal.Entry>,
+        library: TopicLibrary,
+        hasLocalFile: (DeltaEntityRevision) -> Boolean
+    ): List<DeltaChangeJournal.Entry> {
+        val groups = library.groups.mapTo(hashSetOf()) { it.id }
+        val items = library.items.mapTo(hashSetOf()) { it.id }
+        val placements = library.placements.mapTo(hashSetOf()) { it.id }
+        return changes.filter { entry ->
+            val revision = entry.revision
+            if (revision.operation != DeltaOperation.UPSERT) return@filter false
+            val id = revision.entityId.substringAfter(':')
+            when (revision.kind) {
+                DeltaEntityKind.TOPIC_GROUP -> id !in groups
+                DeltaEntityKind.TOPIC_ITEM -> id !in items
+                DeltaEntityKind.TOPIC_PLACEMENT -> id !in placements
+                DeltaEntityKind.TOPIC_LEGEND -> id !in library.colorLegend
+                else -> revision.relativePath != null && !hasLocalFile(revision)
+            }
+        }
     }
 
-    fun lastApplied(context: Context): PendingChangeSummary? {
-        val value = context.getSharedPreferences("rider_change_review", Context.MODE_PRIVATE)
-            .getString("last_applied", null)?.let(::json) ?: return null
+    fun rememberApplied(context: Context, changes: List<DeltaChangeJournal.Entry>) {
+        if (changes.isEmpty()) return
+        val summary = summarize(context, changes, includeNavigation = true)
+        if (summary.isEmpty) return
+        preferences(context).edit()
+            .putString(LAST_APPLIED, encodeApplied(summary))
+            .putBoolean(SHOW_LAST_APPLIED, true)
+            .apply()
+        mutableAppliedVersion.update { it + 1 }
+    }
+
+    fun lastApplied(context: Context): PendingChangeSummary? = preferences(context)
+        .getString(LAST_APPLIED, null)?.let(::decodeApplied)
+
+    fun visibleApplied(context: Context): PendingChangeSummary? =
+        if (preferences(context).getBoolean(SHOW_LAST_APPLIED, false)) lastApplied(context) else null
+
+    fun hideApplied(context: Context) {
+        val prefs = preferences(context)
+        if (!prefs.getBoolean(SHOW_LAST_APPLIED, false)) return
+        prefs.edit().remove(SHOW_LAST_APPLIED).apply()
+        mutableAppliedVersion.update { it + 1 }
+    }
+
+    private fun preferences(context: Context) = context.getSharedPreferences("rider_change_review", Context.MODE_PRIVATE)
+
+    internal fun encodeApplied(summary: PendingChangeSummary): String {
+        fun encodeRows(rows: List<PendingChangeRow>) = JSONArray(rows.map { row ->
+            JSONObject().put("id", row.entityId).put("label", row.label).apply {
+                when (val target = row.target) {
+                    is PendingChangeTarget.Note -> put("note", target.audioFileName).put("area", target.area.name)
+                    is PendingChangeTarget.TopicPoint -> put("point", target.placementId)
+                    null -> Unit
+                }
+            }
+        })
+        return JSONObject().put("notes", encodeRows(summary.noteRows)).put("topics", encodeRows(summary.topicRows)).toString()
+    }
+
+    internal fun decodeApplied(text: String): PendingChangeSummary? {
+        val value = json(text) ?: return null
         fun entries(key: String) = value.optJSONArray(key)?.let { array ->
-            (0 until array.length()).map { index ->
-                PendingChangeRow("last-applied:$key:$index", array.getString(index))
+            (0 until array.length()).mapNotNull { index ->
+                when (val entry = array.opt(index)) {
+                    is String -> PendingChangeRow("last-applied:$key:$index", entry)
+                    is JSONObject -> {
+                        val note = entry.optString("note").takeIf(String::isNotBlank)
+                        val point = entry.optString("point").takeIf(String::isNotBlank)
+                        val area = PendingChangeTarget.NoteArea.entries.firstOrNull { it.name == entry.optString("area") }
+                        val target = when {
+                            note != null && area != null -> PendingChangeTarget.Note(note, area)
+                            point != null -> PendingChangeTarget.TopicPoint(point)
+                            else -> null
+                        }
+                        PendingChangeRow(entry.optString("id"), entry.optString("label"), target)
+                    }
+                    else -> null
+                }
             }
         }.orEmpty()
         return PendingChangeSummary(entries("notes"), entries("topics"))

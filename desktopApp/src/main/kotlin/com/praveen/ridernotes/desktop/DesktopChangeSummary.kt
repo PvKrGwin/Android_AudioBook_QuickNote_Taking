@@ -4,8 +4,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.io.File
-import org.json.JSONArray
-import org.json.JSONObject
 
 sealed interface DesktopPendingChangeTarget {
     data class Note(val noteId: String, val area: NoteArea) : DesktopPendingChangeTarget
@@ -31,26 +29,6 @@ data class DesktopChangeSummary(
 
 /** Human-readable preview of local work waiting for Sync now. */
 object DesktopChangeSummaryBuilder {
-    private val lastAppliedFile = File(System.getProperty("user.home"), "RiderNotesPC/last-applied-changes.json")
-
-    fun rememberApplied(summary: DesktopChangeSummary) {
-        runCatching {
-            lastAppliedFile.parentFile.mkdirs()
-            lastAppliedFile.writeText(JSONObject().put("notes", JSONArray(summary.notes))
-                .put("topics", JSONArray(summary.topics)).toString())
-        }
-    }
-
-    fun lastApplied(): DesktopChangeSummary? = runCatching {
-        val json = JSONObject(lastAppliedFile.readText())
-        fun entries(key: String) = json.getJSONArray(key).let { array ->
-            (0 until array.length()).map { index ->
-                DesktopPendingChangeRow("last-applied:$key:$index", array.getString(index))
-            }
-        }
-        DesktopChangeSummary(entries("notes"), entries("topics"))
-    }.getOrNull()
-
     fun build(
         base: BackupSnapshot?,
         current: BackupSnapshot?,

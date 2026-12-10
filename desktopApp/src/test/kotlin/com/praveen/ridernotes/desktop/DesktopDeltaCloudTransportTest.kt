@@ -18,6 +18,158 @@ import kotlin.test.assertTrue
 
 class DesktopDeltaCloudTransportTest {
     @Test
+    fun firstDeletionFromLegacyCheckpointKeepsDeletedMediaOutOfTheSyncedView() {
+        val cloud = createTempDirectory("rider-legacy-deletion-").toFile()
+        val zip = File(cloud, "RiderNotes_Full_Backup.zip")
+        try {
+            ZipOutputStream(zip.outputStream()).use { output ->
+                output.entry(
+                    "library.json",
+                    """{"groups":[{"id":"g","name":"Documents","order":0}],
+                        "items":[{"id":"pdf","type":"ATTACHMENT","target":"assets/document.pdf"}],
+                        "placements":[{"id":"p","groupId":"g","itemId":"pdf","order":0}]}"""
+                )
+                output.entry("assets/document.pdf", "PDF bytes")
+                output.entry("recordings/n.json", """{"recordedAtEpochMs":1,"title":"Recording"}""")
+                output.entry("recordings/n.wav", "Audio bytes")
+            }
+            val checkpointHash = sha256(zip)
+            val initial = BackupImporter.import(zip)
+            assertFalse(File(initial.extractedRoot, DesktopDeltaJournal.FILE_NAME).exists())
+            val withoutNote = BackupEditor.deleteNotes(initial, setOf("n"))
+            val deleted = BackupEditor.deleteGroup(withoutNote, "g")
+            val entries = DesktopDeltaJournal.reconcile(deleted)
+            DesktopDeltaCloudTransport.publish(deleted, entries, SyncManifestCodec.next(deleted.syncManifest), null)
+
+            assertEquals(checkpointHash, sha256(zip))
+            val reloaded = BackupImporter.import(zip)
+            assertTrue(reloaded.notes.isEmpty())
+            assertTrue(reloaded.groups.isEmpty())
+            assertTrue(reloaded.items.isEmpty())
+            assertTrue(reloaded.placements.isEmpty())
+            assertFalse(File(reloaded.extractedRoot, "recordings/n.wav").exists())
+            assertFalse(File(reloaded.libraryRoot, "assets/document.pdf").exists())
+        } finally {
+            DesktopUndoStore.clear()
+            cloud.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deletingAnImportedAttachmentAliasKeepsItsSharedFileInTheSyncedView() {
+        val cloud = createTempDirectory("rider-shared-attachment-deletion-").toFile()
+        val zip = File(cloud, "RiderNotes_Full_Backup.zip")
+        try {
+            ZipOutputStream(zip.outputStream()).use { output ->
+                output.entry(
+                    "library.json",
+                    """{"groups":[{"id":"g","name":"Documents","order":0}],
+                        "items":[{"id":"a","type":"ATTACHMENT","target":"assets/document.pdf"},
+                                 {"id":"z","type":"ATTACHMENT","target":"assets/document.pdf"}],
+                        "placements":[{"id":"keep","groupId":"g","itemId":"a","order":0},
+                                      {"id":"remove","groupId":"g","itemId":"z","order":1}]}"""
+                )
+                output.entry("assets/document.pdf", "PDF bytes")
+            }
+            val initial = BackupImporter.import(zip)
+            val retained = BackupEditor.removePlacement(initial, "remove")
+            assertTrue(File(retained.libraryRoot, "assets/document.pdf").isFile)
+            val entries = DesktopDeltaJournal.reconcile(retained)
+            assertEquals(DeltaOperation.UPSERT, entries.single { it.revision.entityId == "attachment:a" }.revision.operation)
+            assertEquals(DeltaOperation.DELETE, entries.single { it.revision.entityId == "attachment:z" }.revision.operation)
+            DesktopDeltaCloudTransport.publish(retained, entries, SyncManifestCodec.next(retained.syncManifest), null)
+
+            val reloaded = BackupImporter.import(zip)
+            assertEquals("keep", reloaded.placements.single().id)
+            assertEquals("PDF bytes", File(reloaded.libraryRoot, "assets/document.pdf").readText())
+        } finally {
+            DesktopUndoStore.clear()
+            cloud.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deletingLastTopicsPlacementRemovesEvictedMediaFromBothCurrentCloudViews() {
+        val cloud = createTempDirectory("rider-cloud-only-topic-deletion-").toFile()
+        val zip = File(cloud, "primary/RiderNotes_Full_Backup.zip").apply { parentFile.mkdirs() }
+        val mirror = File(cloud, "secondary/${zip.name}")
+        val previousSettings = DesktopMediaStorage.settings()
+        val previousSecondary = DesktopDeviceIdentity.secondaryBackupPath()
+        try {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(mirror.absolutePath)
+            DesktopMediaStorage.saveSettings(previousSettings.copy(enabled = true, days = 7))
+            ZipOutputStream(zip.outputStream()).use { output ->
+                output.entry(
+                    "library.json",
+                    """{"groups":[{"id":"a","name":"One","order":0},{"id":"b","name":"Two","order":1}],
+                        "items":[{"id":"r","type":"RECORDING","target":"topic.wav","createdAt":1},
+                                 {"id":"n","type":"RECORDING","target":"note.wav","createdAt":1},
+                                 {"id":"pdf","type":"ATTACHMENT","target":"assets/document.pdf","createdAt":1}],
+                        "placements":[{"id":"r1","groupId":"a","itemId":"r","order":0},
+                                      {"id":"r2","groupId":"b","itemId":"r","order":0},
+                                      {"id":"n1","groupId":"a","itemId":"n","order":1},
+                                      {"id":"p1","groupId":"a","itemId":"pdf","order":2},
+                                      {"id":"p2","groupId":"b","itemId":"pdf","order":1}]}"""
+                )
+                output.entry("assets/document.pdf", "PDF bytes")
+                output.entry(
+                    "recordings/topic.json",
+                    """{"recordedAtEpochMs":1,"title":"Topic audio","topicOnly":true}"""
+                )
+                output.entry("recordings/topic.wav", "Topic audio bytes")
+                output.entry("recordings/topic.txt", "Topic transcript")
+                output.entry("recordings/note.json", """{"recordedAtEpochMs":1,"title":"Notes original"}""")
+                output.entry("recordings/note.wav", "Notes audio bytes")
+            }
+            val initial = BackupImporter.import(zip)
+            val base = SyncManifestCodec.next(initial.syncManifest)
+            val baseline = DesktopDeltaJournal.reconcile(initial)
+            assertTrue(DesktopDeltaCloudTransport.publish(initial, baseline, base, mirror).secondaryMirrored)
+
+            val published = BackupImporter.import(zip)
+            val pdf = File(published.libraryRoot, "assets/document.pdf")
+            val topicAudio = requireNotNull(published.notes.single { it.topicOnly }.audioFile)
+            val originalAudio = requireNotNull(published.notes.single { !it.topicOnly }.audioFile)
+            assertTrue(DesktopMediaStorage.cleanup(
+                published, mayRemove = { true }, activeFile = { originalAudio }, status = {},
+                networkAllowed = { true }, networkPresent = { true },
+                placeholder = { WindowsCloudFiles.Placeholder(inSync = true, fileId = 1L, syncRootId = 2L) }
+            ))
+            assertTrue(DesktopMediaStorage.isCloudOnly(published, pdf))
+            assertTrue(DesktopMediaStorage.isCloudOnly(published, topicAudio))
+
+            val shared = BackupEditor.removePlacements(published, setOf("r1", "p1"))
+            assertEquals(setOf("r2", "n1", "p2"), shared.placements.map { it.id }.toSet())
+            assertTrue(DesktopMediaStorage.isCloudOnly(shared, pdf))
+            assertTrue(DesktopMediaStorage.isCloudOnly(shared, topicAudio))
+            val deleted = BackupEditor.removePlacements(shared, setOf("r2", "n1", "p2"))
+            val entries = DesktopDeltaJournal.reconcile(deleted)
+            val tombstones = entries.filter { it.revision.operation == DeltaOperation.DELETE }
+                .map { it.revision.entityId }
+            assertTrue(tombstones.containsAll(listOf(
+                "recording-audio:topic", "recording-metadata:topic", "transcript:topic", "attachment:pdf"
+            )))
+            assertTrue(DesktopDeltaCloudTransport.publish(
+                deleted, entries, SyncManifestCodec.next(deleted.syncManifest), mirror
+            ).secondaryMirrored)
+
+            listOf(zip, mirror).forEach { source ->
+                val reloaded = BackupImporter.import(source)
+                assertEquals("note", reloaded.notes.single().id)
+                assertTrue(requireNotNull(reloaded.notes.single().audioFile).isFile)
+                assertTrue(reloaded.items.isEmpty())
+                assertFalse(File(reloaded.libraryRoot, "assets/document.pdf").exists())
+                assertFalse(File(reloaded.extractedRoot, "recordings/topic.wav").exists())
+            }
+        } finally {
+            DesktopUndoStore.clear()
+            DesktopMediaStorage.saveSettings(previousSettings)
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(previousSecondary)
+            cloud.deleteRecursively()
+        }
+    }
+
+    @Test
     fun ordinaryPublishLeavesCheckpointUntouchedAndReloadsDeltaOverlay() {
         val cloud = createTempDirectory("rider-delta-cloud-").toFile()
         val zip = File(cloud, "RiderNotes_Full_Backup.zip")

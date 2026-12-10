@@ -172,6 +172,26 @@ object PendingDeviceSignals {
             true
         }.getOrDefault(false)
 
+    private fun ownState(context: Context, configured: List<Pair<CloudSyncManager.Destination, android.net.Uri>>): String {
+        val dirty = SyncRevisionStore.isDirty(context)
+        val primaryLinked = configured.any { it.first == CloudSyncManager.Destination.PRIMARY }
+        val secondaryLinked = configured.any { it.first == CloudSyncManager.Destination.SECONDARY }
+        val primary = CloudSyncManager.destinationStatus(context, CloudSyncManager.Destination.PRIMARY, primaryLinked).state
+        val secondary = CloudSyncManager.destinationStatus(context, CloudSyncManager.Destination.SECONDARY, secondaryLinked).state
+        val mirrorPending = !dirty &&
+            secondary in setOf(CloudSyncManager.DestinationSyncState.PENDING,
+                CloudSyncManager.DestinationSyncState.FAILED, CloudSyncManager.DestinationSyncState.QUEUED)
+        return PendingDeviceNotice.statusFor(
+            localPending = dirty,
+            uploading = primary == CloudSyncManager.DestinationSyncState.SYNCING ||
+                secondary == CloudSyncManager.DestinationSyncState.SYNCING,
+            storageFull = primary == CloudSyncManager.DestinationSyncState.STORAGE_FULL ||
+                secondary == CloudSyncManager.DestinationSyncState.STORAGE_FULL,
+            mirrorPending = mirrorPending,
+            uploadFailed = primary == CloudSyncManager.DestinationSyncState.FAILED
+        )
+    }
+
     /** A failed advisory read/write must not affect Rider Notes data or normal sync. */
     @Synchronized
     internal fun exchange(context: Context): Boolean {
@@ -182,23 +202,6 @@ object PendingDeviceSignals {
         val self = SyncRevisionStore.deviceId(context)
         val keys = configured.map { it.second.toString() }
         val oldKnown = combinedKnown(context, keys)
-        val dirty = SyncRevisionStore.isDirty(context)
-        val sync = CloudSyncManager.status(context)
-        val primary = sync.primaryUpload.state
-        val secondary = sync.secondaryUpload.state
-        val secondaryLinked = configured.any { it.first == CloudSyncManager.Destination.SECONDARY }
-        val mirrorPending = secondaryLinked && !dirty &&
-            secondary in setOf(CloudSyncManager.DestinationSyncState.PENDING,
-                CloudSyncManager.DestinationSyncState.FAILED, CloudSyncManager.DestinationSyncState.QUEUED)
-        val state = PendingDeviceNotice.statusFor(
-            localPending = dirty,
-            uploading = primary == CloudSyncManager.DestinationSyncState.SYNCING ||
-                secondary == CloudSyncManager.DestinationSyncState.SYNCING,
-            storageFull = primary == CloudSyncManager.DestinationSyncState.STORAGE_FULL ||
-                secondary == CloudSyncManager.DestinationSyncState.STORAGE_FULL,
-            mirrorPending = mirrorPending,
-            uploadFailed = primary == CloudSyncManager.DestinationSyncState.FAILED
-        )
 
         val observations = configured.map { (_, uri) ->
             val key = uri.toString()
@@ -213,13 +216,13 @@ object PendingDeviceSignals {
         val combined = observations.fold(emptyList<PendingDeviceNotice>()) { acc, folder ->
             PendingDeviceNotice.mergeKnown(acc, folder.known)
         }
+        val state = ownState(context, configured)
         val desired = PendingDeviceNotice.detailedStatus(
             combined, self, SyncRevisionStore.deviceName(), "ANDROID", state
         )
         var allSucceeded = true
         observations.forEach { folder ->
-            // The folder configuration may change while a provider call is underway.
-            if (destinations(context) != configured) return false
+            if (destinations(context) != configured || ownState(context, configured) != state) return false
             val known = if (desired == null) folder.known
                 else PendingDeviceNotice.mergeKnown(folder.known, listOf(desired))
             remember(context, folder.key, known)
@@ -237,8 +240,8 @@ object PendingDeviceSignals {
         current.value = others
         devices.value = PendingDeviceNotice.visibleOthers(visible, self)
         runCatching { notifyChanges(context, oldOthers, others) }
-        // Retry failed destinations independently and re-exchange if local dirty state changed.
-        return allSucceeded && dirty == SyncRevisionStore.isDirty(context)
+        // A state change during provider I/O may have coalesced with this work request.
+        return allSucceeded && ownState(context, configured) == state
     }
 
     private fun notifyChanges(
@@ -261,7 +264,11 @@ object PendingDeviceSignals {
             context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        PendingDeviceNotice.newEpisodes(old, next).forEach { notice ->
+        val previousByDevice = old.associateBy { it.deviceId }
+        next.forEach { notice ->
+            val previous = previousByDevice[notice.deviceId]
+            val existingEpisode = previous?.episodeId == notice.episodeId
+            if (existingEpisode && previous?.state == notice.state) return@forEach
             val message = "${notice.displayName}: ${notice.statusLabel()}. You can continue editing here."
             manager.notify(
                 "pending-device-${notice.deviceId}", NOTIFICATION_ID,
@@ -271,7 +278,8 @@ object PendingDeviceSignals {
                     .setContentText(message)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                     .setContentIntent(intent)
-                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(existingEpisode)
+                    .setAutoCancel(false)
                     .build()
             )
         }

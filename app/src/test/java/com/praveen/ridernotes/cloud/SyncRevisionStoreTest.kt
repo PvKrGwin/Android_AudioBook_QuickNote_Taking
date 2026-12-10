@@ -41,6 +41,18 @@ class SyncRevisionStoreTest {
     }
 
     @Test
+    fun keepsDirtyWhenUnpublishedDeltasRemainEvenWithMatchingPreparedRevision() {
+        assertFalse(
+            SyncRevisionStore.shouldClearDirtyAfterUpload(
+                dirty = true,
+                pendingRevisionId = "revision-a",
+                uploadedRevisionId = "revision-a",
+                hasPendingDeltas = true
+            )
+        )
+    }
+
+    @Test
     fun cleanPhoneRemainsSynced() {
         assertTrue(
             SyncRevisionStore.shouldClearDirtyAfterUpload(

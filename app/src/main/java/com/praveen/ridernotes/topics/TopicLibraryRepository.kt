@@ -53,6 +53,22 @@ data class TopicLibrary(
                 compareBy<TopicGroup, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
                     .thenBy { it.order }
             )
+
+    internal fun orphanedMediaItems(): List<TopicItem> {
+        fun TopicItem.mediaKey(): Pair<String, String>? = target?.let { path ->
+            when (type) {
+                TopicLibraryRepository.TYPE_RECORDING -> type to File(path).nameWithoutExtension
+                TopicLibraryRepository.TYPE_ATTACHMENT -> type to File(path).normalize().invariantSeparatorsPath
+                else -> null
+            }
+        }
+
+        val placedIds = placements.mapTo(mutableSetOf()) { it.itemId }
+        val retainedMedia = items.filter { it.id in placedIds }.mapNotNull { it.mediaKey() }.toSet()
+        return items.filter { item ->
+            item.id !in placedIds && item.mediaKey()?.let { it !in retainedMedia } == true
+        }
+    }
 }
 
 object TopicLibraryRepository {
@@ -244,7 +260,9 @@ object TopicLibraryRepository {
         val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
         val relative = "assets/${item.id}_${id().take(8)}_$safeName"
         val destination = File(folder(context), relative)
-        val oldFile = item.target?.let { File(folder(context), it) }
+        val oldFile = item.target?.takeIf { target ->
+            current.items.none { it.id != itemId && it.type == TYPE_ATTACHMENT && it.target == target }
+        }?.let { File(folder(context), it) }
         storeAttachment(context, uri, destination, size) {
             save(context, current.copy(items = current.items.map {
                 if (it.id == itemId) it.copy(target = relative) else it
@@ -282,9 +300,10 @@ object TopicLibraryRepository {
     fun willDeleteTopicRecording(context: Context, placementId: String): Boolean {
         val current = load(context)
         val placement = current.placements.firstOrNull { it.id == placementId } ?: return false
-        if (current.placements.count { it.itemId == placement.itemId } > 1) return false
-        val item = current.items.firstOrNull { it.id == placement.itemId } ?: return false
-        return item.type == TYPE_RECORDING && isTopicOnlyRecording(context, item)
+        val after = current.copy(placements = current.placements.filterNot { it.id == placementId })
+        return after.orphanedMediaItems().any { item ->
+            item.id == placement.itemId && item.type == TYPE_RECORDING && isTopicOnlyRecording(context, item)
+        }
     }
 
     @Synchronized fun move(context: Context, placementId: String, delta: Int) {
@@ -359,7 +378,7 @@ object TopicLibraryRepository {
 
     private fun pruneOrphans(context: Context, library: TopicLibrary): TopicLibrary {
         val used = library.placements.mapTo(mutableSetOf()) { it.itemId }
-        library.items.filter { it.id !in used }.forEach { item ->
+        library.orphanedMediaItems().forEach { item ->
             when {
                 item.type == TYPE_ATTACHMENT -> attachmentFile(context, item)?.delete()
                 item.type == TYPE_RECORDING && isTopicOnlyRecording(context, item) -> {
@@ -506,10 +525,9 @@ object TopicLibraryRepository {
 
     /** Rebuild the complete Topics archive from the phone's current local state. */
     @Synchronized
-    fun createFreshBackup(context: Context): Result<File> = runCatching {
+    fun createFreshBackup(context: Context, output: File = fullBackup(context)): Result<File> = runCatching {
         val currentLibrary = load(context)
         DeltaChangeJournal.reconcileLocalSnapshot(context, currentLibrary)
-        val output = fullBackup(context)
         rebuildBackup(
             context = context,
             library = currentLibrary,

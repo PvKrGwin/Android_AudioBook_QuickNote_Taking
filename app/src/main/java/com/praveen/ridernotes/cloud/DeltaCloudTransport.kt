@@ -12,9 +12,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -31,6 +33,10 @@ object DeltaCloudTransport {
     const val OBJECT_DIRECTORY = "RiderNotes_Delta_Objects"
     internal const val REPAIR_REQUEST_FILE = "RiderNotes_Repair_Request.json"
     const val FULL_BACKUP_NAME = "RiderNotes_Full_Backup.zip"
+    private val checksumSink = object : OutputStream() {
+        override fun write(value: Int) = Unit
+        override fun write(bytes: ByteArray, offset: Int, length: Int) = Unit
+    }
 
     data class Stats(
         val uploadedObjects: Int,
@@ -44,16 +50,17 @@ object DeltaCloudTransport {
         destinations: List<Pair<CloudSyncManager.Destination, DocumentFile>>,
         checkpoint: File?
     ): Stats {
+        val entries = uploadEntries(context, checkpoint)
         var uploaded = 0
         var unchanged = 0
         var checkpoints = 0
         destinations.forEach { (_, root) ->
-            val stats = uploadDestination(context, root, checkpoint)
+            val stats = uploadDestination(context, root, checkpoint, entries)
             uploaded += stats.uploadedObjects
             unchanged += stats.unchangedObjects
             checkpoints += stats.checkpointUploads
         }
-        acknowledgeUploaded(context)
+        acknowledgeUploaded(context, entries)
         return Stats(uploaded, unchanged, checkpoints)
     }
 
@@ -65,15 +72,17 @@ object DeltaCloudTransport {
     fun uploadDestination(
         context: Context,
         root: DocumentFile,
-        checkpoint: File?
+        checkpoint: File?,
+        entries: List<DeltaChangeJournal.Entry> = uploadEntries(context, checkpoint),
+        checkCanContinue: () -> Unit = {}
     ): Stats {
-        val entries = DeltaChangeJournal.entries(context)
         val canonical = entries.map { it.copy(pendingUpload = false) }
         val indexText = DeltaChangeJournal.encode(canonical)
         var uploaded = 0
         var unchanged = 0
         var checkpoints = 0
 
+        checkCanContinue()
         val existingCheckpoint = root.findFile(FULL_BACKUP_NAME)
         if (checkpoint != null || existingCheckpoint == null) {
             val source = checkpoint
@@ -103,22 +112,42 @@ object DeltaCloudTransport {
                     unchanged += 1
                     return@forEach
                 }
+                checkCanContinue()
                 val objectName = objectName(revision)
                 if (!writtenObjectNames.add(objectName)) {
                     unchanged += 1
                     return@forEach
                 }
                 val existing = objects.findFile(objectName)
+                if (existing != null) {
+                    val matching = requireNotNull(context.contentResolver.openInputStream(existing.uri)) {
+                        "Cloud file is unavailable: ${revision.relativePath}. Retry when the provider is ready."
+                    }.use { copyMatchingObject(it, checksumSink, revision) }
+                    if (matching) {
+                        unchanged += 1
+                        return@forEach
+                    }
+                    checkCanContinue()
+                }
                 val local = localFile(context, revision)
                     ?: error("Local delta file is missing: ${revision.relativePath}")
+                check(local.length() == revision.sizeBytes) {
+                    "Local file changed during upload: ${revision.relativePath}. Retry to sync the newer file."
+                }
                 val target = existing?.uri
                     ?: createFile(context, objects, "application/octet-stream", objectName)
                 context.contentResolver.openOutputStream(target, "wt").use { output ->
                     requireNotNull(output)
-                    local.inputStream().use { it.copyTo(output) }
+                    val matches = local.inputStream().use { copyMatchingObject(it, output, revision) }
+                    check(matches) {
+                        "Local file changed during upload: ${revision.relativePath}. Retry to sync the newer file."
+                    }
                 }
                 uploaded += 1
             }
+        // A checkpoint starts updating the canonical archive before the index is written.
+        // Keep that publication together after its write begins.
+        if (!usingFreshCheckpoint) checkCanContinue()
         writeText(context, root, INDEX_FILE, indexText)
         if (usingFreshCheckpoint) {
             // Every active file revision is now present inside the freshly uploaded
@@ -128,12 +157,20 @@ object DeltaCloudTransport {
         return Stats(uploaded, unchanged, checkpoints, DeltaContentHash.sha256(indexText))
     }
 
-    fun acknowledgeUploaded(context: Context) {
-        val canonical = DeltaChangeJournal.entries(context)
-            .map { it.copy(pendingUpload = false) }
+    /** A checkpoint and its published index must describe the same journal snapshot. */
+    internal fun uploadEntries(context: Context, checkpoint: File?): List<DeltaChangeJournal.Entry> =
+        if (checkpoint == null) DeltaChangeJournal.entries(context) else ZipFile(checkpoint).use { zip ->
+            val entry = zip.getEntry(DeltaChangeJournal.FILE_NAME)
+            if (entry == null) emptyList() else zip.getInputStream(entry).bufferedReader().use {
+                DeltaChangeJournal.decodeCloudIndex(it.readText())
+            }
+        }
+
+    internal fun acknowledgeUploaded(context: Context, entries: List<DeltaChangeJournal.Entry>) {
         DeltaChangeJournal.acknowledge(
             context,
-            canonical.mapTo(mutableSetOf()) { it.revision.revisionId }
+            entries.filter(DeltaChangeJournal.Entry::pendingUpload)
+                .mapTo(mutableSetOf()) { it.revision.revisionId }
         )
     }
 
@@ -281,12 +318,14 @@ object DeltaCloudTransport {
         val alternateRoots = CloudSyncManager.configuredDestinations(context).mapNotNull { (destination, _) ->
             runCatching { CloudSyncManager.destinationDocument(context, destination) }.getOrNull()
         }.filter { it.uri != cloudRoot.uri }.distinctBy { it.uri }
+        val activeTargets = revisions.asSequence().filter { it.operation == DeltaOperation.UPSERT }
+            .mapNotNull { it.relativePath }.map { File(extractedRoot, archivePath(it)).canonicalFile }.toSet()
         revisions.filter { it.relativePath != null }.forEach { revision ->
             val path = revision.relativePath ?: return@forEach
             val target = File(extractedRoot, archivePath(path)).canonicalFile
             require(target.path.startsWith(extractedRoot.canonicalPath + File.separator))
             if (revision.operation == DeltaOperation.DELETE) {
-                target.delete()
+                if (target !in activeTargets) target.delete()
                 return@forEach
             }
             if (keepEvictedMedia && PhoneMediaStorage.wasEvicted(context, revision)) {
