@@ -66,7 +66,8 @@ object BackupImporter {
                     id = it.getString("id"),
                     name = it.optString("name", "Untitled group"),
                     parentId = it.nullable("parentId"),
-                    order = it.optInt("order")
+                    order = it.optInt("order"),
+                    copiedFromPath = it.nullable("copiedFromPath")
                 )
             },
             items = library.optJSONArray("items").objects().map {

@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.topic.TopicFolderNode
 import java.io.File
 
 data class DesktopTranscriptSegment(
@@ -45,8 +46,12 @@ data class DesktopTopicGroup(
     val id: String,
     val name: String,
     val parentId: String?,
-    val order: Int
+    val order: Int,
+    val copiedFromPath: String? = null
 )
+
+internal fun List<DesktopTopicGroup>.folderNodes(): List<TopicFolderNode> =
+    map { TopicFolderNode(it.id, it.name, it.parentId, it.order) }
 
 data class DesktopTopicItem(
     val id: String,

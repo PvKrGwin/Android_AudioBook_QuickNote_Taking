@@ -2257,8 +2257,8 @@ private fun DetectorScreen(
             title = { Text("Delete selected notes?") },
             text = {
                 Text(
-                    "This permanently deletes ${selectedNotes.size} recording(s), " +
-                        "including their transcripts and metadata."
+                    "Delete ${selectedNotes.size} recording(s) from Notes? Recordings linked in Topics " +
+                        "stay there with their transcripts and metadata. Other recordings are permanently deleted."
                 )
             },
             confirmButton = {

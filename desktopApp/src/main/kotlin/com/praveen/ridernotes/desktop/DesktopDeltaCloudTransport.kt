@@ -4,6 +4,8 @@ import com.praveen.ridernotes.common.CloudStorageFailure
 import com.praveen.ridernotes.common.CloudRepairRequest
 import com.praveen.ridernotes.common.DeviceStorage
 import com.praveen.ridernotes.common.isPcTextNoteMarker
+import com.praveen.ridernotes.common.topic.TopicFolderNode
+import com.praveen.ridernotes.common.topic.TopicFolderTree
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -510,6 +512,13 @@ object DesktopDeltaCloudTransport {
         val groups = active.filter { it.kind == DeltaEntityKind.TOPIC_GROUP }
             .mapNotNull { it.payloadJson?.let(::JSONObject) }
             .sortedBy { it.optInt("order") }
+        val displaced = TopicFolderTree.displacedRoots(groups.map {
+            TopicFolderNode(
+                it.getString("id"), it.getString("name"),
+                it.optString("parentId").takeIf(String::isNotBlank), it.optInt("order")
+            )
+        })
+        groups.filter { it.getString("id") in displaced }.forEach { it.remove("parentId") }
         val items = active.filter { it.kind == DeltaEntityKind.TOPIC_ITEM }
             .mapNotNull { it.payloadJson?.let(::JSONObject) }
         val placements = active.filter { it.kind == DeltaEntityKind.TOPIC_PLACEMENT }

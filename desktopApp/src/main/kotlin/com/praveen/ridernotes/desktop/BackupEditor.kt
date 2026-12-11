@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.desktop
 
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.topic.TopicFolderTree
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,14 +20,33 @@ data class CapturedMedia(
     val pausedSessionTitle: String? = null
 )
 
+internal enum class TopicFolderTransferMode { MOVE, COPY }
+
 object BackupEditor {
     fun deleteNotes(snapshot: BackupSnapshot, noteIds: Set<String>): BackupSnapshot {
         DesktopWriteGate.allow(snapshot) ?: return snapshot
         val existingIds = snapshot.notes.mapTo(mutableSetOf()) { it.id }
         val targets = noteIds.intersect(existingIds)
         if (targets.isEmpty()) return snapshot
+        val placedIds = snapshot.placements.mapTo(hashSetOf()) { it.itemId }
+        val retainedRecordingIds = snapshot.items.asSequence()
+            .filter { it.type == "RECORDING" && it.id in placedIds }
+            .mapNotNull { it.target?.let { path -> File(path).nameWithoutExtension } }
+            .filter { it in targets }
+            .toSet()
         prepareDeletion(snapshot)
-        deleteRecordingFiles(snapshot, targets)
+        if (retainedRecordingIds.isNotEmpty()) {
+            snapshot.extractedRoot.walkTopDown()
+                .filter { it.isFile && it.extension.equals("json", true) && it.nameWithoutExtension in retainedRecordingIds }
+                .toList()
+                .forEach { metadata ->
+                    val json = JSONObject(metadata.readText())
+                    if (!json.has("recordedAtEpochMs") && !json.has("sourceApp")) return@forEach
+                    val data = json.put("topicOnly", true).toString(2).toByteArray(Charsets.UTF_8)
+                    DeviceStorage.writeAtomically(metadata, data.size.toLong(), keepReserve = false) { it.write(data) }
+                }
+        }
+        deleteRecordingFiles(snapshot, targets - retainedRecordingIds)
         return BackupImporter.reload(snapshot)
     }
 
@@ -183,6 +203,57 @@ object BackupEditor {
                 if (group.id == groupId) group.copy(name = trimmedName) else group
             }
         )
+    }
+
+    internal fun folderTransferProblem(
+        snapshot: BackupSnapshot,
+        groupId: String,
+        destinationId: String?,
+        mode: TopicFolderTransferMode
+    ): String? = TopicFolderTree.destinationError(
+        snapshot.groups.folderNodes(), groupId, destinationId, copy = mode == TopicFolderTransferMode.COPY
+    )
+
+    internal fun transferGroup(
+        snapshot: BackupSnapshot,
+        groupId: String,
+        destinationId: String?,
+        mode: TopicFolderTransferMode
+    ): Pair<BackupSnapshot, String?> {
+        DesktopWriteGate.allow(snapshot) ?: return snapshot to null
+        val transfer = TopicFolderTree.transfer(
+            snapshot.groups.folderNodes(),
+            groupId,
+            destinationId,
+            copy = mode == TopicFolderTransferMode.COPY,
+            newId = ::id
+        )
+        val originalGroups = snapshot.groups.associateBy { it.id }
+        val groups = transfer.folders.map { folder ->
+            DesktopTopicGroup(
+                folder.id, folder.name, folder.parentId, folder.order,
+                copiedFromPath = if (mode == TopicFolderTransferMode.COPY && folder.id == transfer.resultFolderId) {
+                    transfer.sourcePath
+                } else {
+                    originalGroups[folder.id]?.copiedFromPath
+                }
+            )
+        }
+        val copiedPlacements = snapshot.placements.filter { it.groupId in transfer.copiedFolderIds }
+        val copiedItemIds = copiedPlacements.mapTo(hashSetOf()) { it.itemId }
+        val copiedItems = snapshot.items
+            .filter { it.id in copiedItemIds && (it.type == "TEXT" || it.type == "LINK") }
+            .associate { it.id to it.copy(id = id()) }
+        val placements = snapshot.placements + copiedPlacements.map { placement ->
+            placement.copy(
+                id = id(),
+                groupId = transfer.copiedFolderIds.getValue(placement.groupId),
+                itemId = copiedItems[placement.itemId]?.id ?: placement.itemId
+            )
+        }
+        DesktopUndoStore.capture(snapshot)
+        val updated = saveLibrary(snapshot, groups, snapshot.items + copiedItems.values, placements)
+        return updated to transfer.resultFolderId
     }
 
     fun isGroupNameAvailable(
@@ -506,6 +577,7 @@ object BackupEditor {
             .put("groups", JSONArray(groups.map { group ->
                 JSONObject().put("id", group.id).put("name", group.name)
                     .put("parentId", group.parentId ?: JSONObject.NULL).put("order", group.order)
+                    .put("copiedFromPath", group.copiedFromPath)
             }))
             .put("items", JSONArray(items.map { item ->
                 JSONObject().put("id", item.id).put("type", item.type).put("title", item.title)

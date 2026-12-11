@@ -2,6 +2,7 @@ package com.praveen.ridernotes.cloud
 
 import android.content.Context
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.topic.equivalentTopicFolderPayload
 import com.praveen.ridernotes.topics.TopicGroup
 import com.praveen.ridernotes.topics.TopicItem
 import com.praveen.ridernotes.topics.TopicLibrary
@@ -112,6 +113,47 @@ object DeltaChangeJournal {
     fun pendingEntries(context: Context): List<Entry> = read(context).filter(Entry::pendingUpload)
 
     @Synchronized
+    internal fun rebaseRetainedAttachments(context: Context, retained: Map<DeltaEntityRevision, File>) {
+        if (retained.isEmpty()) return
+        val current = read(context).associateBy { it.revision.entityId }.toMutableMap()
+        val root = context.filesDir.canonicalFile
+        val deviceId = SyncRevisionStore.deviceId(context)
+        val deviceName = SyncRevisionStore.deviceName()
+        val modifiedAt = System.currentTimeMillis()
+        var changed = false
+        for ((deletion, file) in retained) {
+            val previous = current[deletion.entityId]?.revision
+            val relativePath = file.relativeTo(root).invariantSeparatorsPath
+            val size = file.length()
+            val hash = DeltaContentHash.sha256(file)
+            if (previous?.operation == DeltaOperation.UPSERT &&
+                deletion.revisionId in previous.ancestorRevisionIds &&
+                previous.relativePath == relativePath && previous.sizeBytes == size && previous.sha256 == hash
+            ) {
+                continue
+            }
+            val revision = deletion.copy(
+                revisionId = UUID.randomUUID().toString(),
+                parentRevisionId = deletion.revisionId,
+                ancestorRevisionIds = (listOf(deletion.revisionId) + deletion.ancestorRevisionIds +
+                    listOfNotNull(previous?.revisionId) + previous?.ancestorRevisionIds.orEmpty()).distinct(),
+                modifiedAtEpochMs = modifiedAt,
+                deviceId = deviceId,
+                deviceName = deviceName,
+                deviceType = "ANDROID",
+                operation = DeltaOperation.UPSERT,
+                relativePath = relativePath,
+                sizeBytes = size,
+                sha256 = hash,
+                payloadJson = null
+            )
+            current[deletion.entityId] = Entry(revision, pendingUpload = true)
+            changed = true
+        }
+        if (changed) write(context, current.values.toList())
+    }
+
+    @Synchronized
     fun acknowledge(context: Context, revisionIds: Set<String>) {
         if (revisionIds.isEmpty()) return
         val current = read(context)
@@ -128,7 +170,8 @@ object DeltaChangeJournal {
     fun recordTopicLibraryDiff(
         context: Context,
         before: TopicLibrary,
-        after: TopicLibrary
+        after: TopicLibrary,
+        folderChangeSummaries: Map<String, String> = emptyMap()
     ) {
         reconcile(
             context,
@@ -137,7 +180,8 @@ object DeltaChangeJournal {
             DeltaEntityKind.TOPIC_GROUP,
             { "topic-group:$it" },
             ::groupPayload,
-            { old, new -> when {
+            { old, new -> new?.let { folderChangeSummaries[it.id] } ?: when {
+                old == null && new?.copiedFromPath != null -> "Folder copied: ${new.copiedFromPath} → ${new.name}"
                 old == null -> "Folder added: ${new?.name.orEmpty()}"
                 new == null -> "Folder deleted: ${old.name}"
                 old.name != new.name -> "Folder renamed: ${old.name} → ${new.name}"
@@ -325,6 +369,14 @@ object DeltaChangeJournal {
             previous.sha256 == sha256 &&
             previous.payloadJson == payloadJson
         ) return null
+        val previousPayload = previous?.payloadJson
+        if (kind == DeltaEntityKind.TOPIC_GROUP && operation == DeltaOperation.UPSERT &&
+            previous?.kind == kind && previous.operation == operation && previous.relativePath == relativePath &&
+            previousPayload != null &&
+            previous.sizeBytes == previousPayload.toByteArray(Charsets.UTF_8).size.toLong() &&
+            previous.sha256 == DeltaContentHash.sha256(previousPayload) &&
+            equivalentTopicFolderPayload(previousPayload, payloadJson)
+        ) return null
 
         val revision = DeltaEntityRevision(
             entityId = entityId,
@@ -356,6 +408,31 @@ object DeltaChangeJournal {
 
     internal fun decodeCloudIndex(text: String): List<Entry> =
         decodeEntries(JSONObject(text).getJSONArray("entries"), strict = true)
+
+    internal fun cloudMovedGroupIds(local: List<Entry>, remote: List<Entry>): Set<String> {
+        val localGroups = local.filter { it.revision.kind == DeltaEntityKind.TOPIC_GROUP }
+            .associateBy { it.revision.entityId }
+        return remote.mapNotNullTo(mutableSetOf()) { entry ->
+            val incoming = entry.revision
+            if (incoming.kind != DeltaEntityKind.TOPIC_GROUP || incoming.operation != DeltaOperation.UPSERT) {
+                return@mapNotNullTo null
+            }
+            val previous = localGroups[incoming.entityId]?.revision ?: return@mapNotNullTo null
+            if (previous.operation != DeltaOperation.UPSERT ||
+                (incoming.parentRevisionId != previous.revisionId &&
+                    previous.revisionId !in incoming.ancestorRevisionIds)
+            ) {
+                return@mapNotNullTo null
+            }
+            val before = previous.payloadJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+                ?: return@mapNotNullTo null
+            val after = incoming.payloadJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+                ?: return@mapNotNullTo null
+            incoming.entityId.substringAfter(':').takeIf {
+                before.nullableString("parentId") != after.nullableString("parentId")
+            }
+        }
+    }
 
     private fun decodeEntries(array: JSONArray, strict: Boolean): List<Entry> {
         val entityIds = mutableSetOf<String>()
@@ -449,6 +526,7 @@ object DeltaChangeJournal {
         .put("name", value.name)
         .put("parentId", value.parentId ?: JSONObject.NULL)
         .put("order", value.order)
+        .put("copiedFromPath", value.copiedFromPath)
         .toString()
 
     private fun itemPayload(value: TopicItem): String = JSONObject()

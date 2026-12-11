@@ -7,6 +7,8 @@ import com.praveen.ridernotes.cloud.DeltaChangeJournal
 import com.praveen.ridernotes.cloud.DeltaEntityKind
 import com.praveen.ridernotes.cloud.PhoneMediaStorage
 import com.praveen.ridernotes.cloud.SyncRevisionStore
+import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.topics.TopicLibraryRepository
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -82,6 +84,15 @@ object SavedVoiceNoteRepository {
     fun delete(context: Context, note: SavedVoiceNote): Boolean {
         val parent = note.audioFile.parentFile ?: return false
         val baseName = note.audioFile.nameWithoutExtension
+        val library = TopicLibraryRepository.load(context)
+        val placedIds = library.placements.mapTo(hashSetOf()) { it.itemId }
+        if (library.items.any { item ->
+                item.id in placedIds && item.type == TopicLibraryRepository.TYPE_RECORDING &&
+                    item.target?.let { File(it).nameWithoutExtension } == baseName
+            }
+        ) {
+            return removeFromNotes(context, note, File(parent, "$baseName.json"))
+        }
         val companionExtensions = listOf("json", "txt", "vtt", "srt")
 
         DeltaChangeJournal.recordDelete(
@@ -112,6 +123,25 @@ object SavedVoiceNoteRepository {
         if (deleted) SyncRevisionStore.markLocalModified(context)
         return deleted
     }
+
+    private fun removeFromNotes(context: Context, note: SavedVoiceNote, metadata: File): Boolean = runCatching {
+        val json = if (metadata.isFile) JSONObject(metadata.readText()) else JSONObject()
+            .put("recordedAtEpochMs", note.recordedAtEpochMs)
+            .put("sourceApp", note.sourceApp)
+            .put("title", note.title)
+        val data = json.put("topicOnly", true).toString(2).toByteArray(Charsets.UTF_8)
+        DeviceStorage.writeAtomically(metadata, data.size.toLong(), keepReserve = false) { it.write(data) }
+        DeltaChangeJournal.recordFile(
+            context,
+            "recording-metadata:${metadata.nameWithoutExtension}",
+            DeltaEntityKind.RECORDING_METADATA,
+            metadata,
+            "recordings/${metadata.name}",
+            summary = "Removed from Notes · ${note.title} · recording kept in Topics"
+        )
+        SyncRevisionStore.markLocalModified(context)
+        true
+    }.getOrDefault(false)
 
     /** Find a previously verified link for the same YouTube title and channel. */
     fun findReusableSourceUrl(

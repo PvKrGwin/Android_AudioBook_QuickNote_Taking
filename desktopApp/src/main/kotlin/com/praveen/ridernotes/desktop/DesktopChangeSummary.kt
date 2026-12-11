@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.topic.TopicFolderTree
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,6 +38,7 @@ object DesktopChangeSummaryBuilder {
         if (base == null || current == null) return DesktopChangeSummary(emptyList(), emptyList())
         val noteChanges = mutableListOf<DesktopPendingChangeRow>()
         val topicChanges = mutableListOf<DesktopPendingChangeRow>()
+        val folderTransfers = mutableListOf<DesktopPendingChangeRow>()
 
         val oldGroups = base.groups.associateBy(DesktopTopicGroup::id)
         val newGroups = current.groups.associateBy(DesktopTopicGroup::id)
@@ -84,7 +86,9 @@ object DesktopChangeSummaryBuilder {
             val new = newNotes.getValue(id)
             val changedTranscript = old.transcript != new.transcript
             val changedTranscriptSegments = includeNavigation && old.transcriptSegments != new.transcriptSegments
+            val removedFromNotes = !old.topicOnly && new.topicOnly
             val details = listOfNotNull(
+                "Recording kept in Topics".takeIf { removedFromNotes },
                 changed("Title", old.title, new.title), changed("Source", old.sourceApp, new.sourceApp),
                 changed("Author", old.author, new.author), changed("Module", old.module, new.module),
                 changed("Chapter", old.chapter, new.chapter), changed("Source link", old.sourceUrl, new.sourceUrl),
@@ -100,12 +104,25 @@ object DesktopChangeSummaryBuilder {
                     changedTranscript || changedTranscriptSegments -> DesktopPendingChangeTarget.NoteArea.TRANSCRIPT
                     else -> DesktopPendingChangeTarget.NoteArea.NOTE
                 }
-                addNote(id, "Updated ${new.label()}\n${details.joinToString("\n")}", noteTarget(new, area))
+                val action = if (removedFromNotes) "Removed from Notes" else "Updated"
+                addNote(id, "$action ${new.label()}\n${details.joinToString("\n")}", noteTarget(new, area))
             }
         }
 
+        val oldFolderNodes = base.groups.folderNodes()
+        val newFolderNodes = current.groups.folderNodes()
         (newGroups.keys - oldGroups.keys).sorted().forEach { id ->
-            addTopic("topic-group:$id", "Folder added: ${newGroups.getValue(id).name}")
+            val new = newGroups.getValue(id)
+            val source = new.copiedFromPath
+            if (source == null) {
+                addTopic("topic-group:$id", "Folder added: ${new.name}")
+            } else {
+                folderTransfers += DesktopPendingChangeRow(
+                    "topic-group:$id",
+                    "Folder copied: $source → ${TopicFolderTree.path(newFolderNodes, id)}" +
+                        "\nIncludes subfolders, points, and attachment links."
+                )
+            }
         }
         (oldGroups.keys - newGroups.keys).sorted().forEach { id ->
             addTopic("topic-group:$id", "Folder deleted: ${oldGroups.getValue(id).name}")
@@ -114,8 +131,12 @@ object DesktopChangeSummaryBuilder {
             val old = oldGroups.getValue(id)
             val new = newGroups.getValue(id)
             when {
+                old.parentId != new.parentId -> folderTransfers += DesktopPendingChangeRow(
+                    "topic-group:$id",
+                    "Folder moved: ${TopicFolderTree.path(oldFolderNodes, id)} → ${TopicFolderTree.path(newFolderNodes, id)}" +
+                        "\nIncludes subfolders, points, and attachment links."
+                )
                 old.name != new.name -> addTopic("topic-group:$id", "Folder renamed: ${old.name} → ${new.name}")
-                old.parentId != new.parentId -> addTopic("topic-group:$id", "Folder moved: ${new.name}")
             }
         }
 
@@ -177,7 +198,7 @@ object DesktopChangeSummaryBuilder {
                 "topic-placement:$id:order", "Point reordered: $itemName · ${old.order + 1} → ${new.order + 1}", target
             )
         }
-        return DesktopChangeSummary(noteChanges, topicChanges)
+        return DesktopChangeSummary(noteChanges, folderTransfers + topicChanges)
     }
 
     private fun changed(label: String, from: Any?, to: Any?): String? =

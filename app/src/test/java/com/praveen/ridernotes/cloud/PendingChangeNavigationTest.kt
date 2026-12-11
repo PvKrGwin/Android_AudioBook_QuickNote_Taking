@@ -161,6 +161,39 @@ class PendingChangeNavigationTest {
         assertEquals(listOf("topic-item:new", "recording-audio:new"), accepted.map { it.revision.entityId })
     }
 
+    @Test
+    fun incomingFolderTransfersWithoutDeviceSummariesShowBothPaths() {
+        val source = folderEntry("source", "Source")
+        val destination = folderEntry("destination", "Destination")
+        val moved = folderEntry("source", "Source", "destination").let {
+            it.copy(revision = it.revision.copy(revisionId = "move", parentRevisionId = source.revision.revisionId))
+        }
+        val copied = folderEntry("copy", "Reference", "destination", "Topics / Reference")
+        val added = folderEntry("separate", "Another folder").let {
+            it.copy(revision = it.revision.copy(parentRevisionId = null))
+        }
+        val changes = PendingChangeSummaryBuilder.incomingEntries(
+            listOf(source, destination), listOf(added, moved, copied, destination)
+        )
+
+        val summarized = PendingChangeSummaryBuilder.summarizeEntries(changes, emptyList(), TopicLibrary())
+        assertEquals(
+            listOf(
+                "Folder moved from Topics / Source to Topics / Destination / Source\nIncludes subfolders, points, and attachment links.",
+                "Folder copied from Topics / Reference to Topics / Destination / Reference\nIncludes subfolders, points, and attachment links.",
+                "Folder added: Another folder"
+            ),
+            summarized.topics
+        )
+    }
+
+    private fun folderEntry(id: String, name: String, parentId: String? = null, copiedFrom: String? = null): DeltaChangeJournal.Entry {
+        val payload = org.json.JSONObject().put("id", id).put("name", name).put("parentId", parentId)
+            .put("copiedFromPath", copiedFrom).toString()
+        val base = entry("topic-group:$id", DeltaEntityKind.TOPIC_GROUP)
+        return base.copy(revision = base.revision.copy(payloadJson = payload, sha256 = DeltaContentHash.sha256(payload)))
+    }
+
     private fun entry(
         entityId: String,
         kind: DeltaEntityKind,

@@ -8,12 +8,14 @@ import com.praveen.ridernotes.appearance.TactileOutlinedButton as OutlinedButton
 import com.praveen.ridernotes.appearance.TactileTextButton as TextButton
 
 import com.praveen.ridernotes.common.TopicLink
+import com.praveen.ridernotes.common.topic.TopicFolderTree
 import com.praveen.ridernotes.recording.PhoneBattery
 
 import android.animation.ValueAnimator
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -149,6 +151,7 @@ fun TopicLibraryScreen(
     var linkPickerGroupId by remember { mutableStateOf<String?>(null) }
     var deleteGroupTarget by remember { mutableStateOf<TopicGroup?>(null) }
     var groupActionTarget by remember { mutableStateOf<TopicGroup?>(null) }
+    var groupTransferTarget by remember { mutableStateOf<TopicFolderAction?>(null) }
     var renameGroupTarget by remember { mutableStateOf<TopicGroup?>(null) }
     var renameGroupName by remember { mutableStateOf("") }
     var expandedPlacements by remember { mutableStateOf(readingPreferences.expandedTopicIds()) }
@@ -188,6 +191,7 @@ fun TopicLibraryScreen(
             pendingPointDeleteIds = emptySet()
             deleteGroupTarget = null
             renameGroupTarget = null
+            groupTransferTarget = null
         } else {
             library = withContext(Dispatchers.IO) { TopicLibraryRepository.load(context) }
         }
@@ -767,20 +771,44 @@ fun TopicLibraryScreen(
                 groupActionTarget = null
             },
             title = { Text(group.name) },
-            text = { Text("Choose a folder action") },
-            confirmButton = {
-                TextButton(onClick = selectOption { liveGroup ->
-                    renameGroupTarget = liveGroup
-                    renameGroupName = liveGroup.name
-                }) { Text("Rename") }
-            },
-            dismissButton = {
-                Row {
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    TextButton(onClick = selectOption { liveGroup ->
+                        renameGroupTarget = liveGroup
+                        renameGroupName = liveGroup.name
+                    }) { Text("Rename") }
+                    TextButton(onClick = selectOption { groupTransferTarget = TopicFolderAction(it.id, copy = false) }) {
+                        Text("Move into…")
+                    }
+                    TextButton(onClick = selectOption { groupTransferTarget = TopicFolderAction(it.id, copy = true) }) {
+                        Text("Copy into…")
+                    }
                     TextButton(onClick = selectOption { deleteGroupTarget = it }) {
                         Text("Delete", color = MaterialTheme.colorScheme.error)
                     }
-                    TextButton(onClick = selectOption()) { Text("Cancel") }
                 }
+            },
+            confirmButton = { TextButton(onClick = selectOption()) { Text("Cancel") } }
+        )
+    }
+    groupTransferTarget?.let { action ->
+        TopicFolderTransferDialog(
+            library = library,
+            action = action,
+            onDismiss = { groupTransferTarget = null },
+            onTransfer = { destinationId ->
+                if (cloudReadOnly) Result.failure(IllegalStateException("Topics are read-only during sync."))
+                else withContext(Dispatchers.IO) {
+                    runCatching {
+                        TopicLibraryRepository.transferFolder(context, action.sourceId, destinationId, action.copy)
+                    }
+                }
+            },
+            onTransferred = {
+                groupTransferTarget = null
+                refresh()
+                val message = if (action.copy) "Folder copied" else "Folder moved"
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -1623,6 +1651,73 @@ private fun MobileRichTextField(
     confirmButton = { TextButton(onClick = onSave) { Text("Save") } },
     dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
 )
+
+private data class TopicFolderAction(val sourceId: String, val copy: Boolean)
+
+@Composable
+private fun TopicFolderTransferDialog(
+    library: TopicLibrary,
+    action: TopicFolderAction,
+    onDismiss: () -> Unit,
+    onTransfer: suspend (String?) -> Result<Unit>,
+    onTransferred: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val folders = remember(library) { library.folderNodes() }
+    val excluded = remember(folders, action.sourceId) { TopicFolderTree.subtreeIds(folders, action.sourceId) }
+    var destinationId by remember(action) { mutableStateOf<String?>(null) }
+    var busy by remember(action) { mutableStateOf(false) }
+    var failure by remember(action) { mutableStateOf<String?>(null) }
+    val destination = library.groups.firstOrNull { it.id == destinationId }
+    val children = library.childGroupsByName(destinationId).filterNot { it.id in excluded }
+    val validation = TopicFolderTree.destinationError(folders, action.sourceId, destinationId, action.copy)
+    val source = library.groups.firstOrNull { it.id == action.sourceId }
+    val verb = if (action.copy) "Copy" else "Move"
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("$verb folder") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                source?.let { Text("$verb ${it.name} and its contents.") }
+                Text(TopicFolderTree.path(folders, destinationId), fontWeight = FontWeight.SemiBold)
+                if (destinationId != null) {
+                    TextButton(enabled = !busy, onClick = {
+                        destinationId = destination?.parentId
+                        failure = null
+                    }) { Text("← Up one folder") }
+                }
+                LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                    items(children, key = { it.id }) { child ->
+                        TextButton(
+                            enabled = !busy,
+                            onClick = { destinationId = child.id; failure = null },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("📁 ${child.name}") }
+                    }
+                }
+                (failure ?: validation)?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = validation == null && !busy, onClick = {
+                val target = destinationId
+                failure = null
+                busy = true
+                scope.launch {
+                    onTransfer(target).onSuccess { onTransferred() }.onFailure { error ->
+                        PhoneStorageFeedback.report(context, error)
+                        failure = error.message ?: "Could not ${verb.lowercase()} this folder."
+                    }
+                    busy = false
+                }
+            }) { Text(if (busy) if (action.copy) "Copying…" else "Moving…" else "$verb here") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") } }
+    )
+}
 
 private fun groupPath(library: TopicLibrary, group: TopicGroup): String {
     val names = mutableListOf(group.name)

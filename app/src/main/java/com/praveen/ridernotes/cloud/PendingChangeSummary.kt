@@ -2,6 +2,8 @@ package com.praveen.ridernotes.cloud
 
 import android.content.Context
 import com.praveen.ridernotes.common.isPcTextNoteMarker
+import com.praveen.ridernotes.common.topic.TopicFolderNode
+import com.praveen.ridernotes.common.topic.TopicFolderTree
 import com.praveen.ridernotes.recording.SavedVoiceNote
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import com.praveen.ridernotes.topics.TopicLibrary
@@ -81,13 +83,32 @@ object PendingChangeSummaryBuilder {
         remoteEntries: List<DeltaChangeJournal.Entry>
     ): List<DeltaChangeJournal.Entry> {
         val local = localEntries.associateBy { it.revision.entityId }
-        return remoteEntries.filter { entry ->
+        val changes = remoteEntries.filter { entry ->
             val incoming = entry.revision
             val existing = local[incoming.entityId]?.revision
             incoming.revisionId != existing?.revisionId &&
                 incoming.revisionId !in existing?.ancestorRevisionIds.orEmpty() &&
                 (incoming.operation != existing?.operation || incoming.sha256 != existing?.sha256 ||
                     incoming.relativePath != existing?.relativePath)
+        }
+        val previousFolders by lazy { localEntries.mapNotNull(::folderNode) }
+        val incomingFolders by lazy { remoteEntries.mapNotNull(::folderNode) }
+        return changes.map { entry ->
+            if (entry.summary != null) return@map entry
+            val updated = folderNode(entry) ?: return@map entry
+            val existing = local[entry.revision.entityId]
+            val previous = existing?.let(::folderNode)
+            val copiedFrom = entry.revision.payloadJson?.let(::json)?.folderValue("copiedFromPath")
+            when {
+                existing == null && copiedFrom != null -> entry.copy(
+                    summary = "Folder copied from $copiedFrom to ${TopicFolderTree.path(incomingFolders, updated.id)}"
+                )
+                previous != null && previous.parentId != updated.parentId -> entry.copy(
+                    summary = "Folder moved from ${TopicFolderTree.path(previousFolders, previous.id)} to " +
+                        TopicFolderTree.path(incomingFolders, updated.id)
+                )
+                else -> entry
+            }
         }
     }
 
@@ -97,16 +118,20 @@ object PendingChangeSummaryBuilder {
             val entries = archive.getInputStream(journal).bufferedReader().use {
                 DeltaChangeJournal.decodeCloudIndex(it.readText())
             }
-            val changes = incomingEntries(DeltaChangeJournal.entries(context), entries)
-            if (!merge) changes else changesAcceptedByMerge(changes, TopicLibraryRepository.load(context)) {
-                DeltaCloudTransport.localFile(context, it) != null
-            }
+            val local = DeltaChangeJournal.entries(context)
+            val changes = incomingEntries(local, entries)
+            if (!merge) changes else changesAcceptedByMerge(
+                changes,
+                TopicLibraryRepository.load(context),
+                DeltaChangeJournal.cloudMovedGroupIds(local, entries)
+            ) { DeltaCloudTransport.localFile(context, it) != null }
         }
     }
 
     internal fun changesAcceptedByMerge(
         changes: List<DeltaChangeJournal.Entry>,
         library: TopicLibrary,
+        cloudMoves: Set<String> = emptySet(),
         hasLocalFile: (DeltaEntityRevision) -> Boolean
     ): List<DeltaChangeJournal.Entry> {
         val groups = library.groups.mapTo(hashSetOf()) { it.id }
@@ -117,7 +142,7 @@ object PendingChangeSummaryBuilder {
             if (revision.operation != DeltaOperation.UPSERT) return@filter false
             val id = revision.entityId.substringAfter(':')
             when (revision.kind) {
-                DeltaEntityKind.TOPIC_GROUP -> id !in groups
+                DeltaEntityKind.TOPIC_GROUP -> id !in groups || id in cloudMoves
                 DeltaEntityKind.TOPIC_ITEM -> id !in items
                 DeltaEntityKind.TOPIC_PLACEMENT -> id !in placements
                 DeltaEntityKind.TOPIC_LEGEND -> id !in library.colorLegend
@@ -279,14 +304,21 @@ object PendingChangeSummaryBuilder {
                 DeltaEntityKind.TOPIC_GROUP -> {
                     val json = revision.payloadJson?.let(::json)
                     val name = json?.optString("name")?.takeIf(String::isNotBlank)
-                    addTopic(entry.summary ?: when (revision.operation) {
+                    val copiedFrom = json?.folderValue("copiedFromPath")
+                    val label = entry.summary ?: when (revision.operation) {
                         DeltaOperation.DELETE -> "Folder deleted: ${id.take(8)}"
                         DeltaOperation.UPSERT -> if (revision.parentRevisionId == null) {
-                            "Folder added: ${name ?: "Untitled"}"
+                            if (copiedFrom != null) "Folder copied: $copiedFrom → ${name ?: "Untitled"}"
+                            else "Folder added: ${name ?: "Untitled"}"
                         } else {
                             "Folder updated: ${name ?: "Untitled"}"
                         }
-                    })
+                    }
+                    addTopic(
+                        if (isFolderTransfer(label)) {
+                            "$label\nIncludes subfolders, points, and attachment links."
+                        } else label
+                    )
                 }
                 DeltaEntityKind.TOPIC_ITEM -> {
                     val json = revision.payloadJson?.let(::json)
@@ -326,10 +358,28 @@ object PendingChangeSummaryBuilder {
                 }
             }
         }
-        return PendingChangeSummary(noteChanges.values.toList(), topicChanges.values.toList())
+        val (folderTransfers, otherTopics) = topicChanges.values.partition {
+            it.entityId.startsWith("topic-group:") && isFolderTransfer(it.label)
+        }
+        return PendingChangeSummary(noteChanges.values.toList(), folderTransfers + otherTopics)
     }
 
+    private fun isFolderTransfer(label: String): Boolean =
+        label.startsWith("Folder moved") || label.startsWith("Folder copied")
+
     private fun json(value: String): JSONObject? = runCatching { JSONObject(value) }.getOrNull()
+
+    private fun folderNode(entry: DeltaChangeJournal.Entry): TopicFolderNode? {
+        val revision = entry.revision
+        if (revision.kind != DeltaEntityKind.TOPIC_GROUP || revision.operation != DeltaOperation.UPSERT) return null
+        val payload = revision.payloadJson?.let(::json) ?: return null
+        val id = payload.folderValue("id") ?: return null
+        val name = payload.folderValue("name") ?: return null
+        return TopicFolderNode(id, name, payload.folderValue("parentId"), payload.optInt("order"))
+    }
+
+    private fun JSONObject.folderValue(key: String): String? =
+        optString(key).takeIf { !isNull(key) && it.isNotBlank() }
 
     private fun readableBase(base: String): String = base
         .replace('_', ' ')

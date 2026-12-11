@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.topic.equivalentTopicFolderPayload
+
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -217,9 +219,16 @@ object DesktopDeltaJournal {
         deviceType = "WINDOWS_PC"
     )
 
-    private fun DeltaEntityRevision.sameContent(other: DeltaEntityRevision): Boolean =
-        kind == other.kind && operation == other.operation && relativePath == other.relativePath &&
-            sizeBytes == other.sizeBytes && sha256 == other.sha256 && payloadJson == other.payloadJson
+    private fun DeltaEntityRevision.sameContent(other: DeltaEntityRevision): Boolean {
+        if (kind != other.kind || operation != other.operation || relativePath != other.relativePath) return false
+        if (sizeBytes == other.sizeBytes && sha256 == other.sha256 && payloadJson == other.payloadJson) return true
+        // Android and PC can serialize the same folder JSON with a different key order.
+        val payload = payloadJson ?: return false
+        return kind == DeltaEntityKind.TOPIC_GROUP &&
+            sizeBytes == payload.toByteArray(Charsets.UTF_8).size.toLong() &&
+            sha256 == DeltaContentHash.sha256(payload) &&
+            equivalentTopicFolderPayload(payload, other.payloadJson)
+    }
 
     fun write(file: File, entries: List<Entry>) {
         file.parentFile?.mkdirs()
@@ -281,7 +290,8 @@ object DesktopDeltaJournal {
 
     private fun groupPayload(value: DesktopTopicGroup) = JSONObject()
         .put("id", value.id).put("name", value.name)
-        .put("parentId", value.parentId ?: JSONObject.NULL).put("order", value.order).toString()
+        .put("parentId", value.parentId ?: JSONObject.NULL).put("order", value.order)
+        .put("copiedFromPath", value.copiedFromPath).toString()
 
     private fun itemPayload(value: DesktopTopicItem) = JSONObject()
         .put("id", value.id).put("type", value.type).put("title", value.title)

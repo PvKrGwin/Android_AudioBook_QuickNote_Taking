@@ -56,6 +56,128 @@ class DesktopDeltaCloudTransportTest {
     }
 
     @Test
+    fun removingANoteFromNotesKeepsItsCloudRecordingUntilTheLastTopicsPlacementIsGone() {
+        val cloud = createTempDirectory("rider-shared-recording-deletion-").toFile()
+        val zip = File(cloud, "primary/RiderNotes_Full_Backup.zip").apply { parentFile.mkdirs() }
+        val mirror = File(cloud, "secondary/${zip.name}")
+        val previousSettings = DesktopMediaStorage.settings()
+        val previousSecondary = DesktopDeviceIdentity.secondaryBackupPath()
+        try {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(mirror.absolutePath)
+            DesktopMediaStorage.saveSettings(previousSettings.copy(enabled = true, days = 7))
+            ZipOutputStream(zip.outputStream()).use { output ->
+                output.entry(
+                    "library.json",
+                    """{"groups":[{"id":"a","name":"Original"},{"id":"b","name":"Copy"}],
+                        "items":[{"id":"r","type":"RECORDING","target":"note.wav"}],
+                        "placements":[{"id":"source","groupId":"a","itemId":"r"},
+                                      {"id":"copied","groupId":"b","itemId":"r"}]}"""
+                )
+                output.entry("recordings/note.json", """{"recordedAtEpochMs":1,"title":"Notes recording"}""")
+                output.entry("recordings/note.wav", "Audio bytes")
+                output.entry("recordings/note.txt", "Transcript")
+            }
+            fun publish(snapshot: BackupSnapshot) {
+                val entries = DesktopDeltaJournal.reconcile(snapshot)
+                assertTrue(DesktopDeltaCloudTransport.publish(
+                    snapshot, entries, SyncManifestCodec.next(snapshot.syncManifest), mirror
+                ).secondaryMirrored)
+            }
+            publish(BackupImporter.import(zip))
+
+            val initial = BackupImporter.import(zip)
+            val audio = requireNotNull(initial.notes.single().audioFile)
+            assertTrue(DesktopMediaStorage.cleanup(
+                initial, mayRemove = { true }, activeFile = { null }, status = {},
+                networkAllowed = { true }, networkPresent = { true },
+                placeholder = { WindowsCloudFiles.Placeholder(inSync = true, fileId = 1L, syncRootId = 2L) }
+            ))
+            assertTrue(DesktopMediaStorage.isCloudOnly(initial, audio))
+            val removed = BackupEditor.deleteNotes(initial, setOf("note"))
+            val retained = BackupEditor.removePlacement(removed, "source")
+            assertTrue(retained.notes.single().topicOnly)
+            assertTrue(DesktopMediaStorage.isCloudOnly(retained, audio))
+            assertEquals("copied", retained.placements.single().id)
+            publish(retained)
+
+            val mirrored = BackupImporter.import(mirror)
+            assertTrue(mirrored.notes.single().topicOnly)
+            assertEquals("Audio bytes", requireNotNull(mirrored.notes.single().audioFile).readText())
+            assertEquals("Transcript", File(mirrored.extractedRoot, "recordings/note.txt").readText())
+
+            val updated = BackupImporter.import(zip)
+            publish(BackupEditor.removePlacement(updated, "copied"))
+            listOf(zip, mirror).forEach { source ->
+                val reloaded = BackupImporter.import(source)
+                assertTrue(reloaded.notes.isEmpty())
+                assertFalse(File(reloaded.extractedRoot, "recordings/note.wav").exists())
+                assertFalse(File(reloaded.extractedRoot, "recordings/note.txt").exists())
+            }
+        } finally {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(previousSecondary)
+            DesktopMediaStorage.saveSettings(previousSettings)
+            DesktopUndoStore.clear()
+            cloud.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun keepingAnOfflineFolderCopyRecoversItsEvictedAttachmentAfterTheCloudDeletesTheSource() {
+        val cloud = createTempDirectory("rider-offline-copy-merge-").toFile()
+        val zip = File(cloud, "RiderNotes_Full_Backup.zip")
+        val previousSettings = DesktopMediaStorage.settings()
+        val previousSecondary = DesktopDeviceIdentity.secondaryBackupPath()
+        val relative = "assets/offline-copy.pdf"
+        val library = """{"groups":[{"id":"source","name":"Original"},{"id":"dest","name":"Destination"}],
+            "items":[{"id":"pdf","type":"ATTACHMENT","target":"$relative","createdAt":1}],
+            "placements":[{"id":"original","groupId":"source","itemId":"pdf"}]}"""
+        try {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(null)
+            DesktopMediaStorage.saveSettings(previousSettings.copy(enabled = true, days = 7))
+            ZipOutputStream(zip.outputStream()).use { output ->
+                output.entry("library.json", library)
+                output.entry(relative, "Unmodified shared PDF bytes")
+            }
+            fun publish(snapshot: BackupSnapshot) = DesktopDeltaCloudTransport.publish(
+                snapshot, DesktopDeltaJournal.reconcile(snapshot), SyncManifestCodec.next(snapshot.syncManifest), null
+            )
+            publish(BackupImporter.import(zip))
+            val base = BackupImporter.import(zip)
+            val local = BackupImporter.import(zip)
+            val pdf = File(local.libraryRoot, relative)
+            assertTrue(DesktopMediaStorage.cleanup(
+                local, mayRemove = { true }, activeFile = { null }, status = {},
+                networkAllowed = { true }, networkPresent = { true },
+                placeholder = { WindowsCloudFiles.Placeholder(inSync = true, fileId = 1L, syncRootId = 2L) }
+            ))
+            assertTrue(DesktopMediaStorage.isCloudOnly(local, pdf))
+            val localCopy = BackupEditor.transferGroup(local, "source", "dest", TopicFolderTransferMode.COPY).first
+            val peer = BackupImporter.import(zip)
+            publish(BackupEditor.deleteGroup(peer, "source"))
+            val remote = BackupImporter.import(zip)
+            assertFalse(File(remote.libraryRoot, relative).exists())
+
+            val merged = BackupMerger.keepBoth(base, localCopy, remote)
+            assertEquals("Unmodified shared PDF bytes", File(merged.libraryRoot, relative).readText())
+            assertTrue(merged.placements.any { it.id != "original" && it.itemId == "pdf" })
+            assertFalse(pdf.exists())
+            assertEquals(DeltaOperation.UPSERT, DesktopDeltaJournal.reconcile(merged)
+                .single { it.revision.entityId == "attachment:pdf" }.revision.operation)
+
+            ZipOutputStream(zip.outputStream()).use { output -> output.entry("library.json", library) }
+            val unavailable = BackupImporter.import(zip)
+            val failure = assertFailsWith<IllegalStateException> { BackupMerger.keepBoth(base, localCopy, unavailable) }
+            assertTrue(failure.message.orEmpty().contains("Could not recover offline-copy.pdf"))
+            assertTrue(DesktopMediaStorage.isCloudOnly(localCopy, pdf))
+        } finally {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(previousSecondary)
+            DesktopMediaStorage.saveSettings(previousSettings)
+            DesktopUndoStore.clear()
+            cloud.deleteRecursively()
+        }
+    }
+
+    @Test
     fun deletingAnImportedAttachmentAliasKeepsItsSharedFileInTheSyncedView() {
         val cloud = createTempDirectory("rider-shared-attachment-deletion-").toFile()
         val zip = File(cloud, "RiderNotes_Full_Backup.zip")
@@ -166,6 +288,132 @@ class DesktopDeltaCloudTransportTest {
             DesktopMediaStorage.saveSettings(previousSettings)
             DesktopDeviceIdentity.rememberSecondaryBackupPath(previousSecondary)
             cloud.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun movingAndCopyingNestedFoldersKeepCloudOnlyAttachmentsThroughSync() {
+        val cloud = createTempDirectory("rider-topic-folder-transfer-").toFile()
+        val zip = File(cloud, "RiderNotes_Full_Backup.zip")
+        val previousSettings = DesktopMediaStorage.settings()
+        val previousSecondary = DesktopDeviceIdentity.secondaryBackupPath()
+        val extractedCopies = mutableListOf<File>()
+        try {
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(null)
+            DesktopMediaStorage.saveSettings(previousSettings.copy(enabled = true, days = 7))
+            ZipOutputStream(zip.outputStream()).use { output ->
+                output.entry(
+                    "library.json",
+                    """{"groups":[{"id":"a","name":"Source","order":0},
+                                   {"id":"child","name":"Child","parentId":"a","order":0},
+                                   {"id":"b","name":"Destination","order":1},
+                                   {"id":"archive","name":"Archive","parentId":"b","order":0}],
+                        "items":[{"id":"pdf","type":"ATTACHMENT","target":"assets/document.pdf","createdAt":1},
+                                 {"id":"link","type":"LINK","title":"Example","target":"https://example.com"}],
+                        "placements":[{"id":"pdf-point","groupId":"child","itemId":"pdf","order":0,"important":true,"color":"GREEN"},
+                                      {"id":"link-point","groupId":"child","itemId":"link","order":1}]}"""
+                )
+                output.entry("assets/document.pdf", "PDF bytes")
+            }
+            val initial = BackupImporter.import(zip).also { extractedCopies += it.extractedRoot }
+            val baseline = DesktopDeltaJournal.reconcile(initial)
+            DesktopDeltaCloudTransport.publish(initial, baseline, SyncManifestCodec.next(initial.syncManifest), null)
+            val published = BackupImporter.import(zip).also { extractedCopies += it.extractedRoot }
+            val pdf = File(published.libraryRoot, "assets/document.pdf")
+            assertTrue(DesktopMediaStorage.cleanup(
+                published, mayRemove = { true }, activeFile = { null }, status = {},
+                networkAllowed = { true }, networkPresent = { true },
+                placeholder = { WindowsCloudFiles.Placeholder(inSync = true, fileId = 1L, syncRootId = 2L) }
+            ))
+            assertTrue(DesktopMediaStorage.isCloudOnly(published, pdf))
+
+            val (moved, movedId) = BackupEditor.transferGroup(published, "a", "archive", TopicFolderTransferMode.MOVE)
+            assertEquals("a", movedId)
+            assertEquals("archive", moved.groups.single { it.id == "a" }.parentId)
+            assertEquals(published.placements, moved.placements)
+            assertTrue(DesktopChangeSummaryBuilder.build(published, moved).topics.single().startsWith(
+                "Folder moved: Topics / Source → Topics / Destination / Archive / Source"
+            ))
+
+            val (copied, copiedId) = BackupEditor.transferGroup(moved, "a", "b", TopicFolderTransferMode.COPY)
+            val copiedGroup = copied.groups.single { it.id == copiedId }
+            val copiedChild = copied.groups.single { it.parentId == copiedGroup.id }
+            assertEquals("b", copiedGroup.parentId)
+            assertEquals("Child", copiedChild.name)
+            val copiedPlacements = copied.placements.filter { it.groupId == copiedChild.id }.sortedBy { it.order }
+            assertEquals(listOf("GREEN", "WHITE"), copiedPlacements.map { it.color })
+            assertTrue(copiedPlacements.first().important)
+            assertTrue(copiedPlacements.none { point -> point.id in published.placements.map { it.id } })
+            assertEquals("pdf", copiedPlacements[0].itemId)
+            assertTrue(copiedPlacements[1].itemId != "link")
+            assertEquals("https://example.com", copied.items.single { it.id == copiedPlacements[1].itemId }.target)
+            assertTrue(DesktopMediaStorage.isCloudOnly(copied, pdf))
+
+            val retained = BackupEditor.deleteGroup(copied, "a")
+            assertTrue(DesktopMediaStorage.isCloudOnly(retained, pdf))
+            val entries = DesktopDeltaJournal.reconcile(retained)
+            val originalMedia = baseline.single { it.revision.entityId == "attachment:pdf" }.revision
+            assertEquals(originalMedia, entries.single { it.revision.entityId == "attachment:pdf" }.revision)
+            DesktopDeltaCloudTransport.publish(retained, entries, SyncManifestCodec.next(retained.syncManifest), null)
+            val synced = BackupImporter.import(zip).also { extractedCopies += it.extractedRoot }
+            assertEquals(copiedPlacements.toSet(), synced.placements.toSet())
+            assertEquals("Topics / Destination / Archive / Source", synced.groups.single { it.id == copiedId }.copiedFromPath)
+            assertTrue(DesktopChangeSummaryBuilder.build(published, synced).topics.first().startsWith(
+                "Folder copied: Topics / Destination / Archive / Source → Topics / Destination / Source"
+            ))
+            assertTrue(DesktopMediaStorage.isCloudOnly(synced, File(synced.libraryRoot, "assets/document.pdf")))
+        } finally {
+            DesktopUndoStore.clear()
+            DesktopMediaStorage.saveSettings(previousSettings)
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(previousSecondary)
+            extractedCopies.forEach { it.deleteRecursively() }
+            cloud.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reconcilingAndroidCopiedFolderJsonRetainsItsUnchangedRevision() {
+        val directory = createTempDirectory("rider-android-folder-revision-").toFile()
+        try {
+            val payload = """{"order": 0, "name": "Copied", "copiedFromPath": "Topics / Original", "id": "copy"}"""
+            val revision = DeltaEntityRevision(
+                entityId = "topic-group:copy",
+                kind = DeltaEntityKind.TOPIC_GROUP,
+                revisionId = "phone-folder-revision",
+                parentRevisionId = null,
+                modifiedAtEpochMs = 1L,
+                deviceId = "phone",
+                deviceName = "Phone",
+                deviceType = "ANDROID",
+                operation = DeltaOperation.UPSERT,
+                sizeBytes = payload.toByteArray(Charsets.UTF_8).size.toLong(),
+                sha256 = DeltaContentHash.sha256(payload),
+                payloadJson = payload
+            )
+            val original = DesktopDeltaJournal.Entry(revision, pendingUpload = false)
+            DesktopDeltaJournal.write(File(directory, DesktopDeltaJournal.FILE_NAME), listOf(original))
+            val group = DesktopTopicGroup("copy", "Copied", null, 0, "Topics / Original")
+            val snapshot = BackupSnapshot(
+                sourceZip = File(directory, "saved.zip"),
+                extractedRoot = directory,
+                libraryRoot = directory,
+                notes = emptyList(),
+                groups = listOf(group),
+                items = emptyList(),
+                placements = emptyList(),
+                colorLegend = emptyMap(),
+                syncManifest = null,
+                sourceZipLastModified = 0L,
+                sourceZipLength = 0L
+            )
+            assertEquals(original, DesktopDeltaJournal.reconcile(snapshot).single())
+
+            val renamed = snapshot.copy(groups = listOf(group.copy(name = "Renamed")))
+            val changed = DesktopDeltaJournal.reconcile(renamed).single()
+            assertTrue(changed.pendingUpload)
+            assertEquals(revision.revisionId, changed.revision.parentRevisionId)
+        } finally {
+            directory.deleteRecursively()
         }
     }
 

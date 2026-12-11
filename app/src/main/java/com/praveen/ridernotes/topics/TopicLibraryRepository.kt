@@ -1,6 +1,9 @@
 package com.praveen.ridernotes.topics
 
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.topic.TopicFolderNode
+import com.praveen.ridernotes.common.topic.TopicFolderTransfer
+import com.praveen.ridernotes.common.topic.TopicFolderTree
 import com.praveen.ridernotes.recording.PhoneStorageFeedback
 
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
@@ -8,7 +11,13 @@ import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.praveen.ridernotes.cloud.CloudSyncManager
 import com.praveen.ridernotes.cloud.DeltaChangeJournal
+import com.praveen.ridernotes.cloud.DeltaCloudTransport
+import com.praveen.ridernotes.cloud.DeltaContentHash
+import com.praveen.ridernotes.cloud.DeltaEntityKind
+import com.praveen.ridernotes.cloud.DeltaEntityRevision
+import com.praveen.ridernotes.cloud.DeltaOperation
 import com.praveen.ridernotes.cloud.PhoneMediaStorage
 import com.praveen.ridernotes.cloud.SyncRevisionStore
 import org.json.JSONArray
@@ -22,7 +31,13 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-data class TopicGroup(val id: String, val name: String, val parentId: String?, val order: Int)
+data class TopicGroup(
+    val id: String,
+    val name: String,
+    val parentId: String?,
+    val order: Int,
+    val copiedFromPath: String? = null
+)
 data class TopicItem(
     val id: String,
     val type: String,
@@ -47,6 +62,46 @@ data class TopicLibrary(
     val placements: List<TopicPlacement> = emptyList(),
     val colorLegend: Map<String, String> = emptyMap()
 ) {
+    internal fun folderNodes(): List<TopicFolderNode> = groups.map { group ->
+        TopicFolderNode(group.id, group.name, group.parentId, group.order)
+    }
+
+    internal fun transferFolder(
+        sourceId: String,
+        destinationId: String?,
+        copy: Boolean,
+        newId: () -> String
+    ): Pair<TopicLibrary, TopicFolderTransfer> {
+        val transfer = TopicFolderTree.transfer(folderNodes(), sourceId, destinationId, copy, newId)
+        val existingGroups = groups.associateBy(TopicGroup::id)
+        val updatedGroups = transfer.folders.map { folder ->
+            val copiedFrom = when {
+                copy && folder.id == transfer.resultFolderId -> transfer.sourcePath
+                else -> existingGroups[folder.id]?.copiedFromPath
+            }
+            TopicGroup(folder.id, folder.name, folder.parentId, folder.order, copiedFrom)
+        }
+        if (!copy) return this.copy(groups = updatedGroups) to transfer
+
+        val copiedPlacements = placements.filter { it.groupId in transfer.copiedFolderIds }
+        val copiedItemIds = copiedPlacements.mapTo(hashSetOf(), TopicPlacement::itemId)
+        val copiedItems = items.filter {
+            it.id in copiedItemIds && (it.type == TopicLibraryRepository.TYPE_TEXT || it.type == TopicLibraryRepository.TYPE_LINK)
+        }.associate { it.id to it.copy(id = newId()) }
+        val newPlacements = copiedPlacements.map { placement ->
+            placement.copy(
+                id = newId(),
+                groupId = transfer.copiedFolderIds.getValue(placement.groupId),
+                itemId = copiedItems[placement.itemId]?.id ?: placement.itemId
+            )
+        }
+        return this.copy(
+            groups = updatedGroups,
+            items = items + copiedItems.values,
+            placements = placements + newPlacements
+        ) to transfer
+    }
+
     internal fun childGroupsByName(parentId: String?): List<TopicGroup> =
         groups.filter { it.parentId == parentId }
             .sortedWith(
@@ -68,6 +123,20 @@ data class TopicLibrary(
         return items.filter { item ->
             item.id !in placedIds && item.mediaKey()?.let { it !in retainedMedia } == true
         }
+    }
+
+    internal fun retainedAttachmentDeletes(revisions: List<DeltaEntityRevision>): Map<DeltaEntityRevision, String> {
+        val removed = revisions.filter { it.kind == DeltaEntityKind.ATTACHMENT && it.operation == DeltaOperation.DELETE }
+            .associateBy { it.entityId }
+        if (removed.isEmpty()) return emptyMap()
+        val placedIds = placements.mapTo(hashSetOf(), TopicPlacement::itemId)
+        return items.asSequence()
+            .filter { it.type == TopicLibraryRepository.TYPE_ATTACHMENT && it.id in placedIds }
+            .mapNotNull { item ->
+                val deletion = removed["attachment:${item.id}"] ?: return@mapNotNull null
+                item.target?.let { deletion to it }
+            }
+            .toMap()
     }
 }
 
@@ -112,6 +181,16 @@ object TopicLibraryRepository {
                 }
             )
         )
+    }
+
+    @Synchronized internal fun transferFolder(
+        context: Context,
+        sourceId: String,
+        destinationId: String?,
+        copy: Boolean
+    ) {
+        val (updated, transfer) = load(context).transferFolder(sourceId, destinationId, copy, ::id)
+        save(context, updated, folderChangeSummaries = mapOf(transfer.resultFolderId to transfer.summary))
     }
 
     fun isGroupNameAvailable(
@@ -418,18 +497,27 @@ object TopicLibraryRepository {
             .getOrDefault(false)
     }
 
-    private fun save(context: Context, library: TopicLibrary, obsoleteAttachment: File? = null) {
+    private fun save(
+        context: Context,
+        library: TopicLibrary,
+        obsoleteAttachment: File? = null,
+        folderChangeSummaries: Map<String, String> = emptyMap()
+    ) {
         val previous = manifest(context).takeIf(File::exists)
             ?.let { runCatching { readLibrary(it) }.getOrNull() }
             ?: TopicLibrary()
         val root = JSONObject().put("version", 2)
-            .put("groups", JSONArray(library.groups.map { JSONObject().put("id", it.id).put("name", it.name).put("parentId", it.parentId ?: JSONObject.NULL).put("order", it.order) }))
+            .put("groups", JSONArray(library.groups.map { group ->
+                JSONObject().put("id", group.id).put("name", group.name)
+                    .put("parentId", group.parentId ?: JSONObject.NULL).put("order", group.order)
+                    .put("copiedFromPath", group.copiedFromPath)
+            }))
             .put("items", JSONArray(library.items.map { JSONObject().put("id", it.id).put("type", it.type).put("title", it.title).put("text", it.text ?: JSONObject.NULL).put("target", it.target ?: JSONObject.NULL).put("createdAt", it.createdAt).put("additionalNotes", it.additionalNotes ?: JSONObject.NULL).put("richText", it.richText ?: JSONObject.NULL) }))
             .put("placements", JSONArray(library.placements.map { JSONObject().put("id", it.id).put("groupId", it.groupId).put("itemId", it.itemId).put("order", it.order).put("important", it.important).put("color", it.color) }))
             .put("colorLegend", JSONObject(library.colorLegend))
         val data = root.toString(2).toByteArray(Charsets.UTF_8)
         DeviceStorage.writeAtomically(manifest(context), data.size.toLong(), keepReserve = false) { it.write(data) }
-        DeltaChangeJournal.recordTopicLibraryDiff(context, previous, library)
+        DeltaChangeJournal.recordTopicLibraryDiff(context, previous, library, folderChangeSummaries)
         SyncRevisionStore.markLocalModified(context)
         try {
             rebuildBackup(context, library, obsoleteAttachment = obsoleteAttachment)
@@ -569,7 +657,7 @@ object TopicLibraryRepository {
             val local = load(context)
             val cloud = readLibrary(cloudManifest)
             val merged = TopicLibrary(
-                groups = mergeById(local.groups, cloud.groups) { it.id },
+                groups = mergeGroups(local.groups, cloud.groups),
                 items = mergeById(local.items, cloud.items) { it.id },
                 placements = mergeById(local.placements, cloud.placements) { it.id },
                 colorLegend = cloud.colorLegend + local.colorLegend
@@ -589,7 +677,22 @@ object TopicLibraryRepository {
             require(cloudManifest.exists()) { "Topic manifest is missing" }
             require(File(tempRoot, "rider_notes_backup.json").exists()) { "Backup marker is missing" }
 
+            val local = load(context)
+            val cloud = readLibrary(cloudManifest)
+            val remoteEntries = File(tempRoot, DeltaChangeJournal.FILE_NAME).takeIf(File::isFile)
+                ?.let { DeltaChangeJournal.decodeCloudIndex(it.readText()) }.orEmpty()
+            val localEntries = DeltaChangeJournal.entries(context)
+            val cloudMoves = DeltaChangeJournal.cloudMovedGroupIds(localEntries, remoteEntries)
+            val merged = TopicLibrary(
+                groups = mergeGroups(local.groups, cloud.groups, cloudMoves),
+                items = mergeById(local.items, cloud.items) { it.id },
+                placements = mergeById(local.placements, cloud.placements) { it.id },
+                colorLegend = cloud.colorLegend + local.colorLegend
+            )
             val localFolder = folder(context)
+            val retainedAttachments = stageRetainedAttachments(
+                context, tempRoot, localFolder, merged, localEntries, remoteEntries
+            )
             tempRoot.walkTopDown().filter(File::isFile).forEach { source ->
                 val relative = source.relativeTo(tempRoot).invariantSeparatorsPath
                 when {
@@ -611,14 +714,7 @@ object TopicLibraryRepository {
                     }
                 }
             }
-            val local = load(context)
-            val cloud = readLibrary(cloudManifest)
-            val merged = TopicLibrary(
-                groups = mergeById(local.groups, cloud.groups) { it.id },
-                items = mergeById(local.items, cloud.items) { it.id },
-                placements = mergeById(local.placements, cloud.placements) { it.id },
-                colorLegend = cloud.colorLegend + local.colorLegend
-            )
+            DeltaChangeJournal.rebaseRetainedAttachments(context, retainedAttachments)
             save(context, merged)
             File(context.filesDir, "voice_notes").listFiles().orEmpty()
                 .filter { it.extension.equals("json", true) }
@@ -632,6 +728,59 @@ object TopicLibraryRepository {
                 }
             "Cloud and phone merged; phone-only and cloud-only content kept"
         }
+
+    private fun stageRetainedAttachments(
+        context: Context,
+        tempRoot: File,
+        localRoot: File,
+        library: TopicLibrary,
+        localEntries: List<DeltaChangeJournal.Entry>,
+        remoteEntries: List<DeltaChangeJournal.Entry>
+    ): Map<DeltaEntityRevision, File> {
+        val retained = library.retainedAttachmentDeletes(remoteEntries.map { it.revision })
+        if (retained.isEmpty()) return emptyMap()
+        val localRevisions = localEntries.associate { it.revision.entityId to it.revision }
+        return retained.mapValues { (deletion, path) ->
+            val target = File(localRoot, path).canonicalFile
+            require(target.path.startsWith(localRoot.canonicalPath + File.separator))
+            if (!target.isFile) {
+                val relative = target.relativeTo(localRoot.canonicalFile).invariantSeparatorsPath
+                val stage = File(tempRoot, relative).canonicalFile
+                require(stage.path.startsWith(tempRoot.canonicalPath + File.separator))
+                val revision = localRevisions[deletion.entityId]
+                val restored = revision != null && revision.operation == DeltaOperation.UPSERT &&
+                    revision.relativePath == "topic_library/$relative" &&
+                    stageVerifiedAttachment(context, target, stage, revision)
+                check(restored) {
+                    "Another device deleted ${target.name}. A kept Topics folder still uses it. " +
+                        "A verified copy is needed to finish merging. Your local folders are still intact."
+                }
+            }
+            target
+        }
+    }
+
+    private fun stageVerifiedAttachment(
+        context: Context,
+        target: File,
+        stage: File,
+        revision: DeltaEntityRevision
+    ): Boolean {
+        if (stage.isFile) {
+            return stage.length() == revision.sizeBytes &&
+                DeltaContentHash.sha256(stage) == revision.sha256
+        }
+        val source = runCatching { PhoneMediaStorage.obtain(context, target) }.getOrElse { error ->
+            if (DeviceStorage.isFull(error)) throw error
+            null
+        }
+        if (DeltaCloudTransport.restoreFileLocally(stage, revision, source)) return true
+        if (!PhoneMediaStorage.connected(context)) return false
+        return CloudSyncManager.configuredDestinations(context).any { (destination, _) ->
+            val root = CloudSyncManager.destinationDocument(context, destination)
+            root != null && DeltaCloudTransport.copyVerifiedFromCloud(context, root, revision, stage)
+        }
+    }
 
     /**
      * Replace the phone's managed Rider Notes content with one complete cloud snapshot.
@@ -768,11 +917,25 @@ object TopicLibraryRepository {
     private fun readLibrary(file: File): TopicLibrary {
         val root = JSONObject(file.readText())
         return TopicLibrary(
-            groups = root.optJSONArray("groups").objects().map { TopicGroup(it.getString("id"), it.getString("name"), it.nullable("parentId"), it.optInt("order")) },
+            groups = root.optJSONArray("groups").objects().map {
+                TopicGroup(it.getString("id"), it.getString("name"), it.nullable("parentId"), it.optInt("order"), it.nullable("copiedFromPath"))
+            },
             items = root.optJSONArray("items").objects().map { TopicItem(it.getString("id"), it.getString("type"), it.optString("title", "Untitled"), it.nullable("text"), it.nullable("target"), it.optLong("createdAt"), it.nullable("additionalNotes"), it.nullable("richText")) },
             placements = root.optJSONArray("placements").objects().map { TopicPlacement(it.getString("id"), it.getString("groupId"), it.getString("itemId"), it.optInt("order"), it.optBoolean("important"), it.optString("color", "WHITE")) },
             colorLegend = root.optJSONObject("colorLegend")?.let { legend -> legend.keys().asSequence().associateWith { legend.optString(it) }.filterValues { it.isNotBlank() } }.orEmpty()
         )
+    }
+
+    private fun mergeGroups(
+        local: List<TopicGroup>,
+        cloud: List<TopicGroup>,
+        cloudMoves: Set<String> = emptySet()
+    ): List<TopicGroup> {
+        val groups = mergeById(local.filterNot { it.id in cloudMoves }, cloud) { it.id }
+        val displaced = TopicFolderTree.displacedRoots(groups.map {
+            TopicFolderNode(it.id, it.name, it.parentId, it.order)
+        })
+        return groups.map { if (it.id in displaced) it.copy(parentId = null) else it }
     }
 
     private fun <T> mergeById(local: List<T>, cloud: List<T>, id: (T) -> String): List<T> {

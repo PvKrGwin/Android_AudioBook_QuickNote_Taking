@@ -2269,8 +2269,8 @@ private fun NotesScreen(
             title = { Text("Delete $pendingDeleteLabel?") },
             text = {
                 Text(
-                    "This will delete ${pendingDeleteIds.size} note(s), including their audio, metadata, " +
-                        "and transcript files. You can restore this deletion with Undo before syncing."
+                    "Delete ${pendingDeleteIds.size} note(s) from Notes? Recordings linked in Topics " +
+                        "stay there with their transcripts and metadata. You can restore this deletion with Undo before syncing."
                 )
             },
             confirmButton = {
@@ -2777,6 +2777,61 @@ private fun TopicFolderPickerDialog(
 }
 
 @Composable
+private fun TopicFolderTransferDialog(
+    snapshot: BackupSnapshot,
+    source: DesktopTopicGroup,
+    action: String,
+    destinationProblem: (String?) -> String?,
+    onConfirm: (String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var currentId by remember(source.id, action) { mutableStateOf<String?>(null) }
+    val current = snapshot.groups.firstOrNull { it.id == currentId }
+    val children = snapshot.groups
+        .filter { it.parentId == current?.id && it.id != source.id }
+        .sortedWith(topicFolderOrder)
+    val problem = destinationProblem(currentId)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("$action “${source.name}”") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(current?.let { topicGroupPath(snapshot.groups, it) } ?: "Topics")
+                Text("$action includes subfolders, points, and attachment links.")
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                key(current?.id) {
+                    DesktopLazyColumn(
+                        label = "Destination folders scrollbar",
+                        modifier = Modifier.heightIn(max = 350.dp)
+                    ) {
+                        items(children, key = { it.id }) { child ->
+                            TextButton(
+                                onClick = { currentId = child.id },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("📁 ${child.name}") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = problem == null,
+                onClick = { onConfirm(currentId) }
+            ) { Text("$action here") }
+        },
+        dismissButton = {
+            Row {
+                if (currentId != null) {
+                    TextButton(onClick = { currentId = current?.parentId }) { Text("← Back") }
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    )
+}
+
+@Composable
 private fun TopicsScreen(
     snapshot: BackupSnapshot,
     onChanged: (BackupSnapshot) -> Unit,
@@ -2833,6 +2888,9 @@ private fun TopicsScreen(
     var pendingPointDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingGroupDeleteId by remember { mutableStateOf<String?>(null) }
     var folderActionGroupId by remember { mutableStateOf<String?>(null) }
+    var folderTransfer by remember(snapshot.extractedRoot.absolutePath) {
+        mutableStateOf<Pair<String, TopicFolderTransferMode>?>(null)
+    }
     var renameGroupId by remember { mutableStateOf<String?>(null) }
     var renameGroupName by remember { mutableStateOf("") }
     var linkPlacementId by remember { mutableStateOf<String?>(null) }
@@ -3105,7 +3163,18 @@ private fun TopicsScreen(
         DesktopFormDialog(
             onDismissRequest = { folderActionGroupId = null },
             title = { Text(group?.name ?: "Topic folder") },
-            text = { Text("Choose a folder action") },
+            text = {
+                Column {
+                    TextButton(enabled = group != null, onClick = {
+                        folderActionGroupId = null
+                        folderTransfer = groupId to TopicFolderTransferMode.MOVE
+                    }) { Text("Move to…") }
+                    TextButton(enabled = group != null, onClick = {
+                        folderActionGroupId = null
+                        folderTransfer = groupId to TopicFolderTransferMode.COPY
+                    }) { Text("Copy to…") }
+                }
+            },
             confirmButton = {
                 TextButton(
                     enabled = group != null,
@@ -3126,6 +3195,39 @@ private fun TopicsScreen(
                 }
             }
         )
+    }
+
+    folderTransfer?.let { (groupId, mode) ->
+        val source = snapshot.groups.firstOrNull { it.id == groupId }
+        if (source == null) {
+            LaunchedEffect(groupId) { folderTransfer = null }
+        } else {
+            val action = if (mode == TopicFolderTransferMode.MOVE) "Move" else "Copy"
+            TopicFolderTransferDialog(
+                snapshot = snapshot,
+                source = source,
+                action = action,
+                destinationProblem = { destinationId ->
+                    BackupEditor.folderTransferProblem(snapshot, groupId, destinationId, mode)
+                },
+                onConfirm = { destinationId ->
+                    runCatching { BackupEditor.transferGroup(snapshot, groupId, destinationId, mode) }
+                        .onSuccess { (updated, resultId) ->
+                            onChanged(updated)
+                            resultId?.let {
+                                selectedGroupId = it
+                                expandedGroupIds = expandedGroupIds + topicGroupAndAncestorIds(updated.groups, it)
+                            }
+                            folderTransfer = null
+                        }
+                        .onFailure {
+                            DeviceStorageAlerts.report(it)
+                            onWarning(it.message ?: "Could not ${action.lowercase()} the folder.")
+                        }
+                },
+                onDismiss = { folderTransfer = null }
+            )
+        }
     }
 
     renameGroupId?.let { groupId ->
@@ -3489,6 +3591,12 @@ private fun TopicsScreen(
                                 renameGroupId = group.id
                                 renameGroupName = group.name
                             }) { Text("Rename folder") }
+                            TextButton(onClick = {
+                                folderTransfer = group.id to TopicFolderTransferMode.MOVE
+                            }) { Text("Move to…") }
+                            TextButton(onClick = {
+                                folderTransfer = group.id to TopicFolderTransferMode.COPY
+                            }) { Text("Copy to…") }
                             TextButton(onClick = {
                                 groupDialogParent = group.id
                                 showGroupDialog = true
