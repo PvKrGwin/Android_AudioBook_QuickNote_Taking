@@ -31,6 +31,10 @@ dependencies {
 tasks.named<org.gradle.language.jvm.tasks.ProcessResources>("processResources") {
     from(rootProject.file("app/src/main/assets/theme-illustrations")) { into("theme-illustrations") }
     from(rootProject.file("app/src/main/assets/theme-environments")) { into("theme-environments") }
+    from(rootProject.file("app/src/main/res/raw")) {
+        include("ui_tap_tick.wav", "ui_delete_shatter.wav", "ui_sync_complete_chime.wav")
+        into("interaction-sounds")
+    }
 }
 
 compose.desktop {

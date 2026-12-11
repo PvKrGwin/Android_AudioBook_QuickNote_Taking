@@ -10,6 +10,10 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
+import com.praveen.ridernotes.desktop.DesktopCheckbox as Checkbox
+import com.praveen.ridernotes.desktop.DesktopOutlinedButton as OutlinedButton
+import com.praveen.ridernotes.desktop.DesktopRadioButton as RadioButton
+import com.praveen.ridernotes.desktop.DesktopTextButton as TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,7 +67,8 @@ internal data class PcReadingSettings(
     val notesZoom: PcZoom = PcZoom.MEDIUM, val topicsZoom: PcZoom = PcZoom.MEDIUM,
     val grouped: Boolean = false, val noteOrder: PcNoteOrder = PcNoteOrder.NEWEST,
     val preview: Boolean = true, val source: Boolean = true, val timestamp: Boolean = true,
-    val notesSidebar: Float = 250f, val topicsSidebar: Float = 250f, val topicsFolders: Boolean = true
+    val notesSidebar: Float = 250f, val topicsSidebar: Float = 250f, val topicsFolders: Boolean = true,
+    val motionFeedback: Boolean = true
 ) {
     fun sanitized() = copy(themeId = ThemeCatalog.find(themeId).id,
         artworkStrength = artworkStrength.takeIf { it.isFinite() }?.coerceIn(0f,1f) ?: .60f,
@@ -81,7 +86,8 @@ internal class PcReadingPreferences {
         grouped=prefs.getBoolean("grouped",false), noteOrder=value("order",PcNoteOrder.NEWEST),
         preview=prefs.getBoolean("preview",true), source=prefs.getBoolean("source",true), timestamp=prefs.getBoolean("timestamp",true),
         notesSidebar=prefs.getFloat("notesSidebar",250f), topicsSidebar=prefs.getFloat("topicsSidebar",250f),
-        topicsFolders=prefs.getBoolean("topicsFolders",true)
+        topicsFolders=prefs.getBoolean("topicsFolders",true),
+        motionFeedback=prefs.getBoolean("motionFeedback",true)
     ).sanitized())
         private set
     fun update(transform:(PcReadingSettings)->PcReadingSettings) {
@@ -94,6 +100,7 @@ internal class PcReadingPreferences {
         prefs.putBoolean("preview",n.preview);prefs.putBoolean("source",n.source);prefs.putBoolean("timestamp",n.timestamp)
         prefs.putFloat("notesSidebar",n.notesSidebar);prefs.putFloat("topicsSidebar",n.topicsSidebar)
         prefs.putBoolean("topicsFolders",n.topicsFolders)
+        prefs.putBoolean("motionFeedback",n.motionFeedback)
     }
     fun expansion(key:String, fallback:Set<String> = emptySet()):Set<String> =
         prefs.get("expand:$key",null)?.split("\u001F")?.filter { it.isNotEmpty() }?.toSet() ?: fallback
@@ -173,7 +180,7 @@ internal fun DesktopAppearance(content:@Composable ()->Unit) {
         surfaceContainer=Color(0xFF202C3D),surfaceContainerHigh=Color(0xFF27354A),surfaceContainerHighest=Color(0xFF304158),scrim=Color.Black
     )
     CompositionLocalProvider(LocalPcReading provides prefs,LocalPcArtworkActive provides theme.hasArtwork,
-        LocalPcArtworkRevision provides revision) {
+        LocalPcArtworkRevision provides revision, LocalDesktopMotionFeedback provides settings.motionFeedback) {
         MaterialTheme(colorScheme=colors) {
             Box(Modifier.fillMaxSize().background(colors.background).clipToBounds()) {
                 if(theme.hasArtwork) PcArtwork(theme,settings.artworkStrength,Modifier.matchParentSize().zIndex(-1f),revision.longValue)

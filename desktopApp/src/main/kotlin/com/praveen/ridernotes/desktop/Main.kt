@@ -11,6 +11,11 @@ import com.praveen.ridernotes.common.PendingDeviceNotice
 
 import com.praveen.ridernotes.common.CloudStorageFailure
 import com.praveen.ridernotes.common.TopicLink
+import com.praveen.ridernotes.desktop.DesktopButton as Button
+import com.praveen.ridernotes.desktop.DesktopCheckbox as Checkbox
+import com.praveen.ridernotes.desktop.DesktopDropdownMenuItem as DropdownMenuItem
+import com.praveen.ridernotes.desktop.DesktopOutlinedButton as OutlinedButton
+import com.praveen.ridernotes.desktop.DesktopTextButton as TextButton
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image as ComposeImage
@@ -38,22 +43,18 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -80,7 +81,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.TextFieldValue
@@ -209,9 +209,11 @@ private fun RiderNotesDesktopApp(
 ) {
     val readingPreferences = LocalPcReading.current
     var showAppearance by remember { mutableStateOf(false) }
+    var showInteractionSettings by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showHeaderMenu by remember { mutableStateOf(false) }
     if (showAppearance) PcAppearanceDialog { showAppearance = false }
+    if (showInteractionSettings) DesktopInteractionSettingsDialog { showInteractionSettings = false }
     var snapshot by remember { mutableStateOf<BackupSnapshot?>(null) }
     var baseSnapshot by remember { mutableStateOf<BackupSnapshot?>(null) }
     var status by remember { mutableStateOf("Open RiderNotes_Full_Backup.zip to begin.") }
@@ -949,6 +951,7 @@ private fun RiderNotesDesktopApp(
                     else "Rider Notes sync incomplete",
                     status
                 )
+                if (syncSucceeded && markerError == null) DesktopInteractionSounds.playSyncComplete()
                 if (deferredMediaNoteRequest) {
                     deferredMediaNoteRequest = false
                     showMediaNoteDialog = true
@@ -1567,7 +1570,7 @@ private fun RiderNotesDesktopApp(
                     mediaNoteError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (cloudWriteLocked) Text("Resolve the newer cloud version to save. Your draft is still here.")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(enabled = !cloudWriteLocked || recordingMediaNote, onClick = {
+                        OutlinedButton(enabled = !cloudWriteLocked || recordingMediaNote, playSound = false, onClick = {
                             if (recordingMediaNote) {
                                 capturedAudio = noteRecorder.stop()
                                 recordingMediaNote = false
@@ -1648,7 +1651,17 @@ private fun RiderNotesDesktopApp(
                 }
                 PcAction("Themes", { showAppearance = true })
                 PcAction("✎ Add note", ::requestMediaNote, enabled = snapshot != null)
+                val syncFeedback = when {
+                    dirty -> setOf("pending")
+                    syncSucceeded -> setOf("complete")
+                    else -> emptySet()
+                }
                 Button(enabled = dirty, onClick = { publishNow() },
+                    modifier = Modifier.desktopStatusShimmer(
+                        syncFeedback,
+                        tint = if (dirty) Color(0xFFFFB8C2) else Color(0xFFC2FFD0),
+                        cornerRadius = 100.dp
+                    ),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFFC62828), contentColor = Color.White,
@@ -1684,7 +1697,7 @@ private fun RiderNotesDesktopApp(
                 Box {
                     PcAction("More ⋮", { showHeaderMenu = true })
                     DesktopOverflowMenu(showHeaderMenu, { showHeaderMenu = false },
-                        itemCount = (if (WindowsStartupManager.isSupported()) 7 else 6) + if (receivedChanges != null) 1 else 0) {
+                        itemCount = (if (WindowsStartupManager.isSupported()) 8 else 7) + if (receivedChanges != null) 1 else 0) {
                         DropdownMenuItem(text = { Text("Add media note · " +
                             if (globalHotkeyAvailable) WindowsGlobalHotkey.DISPLAY_SHORTCUT else "Shortcut unavailable") },
                             enabled = snapshot != null, onClick = { showHeaderMenu = false; requestMediaNote() })
@@ -1711,6 +1724,10 @@ private fun RiderNotesDesktopApp(
                         }
                         DropdownMenuItem(text = { Text("Backup & cloud") },
                             onClick = { showHeaderMenu = false; showBackupStatus = !showBackupStatus })
+                        DropdownMenuItem(text = { Text("Interaction feedback") }, onClick = {
+                            showHeaderMenu = false
+                            showInteractionSettings = true
+                        })
                         DropdownMenuItem(text = { Text("Powered by ChatGPT") }, enabled = false, onClick = {})
                     }
                 }
@@ -1734,7 +1751,11 @@ private fun RiderNotesDesktopApp(
                     }
                     if (otherDeviceNotices.isNotEmpty()) {
                         Card(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).desktopStatusShimmer(
+                                otherDeviceNotices.mapTo(hashSetOf()) { it.episodeId },
+                                tint = pcStatusColor(Color(0xFF94601A), Color(0xFFFFDE8B)),
+                                cornerRadius = 12.dp
+                            ),
                             colors = CardDefaults.cardColors(containerColor = pcStatusColor(Color(0xFFFFF3D0), Color(0xFF493A1D)), contentColor = pcStatusColor(Color(0xFF795300), Color(0xFFFFE3A2)))
                         ) {
                             Column(Modifier.fillMaxWidth().padding(10.dp)) {
@@ -2018,17 +2039,26 @@ private fun RiderNotesDesktopApp(
             TabRow(selectedTabIndex = selectedTab, containerColor = pcCardColor()) {
                 Tab(
                     selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
+                    onClick = {
+                        if (selectedTab != 0) DesktopInteractionSounds.playClick()
+                        selectedTab = 0
+                    },
                     text = { Text("Notes (${snapshot?.notes?.count { !it.topicOnly } ?: 0})") }
                 )
                 Tab(
                     selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
+                    onClick = {
+                        if (selectedTab != 1) DesktopInteractionSounds.playClick()
+                        selectedTab = 1
+                    },
                     text = { Text("Topics (${snapshot?.groups?.size ?: 0})") }
                 )
                 Tab(
                     selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
+                    onClick = {
+                        if (selectedTab != 2) DesktopInteractionSounds.playClick()
+                        selectedTab = 2
+                    },
                     text = { Text("Help / User Manual") }
                 )
             }
@@ -2095,7 +2125,10 @@ private fun DesktopPendingChangeRows(
                             modifier = Modifier.fillMaxWidth().clickable(
                                 onClickLabel = "Go to change",
                                 role = Role.Button,
-                                onClick = { onNavigate(target) }
+                                onClick = {
+                                    DesktopInteractionSounds.playClick()
+                                    onNavigate(target)
+                                }
                             ),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -2254,7 +2287,11 @@ private fun NotesScreen(
         val ids = pendingDeleteIds
         if (ids.isEmpty()) return
         audioPlayer.stop()
-        onChanged(BackupEditor.deleteNotes(snapshot, ids))
+        val updated = BackupEditor.deleteNotes(snapshot, ids)
+        onChanged(updated)
+        if (updated.notes.count { !it.topicOnly } < snapshot.notes.count { !it.topicOnly }) {
+            DesktopInteractionSounds.playDelete()
+        }
         selectedNoteIds = selectedNoteIds - ids
         pendingDeleteIds = emptySet()
         pendingDeleteLabel = ""
@@ -2274,7 +2311,7 @@ private fun NotesScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { executeDelete() }) { Text("Yes, delete") }
+                TextButton(onClick = { executeDelete() }, playSound = false) { Text("Yes, delete") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -2555,7 +2592,10 @@ private fun NoteCard(
         .bringIntoViewRequester(sectionRequester)
         .background(MaterialTheme.colorScheme.primaryContainer)
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { detailExpanded = !detailExpanded },
+        modifier = Modifier.fillMaxWidth().clickable {
+            DesktopInteractionSounds.playClick()
+            detailExpanded = !detailExpanded
+        },
         colors = CardDefaults.cardColors(
             containerColor = if (highlightCard) MaterialTheme.colorScheme.primaryContainer else pcCardColor(),
             contentColor = if (highlightCard) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
@@ -2578,7 +2618,10 @@ private fun NoteCard(
                     color = if (browseUrl != null) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f).then(
-                        if (browseUrl != null) Modifier.clickable { openUrl(browseUrl) }
+                        if (browseUrl != null) Modifier.clickable {
+                            DesktopInteractionSounds.playClick()
+                            openUrl(browseUrl)
+                        }
                         else Modifier
                     )
                 )
@@ -3106,9 +3149,11 @@ private fun TopicsScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(playSound = false, onClick = {
                     audioPlayer.stop()
-                    onChanged(BackupEditor.removePlacements(snapshot, pendingPointDeleteIds))
+                    val updated = BackupEditor.removePlacements(snapshot, pendingPointDeleteIds)
+                    onChanged(updated)
+                    if (updated.placements.size < snapshot.placements.size) DesktopInteractionSounds.playDelete()
                     selectedPlacementIds = selectedPlacementIds - pendingPointDeleteIds
                     pendingPointDeleteIds = emptySet()
                 }) { Text("Yes, delete") }
@@ -3140,10 +3185,12 @@ private fun TopicsScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(playSound = false, onClick = {
                     audioPlayer.stop()
                     val parentId = group?.parentId
-                    onChanged(BackupEditor.deleteGroup(snapshot, groupId))
+                    val updated = BackupEditor.deleteGroup(snapshot, groupId)
+                    onChanged(updated)
+                    if (updated.groups.size < snapshot.groups.size) DesktopInteractionSounds.playDelete()
                     selectedGroupId = parentId ?: snapshot.groups
                         .firstOrNull { it.id !in descendantIds }
                         ?.id
@@ -3576,7 +3623,7 @@ private fun TopicsScreen(
                 PcAction("View", { showDisplay = true })
                 PcAction(if (showTopicTools) "Tools ▴" else "Tools ▾", { showTopicTools = !showTopicTools })
                 if (recording) {
-                    Button(onClick = { finishTopicRecording() }) { Text("■ Stop recording") }
+                    Button(onClick = { finishTopicRecording() }, playSound = false) { Text("■ Stop recording") }
                 }
                 if (pendingTopicAudio != null) {
                     TextButton(onClick = ::saveTopicAudio) { Text("Retry saving recording") }
@@ -3621,7 +3668,7 @@ private fun TopicsScreen(
                                 }
                             }) { Text("+ File") }
                             if (!recording && pendingTopicAudio == null) {
-                                TextButton(onClick = {
+                                TextButton(playSound = false, onClick = {
                                     runCatching { recorder.start() }
                                         .onSuccess {
                                             recordingGroup = group.id
@@ -4160,7 +4207,10 @@ private fun TopicPointCard(
         )
     }
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { onExpandedChange(!detailExpanded) },
+        modifier = Modifier.fillMaxWidth().clickable {
+            DesktopInteractionSounds.playClick()
+            onExpandedChange(!detailExpanded)
+        },
         colors = CardDefaults.cardColors(containerColor = topicColor(placement.color), contentColor = MaterialTheme.colorScheme.onSurface),
         border = if (highlighted) androidx.compose.foundation.BorderStroke(3.dp, MaterialTheme.colorScheme.primary)
             else pcReadingBorder(mode)
@@ -4180,7 +4230,10 @@ private fun TopicPointCard(
                     else MaterialTheme.colorScheme.onSurface,
                     textDecoration = if (originalMissing) TextDecoration.LineThrough else TextDecoration.None,
                     modifier = Modifier.weight(1f).then(
-                        if (linkedBrowseUrl != null) Modifier.clickable { openUrl(linkedBrowseUrl) }
+                        if (linkedBrowseUrl != null) Modifier.clickable {
+                            DesktopInteractionSounds.playClick()
+                            openUrl(linkedBrowseUrl)
+                        }
                         else Modifier
                     )
                 )

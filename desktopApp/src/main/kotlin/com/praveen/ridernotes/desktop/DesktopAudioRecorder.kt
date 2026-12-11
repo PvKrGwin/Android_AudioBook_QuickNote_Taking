@@ -18,6 +18,7 @@ class DesktopAudioRecorder {
     private var line: TargetDataLine? = null
     private var output: File? = null
     private var writer: Thread? = null
+    private var soundSuspension: AutoCloseable? = null
     @Volatile private var writeFailed = false
     @Volatile private var reserveReached = false
 
@@ -33,55 +34,78 @@ class DesktopAudioRecorder {
         )
         DeviceStorage.requireSpace(file, DeviceStorage.recordingMinimum)
         val format = AudioFormat(44_100f, 16, 1, true, false)
-        val target = AudioSystem.getLine(DataLine.Info(TargetDataLine::class.java, format)) as TargetDataLine
-        target.open(format)
-        line = target
-        output = file
-        writeFailed = false
-        reserveReached = false
-        target.start()
-        writer = Thread({
-            runCatching {
-                val guardedStream = object : AudioInputStream(target) {
-                    private var untilStorageCheck = 0
+        soundSuspension = DesktopInteractionSounds.suspendForRecording()
+        try {
+            val target = AudioSystem.getLine(DataLine.Info(TargetDataLine::class.java, format)) as TargetDataLine
+            line = target
+            target.open(format)
+            output = file
+            writeFailed = false
+            reserveReached = false
+            target.start()
+            writer = startWriter(target, file)
+            return file
+        } catch (error: Throwable) {
+            runCatching { line?.close() }
+            line = null
+            output = null
+            resumeInteractionSounds()
+            throw error
+        }
+    }
 
-                    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                        if (untilStorageCheck <= 0) {
-                            if (DeviceStorage.recordingMustStop(file)) {
-                                reserveReached = true
-                                return -1
-                            }
-                            untilStorageCheck = 64 * 1024
+    private fun startWriter(target: TargetDataLine, file: File): Thread = Thread({
+        runCatching {
+            val guardedStream = object : AudioInputStream(target) {
+                private var untilStorageCheck = 0
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (untilStorageCheck <= 0) {
+                        if (DeviceStorage.recordingMustStop(file)) {
+                            reserveReached = true
+                            return -1
                         }
-                        return super.read(buffer, offset, length).also {
-                            if (it > 0) untilStorageCheck -= it
-                        }
+                        untilStorageCheck = 64 * 1024
+                    }
+                    return super.read(buffer, offset, length).also {
+                        if (it > 0) untilStorageCheck -= it
                     }
                 }
-                guardedStream.use { stream ->
-                    AudioSystem.write(stream, AudioFileFormat.Type.WAVE, file)
-                }
-            }.onFailure {
-                DeviceStorageAlerts.report(it)
-                writeFailed = true
             }
-        }, "rider-notes-topic-recorder").apply { isDaemon = true; start() }
-        return file
-    }
+            guardedStream.use { stream ->
+                AudioSystem.write(stream, AudioFileFormat.Type.WAVE, file)
+            }
+        }.onFailure {
+            DeviceStorageAlerts.report(it)
+            writeFailed = true
+        }
+    }, "rider-notes-topic-recorder").apply { isDaemon = true; start() }
 
     fun stop(): File? {
         val target = line ?: return null
-        if (target.isOpen) {
-            target.stop()
-            target.close()
+        try {
+            try {
+                if (target.isOpen) target.stop()
+            } finally {
+                target.close()
+            }
+            writer?.join(2_000)
+            return output?.takeUnless { file ->
+                val unusable = writeFailed || file.length() <= 44L
+                if (unusable) file.delete()
+                unusable
+            }
+        } finally {
+            line = null
+            writer = null
+            output = null
+            resumeInteractionSounds()
         }
-        writer?.join(2_000)
-        line = null
-        writer = null
-        return output.also { output = null }?.takeUnless { file ->
-            val unusable = writeFailed || file.length() <= 44L
-            if (unusable) file.delete()
-            unusable
-        }
+    }
+
+    private fun resumeInteractionSounds() {
+        val suspension = soundSuspension
+        soundSuspension = null
+        suspension?.close()
     }
 }
