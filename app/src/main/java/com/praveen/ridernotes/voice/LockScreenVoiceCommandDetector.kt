@@ -13,7 +13,7 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import java.util.Locale
 
 /** Local, streaming command recognition for an explicitly started hands-free session. */
-internal class LockScreenVoiceCommandDetector(context: Context) : AutoCloseable {
+internal class LockScreenVoiceCommandDetector(context: Context, private val onDiagnosticSpeech: (FloatArray) -> Unit = {}) : AutoCloseable {
     sealed interface Result {
         data class Command(val command: VoiceCommand) : Result
         data object Unclear : Result
@@ -88,11 +88,13 @@ internal class LockScreenVoiceCommandDetector(context: Context) : AutoCloseable 
                 history.sampleCount - diagnosticSpeechStart < SAMPLE_RATE * 3L)) return
         diagnosticSpeech = false
         diagnosticQuietSamples = 0
+        val utterance = history.since(diagnosticSpeechStart)
+        onDiagnosticSpeech(utterance)
         lastTranscript = runCatching {
             val recognizer = rewindRecognizer.value
             val audio = recognizer.createStream()
             try {
-                audio.acceptWaveform(history.since(diagnosticSpeechStart), SAMPLE_RATE)
+                audio.acceptWaveform(utterance, SAMPLE_RATE)
                 audio.acceptWaveform(FloatArray(SAMPLE_RATE * 3 / 10), SAMPLE_RATE)
                 audio.inputFinished()
                 while (recognizer.isReady(audio)) recognizer.decode(audio)
