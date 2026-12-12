@@ -10,6 +10,7 @@ import com.praveen.ridernotes.common.topic.TopicFolderTree
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.DigestOutputStream
@@ -38,12 +39,16 @@ object DesktopDeltaCloudTransport {
         manifest: SyncManifest,
         secondaryZip: File?,
         primaryAlreadyCurrent: Boolean = false,
+        validatePrimary: () -> Unit = {},
         providerInSync: (File) -> Boolean? = { WindowsCloudFiles.placeholder(it)?.inSync }
     ): Result {
         val canonical = entries.map { it.copy(pendingUpload = false) }
         val primaryRoot = snapshot.sourceZip.absoluteFile.parentFile
             ?: error("Cloud 1 folder is unavailable")
+        val primaryState = File(primaryRoot, SyncManifestCodec.SIBLING_FILE_NAME)
+        val initialPrimary = BackupPublisher.readableRemoteManifest(snapshot.sourceZip.absoluteFile)
         val primaryStats = if (primaryAlreadyCurrent) {
+            validatePrimary()
             0 to 0
         } else {
             writeStore(
@@ -52,17 +57,46 @@ object DesktopDeltaCloudTransport {
                 entries,
                 manifest,
                 providerInSync
-            )
+            ) {
+                validatePrimary()
+                check(SyncManifestCodec.read(primaryState) == initialPrimary) {
+                    "Cloud 1 changed while preparing this upload. Review its latest revision before syncing."
+                }
+                if (initialPrimary?.deltaIndexSha256 != null) {
+                    publishedEntries(primaryRoot, initialPrimary)
+                }
+            }
         }
+        val publishedPrimary = SyncManifestCodec.read(primaryState)
         var secondaryRepaired = false
         val secondaryResult = secondaryZip?.absoluteFile?.let { targetZip ->
             runCatching {
                 val secondaryRoot = targetZip.parentFile
                     ?: error("Cloud 2 folder is unavailable")
+                check(primaryRoot.canonicalFile != secondaryRoot.canonicalFile) {
+                    "Cloud 1 and Cloud 2 must use separate folders."
+                }
                 secondaryRoot.mkdirs()
-                val secondaryManifest = SyncManifestCodec.read(
-                    File(secondaryRoot, SyncManifestCodec.SIBLING_FILE_NAME)
-                )
+                val secondaryState = File(secondaryRoot, SyncManifestCodec.SIBLING_FILE_NAME)
+                val secondaryManifest = SyncManifestCodec.read(secondaryState)
+                fun checkMirrorSource() {
+                    if (primaryAlreadyCurrent) validatePrimary()
+                    check(SyncManifestCodec.read(primaryState) == publishedPrimary) {
+                        "Cloud 1 changed before Cloud 2 finished. Retry the mirror from the current revision."
+                    }
+                    check(primaryAlreadyCurrent || publishedPrimary?.revisionId == manifest.revisionId) {
+                        "A newer Cloud 1 revision is ready. Retry the mirror from the current revision."
+                    }
+                    if (publishedPrimary?.deltaIndexSha256 != null) {
+                        check(publishedEntries(primaryRoot, publishedPrimary) == canonical) {
+                            "Cloud 1 does not match the mirror revision. Retry from the current revision."
+                        }
+                    }
+                    check(SyncManifestCodec.read(secondaryState) == secondaryManifest) {
+                        "Cloud 2 changed during mirroring. Retry after the provider finishes syncing."
+                    }
+                }
+                checkMirrorSource()
                 val expectedBaseRevision = if (primaryAlreadyCurrent) {
                     manifest.revisionId
                 } else {
@@ -73,20 +107,26 @@ object DesktopDeltaCloudTransport {
                 val baselinePresent = targetZip.isFile &&
                     File(secondaryRoot, INDEX_FILE).isFile
                 secondaryRepaired = !baselinePresent || !revisionMatches
-                if (secondaryRepaired) {
-                    // Cloud 1 is authoritative. Re-seed a missing, stale, or unrelated mirror
-                    // from its checkpoint, then copy every required delta object below.
-                    atomicCopy(snapshot.sourceZip, targetZip)
+                val checkpoint = if (secondaryRepaired && !sameCheckpoint(snapshot.sourceZip, targetZip)) {
+                    File.createTempFile(".rider-checkpoint-", ".tmp", secondaryRoot)
+                } else null
+                try {
+                    // Finish staging objects before replacing any previously usable mirror checkpoint.
+                    if (checkpoint != null) DeviceStorage.copy(snapshot.sourceZip, checkpoint)
+                    val repairedObjects = mirrorStore(
+                        primaryRoot = primaryRoot,
+                        secondaryRoot = secondaryRoot,
+                        secondaryZip = targetZip,
+                        stagedCheckpoint = checkpoint,
+                        entries = canonical,
+                        manifest = manifest,
+                        providerInSync = providerInSync,
+                        validateCommit = ::checkMirrorSource
+                    )
+                    secondaryRepaired = secondaryRepaired || repairedObjects
+                } finally {
+                    checkpoint?.delete()
                 }
-                val repairedObjects = mirrorStore(
-                    primaryRoot = primaryRoot,
-                    secondaryRoot = secondaryRoot,
-                    secondaryZip = targetZip,
-                    entries = canonical,
-                    manifest = manifest,
-                    providerInSync = providerInSync
-                )
-                secondaryRepaired = secondaryRepaired || repairedObjects
             }
         }
         val secondaryFailure = secondaryResult?.exceptionOrNull()
@@ -142,7 +182,8 @@ object DesktopDeltaCloudTransport {
         val result = runCatching {
             resendPublishedObject(
                 primaryZip, secondaryZip, relativePath, localRoots,
-                expectedRevisionId = manifest.revisionId, expectedHash = entry.revision.sha256
+                expectedRevisionId = manifest.revisionId, expectedHash = entry.revision.sha256,
+                automatic = true
             )
         }
         val message = result.getOrElse { CloudStorageFailure.message(it) }
@@ -197,25 +238,31 @@ object DesktopDeltaCloudTransport {
                     } ?: continue
                     if (attempted++ >= 8) break
                     if (BackupPublisher.remoteManifestFor(zip) != head) break
+                    val objects = File(root, OBJECT_DIRECTORY)
                     val staged = File.createTempFile("rider-repair-", ".tmp")
                     try {
-                        val source = roots.asSequence().mapNotNull { base ->
-                            runCatching {
-                                val candidate = File(base, archivePath(request.relativePath)).canonicalFile
-                                candidate.takeIf {
-                                    it.path.startsWith(base.canonicalPath + File.separator) && objectMatches(it, revision)
-                                }
-                            }.getOrNull()
-                        }.firstOrNull()
-                        val available = (source != null && copyExactTo(source, staged, revision)) ||
-                            zips.any { candidate -> copyVerifiedFromCloud(candidate, revision, staged) }
-                        if (!available || BackupPublisher.remoteManifestFor(zip) != head ||
-                            request.acknowledged(readRepairResponse(root, request))) continue
-                        writeCloudObject(staged, File(root, OBJECT_DIRECTORY), revision)
+                        val alreadyVerified = providerHasExactObject(objects, revision)
+                        if (!alreadyVerified) {
+                            val source = roots.asSequence().mapNotNull { base ->
+                                runCatching {
+                                    val candidate = File(base, archivePath(request.relativePath)).canonicalFile
+                                    candidate.takeIf {
+                                        it.path.startsWith(base.canonicalPath + File.separator) &&
+                                            objectMatches(it, revision)
+                                    }
+                                }.getOrNull()
+                            }.firstOrNull()
+                            val available = (source != null && copyExactTo(source, staged, revision)) ||
+                                zips.any { candidate -> copyVerifiedFromCloud(candidate, revision, staged) }
+                            if (!available || BackupPublisher.remoteManifestFor(zip) != head ||
+                                request.acknowledged(readRepairResponse(root, request))) continue
+                            writeCloudObject(staged, objects, revision)
+                        }
                         if (BackupPublisher.remoteManifestFor(zip) != head) continue
                         val bytes = request.response(selfId).toByteArray(Charsets.UTF_8)
                         DeviceStorage.writeAtomically(File(root, request.responseName), bytes.size.toLong()) { it.write(bytes) }
-                        messages += "Re-staged ${request.relativePath.substringAfterLast('/')} for another device."
+                        val action = if (alreadyVerified) "Verified" else "Re-staged"
+                        messages += "$action ${request.relativePath.substringAfterLast('/')} for another device."
                     } catch (error: Exception) {
                         if (DeviceStorage.isFull(error)) break
                     } finally {
@@ -297,7 +344,8 @@ object DesktopDeltaCloudTransport {
         fileName: String,
         localRoots: Sequence<File>,
         expectedRevisionId: String? = null,
-        expectedHash: String? = null
+        expectedHash: String? = null,
+        automatic: Boolean = false
     ): String {
         val primaryRoot = requireNotNull(primaryZip.absoluteFile.parentFile)
         val primaryManifest = requireNotNull(BackupPublisher.remoteManifestFor(primaryZip)) {
@@ -343,7 +391,9 @@ object DesktopDeltaCloudTransport {
             check(BackupPublisher.remoteManifestFor(primaryZip) == primaryManifest) {
                 "Cloud 1 changed during the check. Wait for Drive to finish, then retry."
             }
-            return resendVerifiedObject(primaryZip, secondaryZip, primaryRoot, primaryManifest, revision, verifiedSource)
+            return resendVerifiedObject(
+                primaryZip, secondaryZip, primaryRoot, primaryManifest, revision, verifiedSource, automatic
+            )
         } finally {
             temporary?.delete()
         }
@@ -355,12 +405,16 @@ object DesktopDeltaCloudTransport {
         primaryRoot: File,
         primaryManifest: SyncManifest,
         revision: DeltaEntityRevision,
-        source: File
+        source: File,
+        automatic: Boolean
     ): String {
         check(BackupPublisher.remoteManifestFor(primaryZip) == primaryManifest) {
             "Cloud 1 changed during the check. Retry after Drive finishes."
         }
-        writeCloudObject(source, File(primaryRoot, OBJECT_DIRECTORY), revision)
+        val primaryObjects = File(primaryRoot, OBJECT_DIRECTORY)
+        if (!automatic || !providerHasExactObject(primaryObjects, revision)) {
+            writeCloudObject(source, primaryObjects, revision)
+        }
         val primaryMessage = "File resent to the Cloud 1 folder."
         if (secondaryZip == null) return "$primaryMessage Wait for Google Drive to show Up to date, then retry on Android."
         val secondaryResult = runCatching {
@@ -374,7 +428,10 @@ object DesktopDeltaCloudTransport {
             if (secondaryRoot.canonicalFile != primaryRoot.canonicalFile) {
                 val current = BackupPublisher.remoteManifestFor(secondaryZip)
                 check(current == secondaryManifest) { "Cloud 2 changed during the check. Retry after OneDrive finishes." }
-                writeCloudObject(source, File(secondaryRoot, OBJECT_DIRECTORY), revision)
+                val secondaryObjects = File(secondaryRoot, OBJECT_DIRECTORY)
+                if (!automatic || !providerHasExactObject(secondaryObjects, revision)) {
+                    writeCloudObject(source, secondaryObjects, revision)
+                }
             }
         }
         return secondaryResult.fold(
@@ -383,7 +440,7 @@ object DesktopDeltaCloudTransport {
         )
     }
 
-    private fun publishedEntries(root: File, manifest: SyncManifest): List<DesktopDeltaJournal.Entry> {
+    internal fun publishedEntries(root: File, manifest: SyncManifest): List<DesktopDeltaJournal.Entry> {
         val indexFile = File(root, INDEX_FILE)
         check(indexFile.isFile) { "The published change index is unavailable." }
         val index = indexFile.readText()
@@ -396,14 +453,13 @@ object DesktopDeltaCloudTransport {
     fun overlay(zipFile: File, extractedRoot: File) {
         val cloudRoot = zipFile.absoluteFile.parentFile ?: return
         val indexFile = File(cloudRoot, INDEX_FILE)
-        val head = BackupPublisher.remoteManifestFor(zipFile)
+        val head = BackupPublisher.readableRemoteManifest(zipFile)
         if (!indexFile.isFile) {
             check(head?.deltaIndexSha256 == null) { "Cloud change index is not available yet. Retry after sync." }
             return
         }
         val entries = if (head?.deltaIndexSha256 != null) publishedEntries(cloudRoot, head)
             else DesktopDeltaJournal.read(indexFile)
-        if (entries.isEmpty()) return
         val revisions = entries.map(DesktopDeltaJournal.Entry::revision)
         applyTopicPayloads(extractedRoot, revisions)
         applyFileObjects(zipFile, cloudRoot, extractedRoot, revisions, head)
@@ -414,9 +470,8 @@ object DesktopDeltaCloudTransport {
             File(extractedRoot, DesktopDeltaJournal.FILE_NAME),
             entries.map { it.copy(pendingUpload = false) }
         )
-        val state = File(cloudRoot, SyncManifestCodec.SIBLING_FILE_NAME)
-        if (state.isFile) {
-            state.copyTo(File(extractedRoot, SyncManifestCodec.FILE_NAME), overwrite = true)
+        if (head != null) {
+            SyncManifestCodec.write(File(extractedRoot, SyncManifestCodec.FILE_NAME), head)
         }
     }
 
@@ -425,7 +480,8 @@ object DesktopDeltaCloudTransport {
         snapshot: BackupSnapshot,
         entries: List<DesktopDeltaJournal.Entry>,
         manifest: SyncManifest,
-        providerInSync: (File) -> Boolean?
+        providerInSync: (File) -> Boolean?,
+        validateCommit: () -> Unit
     ): Pair<Int, Int> {
         cloudRoot.mkdirs()
         val objects = File(cloudRoot, OBJECT_DIRECTORY).apply { mkdirs() }
@@ -436,6 +492,9 @@ object DesktopDeltaCloudTransport {
                 !objectMatches(File(objects, objectName(revision)), revision)
         }
         val checkpointRevisions = checkpointRevisionIds(snapshot.sourceZip, missingObjects.map { it.revision })
+        if (checkpointRevisions.isNotEmpty()) check(providerInSync(snapshot.sourceZip) != false) {
+            "The Cloud 1 checkpoint is still waiting for its provider. Retry when it is up to date."
+        }
         var uploaded = 0
         missingObjects.forEach { entry ->
             val revision = entry.revision
@@ -452,11 +511,7 @@ object DesktopDeltaCloudTransport {
                 it.revision.sha256 != null && it.revision.relativePath != null
         } - uploadedPending
         verifyProviderReady(objects, entries, providerInSync)
-        DesktopDeltaJournal.write(
-            File(cloudRoot, INDEX_FILE),
-            entries.map { it.copy(pendingUpload = false) }
-        )
-        writeRemoteState(cloudRoot, manifest, entries)
+        publishRevision(cloudRoot, manifest, entries, validateCommit)
         return uploaded to unchanged
     }
 
@@ -464,9 +519,11 @@ object DesktopDeltaCloudTransport {
         primaryRoot: File,
         secondaryRoot: File,
         secondaryZip: File,
+        stagedCheckpoint: File?,
         entries: List<DesktopDeltaJournal.Entry>,
         manifest: SyncManifest,
-        providerInSync: (File) -> Boolean?
+        providerInSync: (File) -> Boolean?,
+        validateCommit: () -> Unit
     ): Boolean {
         val primaryObjects = File(primaryRoot, OBJECT_DIRECTORY)
         val secondaryObjects = File(secondaryRoot, OBJECT_DIRECTORY).apply { mkdirs() }
@@ -489,14 +546,16 @@ object DesktopDeltaCloudTransport {
                     missing += revision
                 }
             }
-        val inCheckpoint = checkpointRevisionIds(secondaryZip, missing)
+        val inCheckpoint = checkpointRevisionIds(stagedCheckpoint ?: secondaryZip, missing)
         val unavailable = missing.firstOrNull { it.revisionId !in inCheckpoint }
         check(unavailable == null) {
             "Cloud 2 cannot mirror ${unavailable?.relativePath} until matching file bytes are available."
         }
+        if (stagedCheckpoint == null && inCheckpoint.isNotEmpty()) check(providerInSync(secondaryZip) != false) {
+            "The Cloud 2 checkpoint is still waiting for its provider. Retry when it is up to date."
+        }
         verifyProviderReady(secondaryObjects, entries, providerInSync)
-        DesktopDeltaJournal.write(File(secondaryRoot, INDEX_FILE), entries)
-        writeRemoteState(secondaryRoot, manifest, entries)
+        publishRevision(secondaryRoot, manifest, entries, validateCommit, stagedCheckpoint?.let { it to secondaryZip })
         return repairedObjects
     }
 
@@ -608,11 +667,102 @@ object DesktopDeltaCloudTransport {
     private fun archivePath(relativePath: String): String =
         relativePath.removePrefix("topic_library/")
 
-    private fun writeRemoteState(root: File, manifest: SyncManifest, entries: List<DesktopDeltaJournal.Entry>) {
-        SyncManifestCodec.write(
-            File(root, SyncManifestCodec.SIBLING_FILE_NAME),
-            manifest.copy(deltaIndexSha256 = DesktopDeltaJournal.publishedIndexHash(entries))
-        )
+    private fun publishRevision(
+        root: File,
+        manifest: SyncManifest,
+        entries: List<DesktopDeltaJournal.Entry>,
+        validateCommit: () -> Unit,
+        checkpointReplacement: Pair<File, File>? = null
+    ) {
+        val index = File(root, INDEX_FILE)
+        val state = File(root, SyncManifestCodec.SIBLING_FILE_NAME)
+        val indexBytes = DesktopDeltaJournal.encode(entries.map { it.copy(pendingUpload = false) })
+            .toByteArray(Charsets.UTF_8)
+        val hash = DeltaContentHash.sha256(indexBytes.inputStream())
+        val stateBytes = SyncManifestCodec.toJson(manifest.copy(deltaIndexSha256 = hash))
+            .toString(2).toByteArray(Charsets.UTF_8)
+        if (checkpointReplacement == null && index.isFile && state.isFile &&
+            DeltaContentHash.sha256(index) == hash && state.readBytes().contentEquals(stateBytes)
+        ) {
+            validateCommit()
+            return
+        }
+        val staged = mutableListOf<File>()
+        var oldCheckpoint: File? = null
+        var replacedCheckpoint = false
+        var retainCheckpointBackup = false
+        fun stage(bytes: ByteArray): File {
+            DeviceStorage.requireSpace(root, bytes.size.toLong())
+            return File.createTempFile(".rider-publish-", ".tmp", root).also {
+                staged.add(it)
+                it.writeBytes(bytes)
+            }
+        }
+        try {
+            val newIndex = stage(indexBytes)
+            val newState = stage(stateBytes)
+            val previousIndex = index.takeIf(File::isFile)?.let { stage(it.readBytes()) }
+            // Exhausted space or a changed revision must surface before replacing the old pair.
+            check(!state.exists() || state.isFile) { "Cloud sync state is not a file." }
+            validateCommit()
+            check(previousIndex?.let { index.isFile && DeltaContentHash.sha256(index) == DeltaContentHash.sha256(it) }
+                ?: !index.exists()) { "The cloud change index changed before publication. Retry sync." }
+            var replacedIndex = false
+            try {
+                if (checkpointReplacement != null) {
+                    val (next, live) = checkpointReplacement
+                    check(!live.exists() || live.isFile) { "Cloud 2 checkpoint is not a file." }
+                    if (live.isFile) {
+                        val backup = File.createTempFile(".rider-previous-checkpoint-", ".zip", root)
+                        staged.add(backup)
+                        replaceStaged(live, backup)
+                        oldCheckpoint = backup
+                    }
+                    replaceStaged(next, live)
+                    replacedCheckpoint = true
+                }
+                replaceStaged(newIndex, index)
+                replacedIndex = true
+                replaceStaged(newState, state)
+            } catch (error: Exception) {
+                runCatching {
+                    // A concurrent provider refresh may already have supplied a different index.
+                    if (replacedIndex && index.isFile && DeltaContentHash.sha256(index) == hash) {
+                        if (previousIndex != null) replaceStaged(previousIndex, index)
+                        else Files.deleteIfExists(index.toPath())
+                    }
+                }.exceptionOrNull()?.let(error::addSuppressed)
+                if (checkpointReplacement != null && (replacedCheckpoint || oldCheckpoint != null)) {
+                    runCatching {
+                        val live = checkpointReplacement.second
+                        val backup = oldCheckpoint
+                        if (backup != null) replaceStaged(backup, live)
+                        else Files.deleteIfExists(live.toPath())
+                    }.exceptionOrNull()?.let {
+                        retainCheckpointBackup = true
+                        error.addSuppressed(it)
+                    }
+                }
+                throw error
+            }
+        } finally {
+            staged.filterNot { retainCheckpointBackup && it == oldCheckpoint }.forEach(File::delete)
+        }
+    }
+
+    private fun sameCheckpoint(first: File, second: File): Boolean =
+        second.isFile && first.length() == second.length() &&
+            DeltaContentHash.sha256(first) == DeltaContentHash.sha256(second)
+
+    private fun replaceStaged(source: File, target: File) {
+        try {
+            Files.move(
+                source.toPath(), target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 
     private fun objectName(revision: DeltaEntityRevision): String {
@@ -624,6 +774,11 @@ object DesktopDeltaCloudTransport {
     private fun objectMatches(file: File, revision: DeltaEntityRevision): Boolean =
         file.isFile && file.length() == revision.sizeBytes &&
             DeltaContentHash.sha256(file) == revision.sha256
+
+    private fun providerHasExactObject(objects: File, revision: DeltaEntityRevision): Boolean {
+        val file = File(objects, objectName(revision))
+        return WindowsCloudFiles.placeholder(file)?.inSync == true && objectMatches(file, revision)
+    }
 
     private fun DeltaEntityRevision.isTextNoteMarker(): Boolean =
         kind == DeltaEntityKind.RECORDING_AUDIO && isPcTextNoteMarker(relativePath, sizeBytes, sha256)
@@ -672,19 +827,4 @@ object DesktopDeltaCloudTransport {
         check(objectMatches(target, revision)) { "Cloud folder write could not be verified for ${revision.relativePath}." }
     }
 
-    private fun atomicCopy(source: File, target: File) {
-        target.parentFile?.mkdirs()
-        val temp = File(target.parentFile, ".${target.name}.rider-delta.tmp")
-        Files.copy(source.toPath(), temp.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        runCatching {
-            Files.move(
-                temp.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE
-            )
-        }.getOrElse {
-            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
-    }
 }

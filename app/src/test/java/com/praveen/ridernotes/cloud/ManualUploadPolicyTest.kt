@@ -31,4 +31,16 @@ class ManualUploadPolicyTest {
             ManualUploadPolicy.expirationProblem(1_000L, 2_000L, orphanedUpload = true)
         )
     }
+
+    @Test
+    fun quotaRetriesBackOffAndRequireARecordedDeadline() {
+        val minutes = 60_000L
+        assertEquals(30 * minutes, ManualUploadPolicy.quotaRetryDelayMs(0))
+        assertEquals(60 * minutes, ManualUploadPolicy.quotaRetryDelayMs(1))
+        assertEquals(120 * minutes, ManualUploadPolicy.quotaRetryDelayMs(2))
+        assertEquals(240 * minutes, ManualUploadPolicy.quotaRetryDelayMs(99))
+        assertFalse(ManualUploadPolicy.quotaRetryDue(0, 60_000))
+        assertFalse(ManualUploadPolicy.quotaRetryDue(60_000, 59_999))
+        assertTrue(ManualUploadPolicy.quotaRetryDue(60_000, 60_000))
+    }
 }

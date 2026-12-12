@@ -232,8 +232,10 @@ object CloudSyncManager {
                 DestinationSyncState.PENDING,
                 "Baseline upload required"
             )
-            requestFullCheckpointUpload(context)
-            SyncRevisionStore.markLocalModified(context, contentChanged = false)
+            if (destination == Destination.PRIMARY) {
+                requestFullCheckpointUpload(context)
+                SyncRevisionStore.markLocalModified(context, contentChanged = false)
+            }
         }
         schedule(context)
         PendingDeviceSignals.configure(context)
@@ -286,16 +288,24 @@ object CloudSyncManager {
         PendingDeviceSignals.configure(context)
     }
 
+    fun enqueueNow(context: Context) = enqueueUpload(context, quotaRetry = false)
+
+    internal fun enqueueQuotaRetryIfDue(context: Context) = enqueueUpload(context, quotaRetry = true)
+
     @Synchronized
-    fun enqueueNow(context: Context) {
+    private fun enqueueUpload(context: Context, quotaRetry: Boolean) {
         val selectedMode = mode(context)
         if (destinationUri(context, Destination.PRIMARY) == null || selectedMode == Mode.OFF) return
         expireQueuedUpload(context)
         val prefs = preferences(context)
         if (runningManualUpload != null || prefs.contains(KEY_MANUAL_UPLOAD_ID)) return
+        if (quotaRetry && !ManualUploadPolicy.quotaRetryDue(
+                prefs.getLong(KEY_QUOTA_RETRY_AT, 0L), System.currentTimeMillis()
+            )
+        ) return
         val connectionProblem = connectionProblem(context, selectedMode)
         if (connectionProblem != null) {
-            recordUploadPause(context, connectionProblem)
+            if (!quotaRetry) recordUploadPause(context, connectionProblem)
             return
         }
         val request = OneTimeWorkRequestBuilder<CloudSyncWorker>()
@@ -308,6 +318,9 @@ object CloudSyncManager {
             .putString(KEY_SYNC_STATE, SyncState.QUEUED.name)
             .putString(KEY_STATUS, "Upload queued")
             .remove(KEY_UPLOAD_PAUSE)
+            .remove(KEY_QUOTA_RETRY_AT)
+            .putBoolean(KEY_RUNNING_QUOTA_RETRY, quotaRetry)
+            .apply { if (!quotaRetry) remove(KEY_QUOTA_FAILURES) }
             .apply()
         configuredDestinations(context).forEach { (destination, _) ->
             updateDestinationWaitingState(
@@ -324,6 +337,17 @@ object CloudSyncManager {
         val workManager = WorkManager.getInstance(context)
         workManager.enqueueUniqueWork(IMMEDIATE_WORK, ExistingWorkPolicy.REPLACE, request)
         workManager.enqueueUniqueWork(UPLOAD_TIMEOUT_WORK, ExistingWorkPolicy.REPLACE, timeout)
+    }
+
+    @Synchronized
+    internal fun scheduleQuotaRetry(context: Context, id: UUID) {
+        if (!ownsManualUpload(context, id)) return
+        val prefs = preferences(context)
+        val failures = prefs.getInt(KEY_QUOTA_FAILURES, 0).coerceIn(0, 3)
+        prefs.edit()
+            .putLong(KEY_QUOTA_RETRY_AT, System.currentTimeMillis() + ManualUploadPolicy.quotaRetryDelayMs(failures))
+            .putInt(KEY_QUOTA_FAILURES, minOf(failures + 1, 3))
+            .apply()
     }
 
     @Synchronized
@@ -386,6 +410,7 @@ object CloudSyncManager {
             preferences(context).edit()
                 .remove(KEY_MANUAL_UPLOAD_ID)
                 .remove(KEY_MANUAL_UPLOAD_QUEUED_AT)
+                .remove(KEY_RUNNING_QUOTA_RETRY)
                 .apply()
             WorkManager.getInstance(context).cancelUniqueWork(UPLOAD_TIMEOUT_WORK)
         }
@@ -397,6 +422,9 @@ object CloudSyncManager {
             .remove(KEY_MANUAL_UPLOAD_ID)
             .remove(KEY_MANUAL_UPLOAD_QUEUED_AT)
             .remove(KEY_UPLOAD_PAUSE)
+            .remove(KEY_QUOTA_RETRY_AT)
+            .remove(KEY_QUOTA_FAILURES)
+            .remove(KEY_RUNNING_QUOTA_RETRY)
             .putString(KEY_SYNC_STATE, if (SyncRevisionStore.isDirty(context)) {
                 SyncState.RECOMMENDED.name
             } else SyncState.UP_TO_DATE.name)
@@ -409,14 +437,23 @@ object CloudSyncManager {
     }
 
     private fun recordUploadPause(context: Context, reason: String) {
-        val message = "$reason Local changes are safe. Tap Retry when ready."
-        val editor = preferences(context).edit()
+        val prefs = preferences(context)
+        val quotaRetry = prefs.getBoolean(KEY_RUNNING_QUOTA_RETRY, false)
+        val retry = if (quotaRetry) "A background retry is scheduled. You can also tap Retry when ready."
+            else "Tap Retry when ready."
+        val message = "$reason Local changes are safe. $retry"
+        val editor = prefs.edit()
             .remove(KEY_MANUAL_UPLOAD_ID)
             .remove(KEY_MANUAL_UPLOAD_QUEUED_AT)
+            .remove(KEY_RUNNING_QUOTA_RETRY)
             .putString(KEY_UPLOAD_PAUSE, message)
             .putString(KEY_SYNC_STATE, SyncState.FAILED.name)
             .putLong(KEY_SYNC_STATE_AT, System.currentTimeMillis())
             .putString(KEY_STATUS, message)
+        if (quotaRetry) {
+            val delay = ManualUploadPolicy.quotaRetryDelayMs(prefs.getInt(KEY_QUOTA_FAILURES, 0))
+            editor.putLong(KEY_QUOTA_RETRY_AT, System.currentTimeMillis() + delay)
+        }
         setPendingAfterInterruption(context, editor, reason)
         editor.apply()
         if (isNetworkReady(context)) PendingDeviceSignals.requestExchange(context)
@@ -785,6 +822,9 @@ object CloudSyncManager {
     private const val KEY_MANUAL_UPLOAD_ID = "manual_upload_id"
     private const val KEY_MANUAL_UPLOAD_QUEUED_AT = "manual_upload_queued_at"
     private const val KEY_UPLOAD_PAUSE = "upload_pause"
+    private const val KEY_QUOTA_RETRY_AT = "quota_retry_at"
+    private const val KEY_QUOTA_FAILURES = "quota_retry_failures"
+    private const val KEY_RUNNING_QUOTA_RETRY = "running_quota_retry"
     private const val KEY_WEB_URL = "web_url"
     private const val KEY_SECONDARY_WEB_URL = "secondary_web_url"
     private const val KEY_FULL_CHECKPOINT_PENDING = "full_checkpoint_pending"

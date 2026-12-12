@@ -9,6 +9,15 @@ import kotlin.test.assertTrue
 
 class CloudStorageFailureTest {
     @Test
+    fun recognizesProviderStorageStatusWithoutTreatingOtherHttpFailuresAsQuota() {
+        assertTrue(CloudStorageFailure.isQuotaExceeded(IOException("HTTP/1.1 507 Insufficient Storage")))
+        assertTrue(CloudStorageFailure.isQuotaExceeded(IOException("Cloud upload failed", IOException("HTTP status: 507"))))
+        assertTrue(CloudStorageFailure.isQuotaExceeded(IOException("403 STORAGE_QUOTA_EXCEEDED")))
+        assertFalse(CloudStorageFailure.isQuotaExceeded(IOException("HTTP/1.1 429 Too Many Requests")))
+        assertFalse(CloudStorageFailure.isQuotaExceeded(IOException("Local disk quota exceeded")))
+    }
+
+    @Test
     fun `provider storage quota survives a wrapped upload error`() {
         val drive = IOException("Upload failed", IOException("403 storageQuotaExceeded"))
         val oneDrive = IOException("Upload failed", IOException("507 quotaLimitReached"))

@@ -9,6 +9,8 @@ import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.time.LocalTime
 import java.util.concurrent.TimeUnit
 import java.util.prefs.Preferences
@@ -132,7 +134,10 @@ internal object DesktopMediaStorage {
 
     private fun cachedCopy(file: File, revision: DeltaEntityRevision): File? {
         val target = File(cache, "${revision.sha256}/${file.name}")
-        if (target.isFile && System.currentTimeMillis() - target.lastModified() < CACHE_TTL_MS) {
+        if (target.isFile && target.length() == revision.sizeBytes &&
+            System.currentTimeMillis() - target.lastModified() < CACHE_TTL_MS &&
+            runCatching { DeltaContentHash.sha256(target) == revision.sha256 }.getOrDefault(false)
+        ) {
             target.setLastModified(System.currentTimeMillis())
             return target
         }
@@ -259,6 +264,58 @@ internal object DesktopMediaStorage {
     private const val WEB_CHECKPOINT_HASH = "web-checkpoint-hash"
     private fun webObjectKey(hash: String) = "web-object:$hash"
 
+    private data class CleanupIndex(
+        val zip: File,
+        val head: SyncManifest,
+        val file: File,
+        val hash: String,
+        val entries: Map<String, DesktopDeltaJournal.Entry>
+    )
+
+    private fun cleanupIndex(zip: File, head: SyncManifest): CleanupIndex? = runCatching {
+        val published = BackupPublisher.remoteManifestFor(zip) ?: return null
+        // Android and PC can serialize equivalent mirror entries differently. The
+        // revision is shared, but each destination's manifest authenticates its own index.
+        if (published.copy(deltaIndexSha256 = null) != head.copy(deltaIndexSha256 = null)) return null
+        val file = File(zip.absoluteFile.parentFile, DesktopDeltaCloudTransport.INDEX_FILE)
+        val raw = file.readText()
+        val hash = DeltaContentHash.sha256(raw)
+        if (published.deltaIndexSha256 != null && published.deltaIndexSha256 != hash) return null
+        val entries = DesktopDeltaJournal.decode(raw)
+        val byId = entries.associateBy { it.revision.entityId }
+        if (entries.size != byId.size || BackupPublisher.remoteManifestFor(zip) != published) return null
+        CleanupIndex(zip, published, file, hash, byId)
+    }.getOrNull()
+
+    private fun CleanupIndex.stillCurrent(): Boolean = runCatching {
+        DeltaContentHash.sha256(file) == hash && BackupPublisher.remoteManifestFor(zip) == head
+    }.getOrDefault(false)
+
+    private data class FileStamp(val size: Long, val modifiedAt: FileTime, val key: Any?)
+
+    private fun stamp(file: File): FileStamp? = runCatching {
+        val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+        if (attrs.isRegularFile) FileStamp(attrs.size(), attrs.lastModifiedTime(), attrs.fileKey()) else null
+    }.getOrNull()
+
+    private data class MediaProof(
+        val file: File,
+        val checkedStamp: FileStamp,
+        val provider: WindowsCloudFiles.Placeholder?
+    ) : Verification {
+        fun stillCurrent(placeholder: (File) -> WindowsCloudFiles.Placeholder?): Boolean =
+            placeholder(file) == provider && stamp(file) == checkedStamp
+    }
+
+    private sealed interface Verification
+
+    private enum class Unverified(val description: String) : Verification {
+        INDEX_MISMATCH("missing or different in the cloud index"),
+        PROVIDER_PENDING("still waiting for the provider to finish syncing"),
+        PROOF_UNAVAILABLE("without provider confirmation"),
+        CONTENT_UNAVAILABLE("with missing, unreadable, or different contents")
+    }
+
     fun cleanup(
         snapshot: BackupSnapshot,
         mayRemove: () -> Boolean,
@@ -275,96 +332,131 @@ internal object DesktopMediaStorage {
             status("Waiting for the selected connection. Local copies are safe.")
             return false
         }
-        val head = snapshot.syncManifest?.revisionId ?: return false
+        val head = snapshot.syncManifest ?: return false
+        val secondary = DesktopDeviceIdentity.secondaryBackupPath()?.let(::File)
+        if (secondary != null && secondary.absoluteFile.parentFile.canonicalFile ==
+            snapshot.sourceZip.absoluteFile.parentFile.canonicalFile
+        ) {
+            status("Cloud 1 and Cloud 2 must use separate folders before cleanup. Local copies are safe.")
+            return false
+        }
         val clouds = locations(snapshot)
         val behind = clouds.mapIndexedNotNull { index, zip ->
-            "Cloud ${index + 1}".takeIf { BackupPublisher.remoteManifestFor(zip)?.revisionId != head }
+            "Cloud ${index + 1}".takeIf { BackupPublisher.remoteManifestFor(zip)?.revisionId != head.revisionId }
         }
         if (behind.isNotEmpty()) {
             status("${behind.joinToString()} waiting for the current revision. Local copies are safe.")
             return false
         }
-        val checks = clouds.map { zip ->
-            val root = zip.absoluteFile.parentFile
-            zip to DesktopDeltaJournal.read(File(root, DesktopDeltaCloudTransport.INDEX_FILE))
-                .associate { it.revision.entityId to it.revision }
+        val checks = clouds.mapIndexed { index, zip ->
+            cleanupIndex(zip, head)?.takeIf { index != 0 || it.head == head } ?: run {
+                status("Cloud ${index + 1} has an incomplete change index. Local copies are safe.")
+                return false
+            }
+        }
+        val journal = File(snapshot.extractedRoot, DesktopDeltaJournal.FILE_NAME)
+        val journalStamp = stamp(journal) ?: return false
+        val localEntries = DesktopDeltaJournal.read(journal)
+        if (localEntries.any { it.pendingUpload } || stamp(journal) != journalStamp) {
+            status("Upload pending changes before freeing up media. Local copies are safe.")
+            return false
         }
         val cutoff = settings.cutoffMillis()
         val notes = snapshot.notes.associateBy(DesktopNote::id)
         val topics = snapshot.items.associateBy(DesktopTopicItem::id)
-        val candidates = references(snapshot).filter { revision ->
-            val local = localFile(snapshot.extractedRoot, revision) ?: return@filter false
-            if (!local.isFile || pinned(snapshot, local)) return@filter false
+        fun pastRetentionCutoff(revision: DeltaEntityRevision): Boolean {
             val id = revision.entityId.substringAfter(':')
             val created = if (revision.kind == DeltaEntityKind.ATTACHMENT) topics[id]?.createdAt
             else notes[id]?.takeUnless { it.transcriptionStatus in setOf("PENDING", "QUEUED", "TRANSCRIBING") }?.recordedAtEpochMs
-            created != null && created in 1L until cutoff
+            return created != null && created in 1L until cutoff
         }
+        val candidates = localEntries.map(DesktopDeltaJournal.Entry::revision).filter(::isMedia)
+            .mapNotNull { revision -> localFile(snapshot.extractedRoot, revision)?.let { it to revision } }
+            .groupBy({ it.first }, { it.second })
+            .entries.filter { (local, revisions) ->
+                val first = revisions.first()
+                local.isFile && !pinned(snapshot, local) && revisions.all {
+                    archivePath(it) == archivePath(first) && it.sha256 == first.sha256 &&
+                        it.sizeBytes == first.sizeBytes && pastRetentionCutoff(it)
+                }
+            }
         var removed = 0
         var pending = 0
         var localChecksChanged = 0
-        val cloudIssues = List(checks.size) { linkedMapOf<Verification, Int>() }
-        val recalledBackups = mutableMapOf<File, Pair<Long, Long>>()
+        val cloudIssues = List(checks.size) { linkedMapOf<Unverified, Int>() }
+        val recalledBackups = mutableMapOf<File, FileStamp>()
         val cloud1Proofs = ledger(snapshot.sourceZip)
         val webCheckpointMatches by lazy {
             val hash = cloud1Proofs.get(WEB_CHECKPOINT_HASH, null)
             hash != null && runCatching { DeltaContentHash.sha256(snapshot.sourceZip) == hash }.getOrDefault(false)
         }
-        val cloud1IndexHash by lazy {
-            runCatching {
-                DeltaContentHash.sha256(File(snapshot.sourceZip.absoluteFile.parentFile, DesktopDeltaCloudTransport.INDEX_FILE))
-            }.getOrNull()
-        }
         var freed = 0L
-        candidates.forEachIndexed { index, revision ->
-            if (!settings().enabled || !networkPresent() || !mayRemove()) {
+        fun configurationStillCurrent() = settings() == settings && locations(snapshot) == clouds
+        fun canRemoveLocal() = configurationStillCurrent() && networkPresent() && mayRemove() &&
+            stamp(journal) == journalStamp
+        candidates.forEachIndexed { index, (local, revisions) ->
+            if (!canRemoveLocal()) {
                 status("Cleanup paused. Remaining local copies are safe.")
                 return false
             }
-            val local = localFile(snapshot.extractedRoot, revision) ?: return@forEachIndexed
+            val revision = revisions.first()
             if (local == activeFile() || pinned(snapshot, local)) return@forEachIndexed
             status("Verifying media ${index + 1} of ${candidates.size}. Keep your connection active.")
-            var verified = true
-            checks.forEachIndexed { cloudIndex, (zip, entries) ->
-                val remote = entries[revision.entityId]
-                val result = if (remote != null && remote.operation == DeltaOperation.UPSERT &&
-                    remote.relativePath == revision.relativePath && remote.sha256 == revision.sha256 &&
-                    remote.sizeBytes == revision.sizeBytes
-                ) verifyRemote(zip, head, revision, placeholder, recalledBackups) { file ->
-                    if (cloudIndex != 0) false
-                    else if (file == zip) webCheckpointMatches
-                    else {
-                        val objectProof = revision.sha256?.let { cloud1Proofs.get(webObjectKey(it), null) }
-                        objectProof != null && cloud1IndexHash?.let { objectProof == "$head:$it" } == true
+            val proofs = mutableListOf<MediaProof>()
+            checks.forEachIndexed { cloudIndex, cloud ->
+                val ready = revisions.all { reference ->
+                    val remote = cloud.entries[reference.entityId]
+                    remote != null && remote.revision == reference && !remote.pendingUpload
+                }
+                val result = if (ready) {
+                    verifyRemote(cloud.zip, head.revisionId, revision, placeholder, recalledBackups) { file ->
+                        if (cloudIndex != 0) false
+                        else if (file == cloud.zip) webCheckpointMatches
+                        else {
+                            val objectProof = revision.sha256?.let { cloud1Proofs.get(webObjectKey(it), null) }
+                            objectProof == "${head.revisionId}:${cloud.hash}"
+                        }
+                    }
+                } else Unverified.INDEX_MISMATCH
+                when (result) {
+                    is MediaProof -> proofs.add(result)
+                    is Unverified -> {
+                        val issues = cloudIssues[cloudIndex]
+                        issues[result] = (issues[result] ?: 0) + 1
                     }
                 }
-                else Verification.INDEX_MISMATCH
-                if (result != Verification.VERIFIED) {
-                    verified = false
-                    val issues = cloudIssues[cloudIndex]
-                    issues[result] = (issues[result] ?: 0) + 1
-                }
             }
-            if (!verified) {
+            if (proofs.size != checks.size) {
                 pending++
                 return@forEachIndexed
             }
-            if (!networkPresent() || !mayRemove() || !settings().enabled || local == activeFile() ||
-                local.length() != revision.sizeBytes || DeltaContentHash.sha256(local) != revision.sha256 ||
-                checks.any { (zip, _) -> BackupPublisher.remoteManifestFor(zip)?.revisionId != head }) {
+            val localStamp = stamp(local)
+            if (localStamp == null || localStamp.size != revision.sizeBytes ||
+                !runCatching { DeltaContentHash.sha256(local) == revision.sha256 }.getOrDefault(false) ||
+                local == activeFile() || pinned(snapshot, local) || stamp(local) != localStamp) {
                 localChecksChanged++
                 return@forEachIndexed
             }
             val store = ledger(snapshot.sourceZip)
             val evictionKey = "e:${fileKey(archivePath(revision))}"
-            store.put(evictionKey, requireNotNull(revision.sha256))
-            store.flush()
-            if (local.delete()) {
-                removed++
-                freed += revision.sizeBytes ?: 0L
-            } else {
-                store.remove(evictionKey)
+            val previousEviction = store.get(evictionKey, null)
+            var deleted = false
+            try {
+                store.put(evictionKey, requireNotNull(revision.sha256))
                 store.flush()
+                deleted = checks.all { it.stillCurrent() } && proofs.all { it.stillCurrent(placeholder) } &&
+                    canRemoveLocal() && local != activeFile() && !pinned(snapshot, local) && stamp(local) == localStamp &&
+                    local.delete()
+            } finally {
+                if (!deleted) {
+                    if (previousEviction == null) store.remove(evictionKey) else store.put(evictionKey, previousEviction)
+                    store.flush()
+                }
+            }
+            if (deleted) {
+                removed++
+                freed += localStamp.size
+            } else {
                 localChecksChanged++
             }
         }
@@ -378,7 +470,7 @@ internal object DesktopMediaStorage {
                         append(issues.entries.joinToString(", ") { (reason, count) -> "$count ${reason.description}" })
                     }
                 }
-                if (cloudIssues.firstOrNull()?.containsKey(Verification.PROOF_UNAVAILABLE) == true) {
+                if (cloudIssues.firstOrNull()?.containsKey(Unverified.PROOF_UNAVAILABLE) == true) {
                     append("\nDownload the Rider Notes folder from Google Drive on the web, then choose Verify Cloud 1 download.")
                 }
                 if (localChecksChanged > 0) append("\n$localChecksChanged kept after the final safety check.")
@@ -389,23 +481,15 @@ internal object DesktopMediaStorage {
         return pending == 0 && localChecksChanged == 0
     }
 
-    private enum class Verification(val description: String) {
-        VERIFIED("verified"),
-        INDEX_MISMATCH("missing or different in the cloud index"),
-        PROVIDER_PENDING("still waiting for the provider to finish syncing"),
-        PROOF_UNAVAILABLE("without provider confirmation"),
-        CONTENT_UNAVAILABLE("with missing, unreadable, or different contents")
-    }
-
     private fun verifyRemote(
         zip: File,
         head: String,
         revision: DeltaEntityRevision,
         placeholder: (File) -> WindowsCloudFiles.Placeholder?,
-        recalledBackups: MutableMap<File, Pair<Long, Long>>,
+        recalledBackups: MutableMap<File, FileStamp>,
         verifiedFromDownload: (File) -> Boolean
     ): Verification {
-        val hash = revision.sha256 ?: return Verification.CONTENT_UNAVAILABLE
+        val hash = revision.sha256 ?: return Unverified.CONTENT_UNAVAILABLE
         val proof = File(zip.absoluteFile.parentFile, "RiderNotes_Media_Receipts/$hash.verified")
         val expected = "$head\n$hash\n${revision.sizeBytes}"
         val receipt = runCatching {
@@ -422,7 +506,7 @@ internal object DesktopMediaStorage {
                 continue
             }
             val onlineOnly = before == null && WindowsCloudFiles.isOnlineOnly(file)
-            val fingerprint = file.length() to file.lastModified()
+            val fingerprint = stamp(file) ?: continue
             val recalledDuringCheck = file == zip && recalledBackups[file] == fingerprint
             if (!receipt && before == null && !onlineOnly && !recalledDuringCheck && !verifiedFromDownload(file)) {
                 unconfirmed = true
@@ -436,9 +520,8 @@ internal object DesktopMediaStorage {
                 corrupt = true
                 continue
             }
-            if (fingerprint != (file.length() to file.lastModified()) ||
-                (before != null && placeholder(file) != before)
-            ) {
+            val after = placeholder(file)
+            if (fingerprint != stamp(file) || after?.inSync == false || (before != null && after != before)) {
                 pendingProvider = true
                 continue
             }
@@ -447,13 +530,13 @@ internal object DesktopMediaStorage {
                 proof.parentFile.mkdirs()
                 proof.writeText(expected)
             }
-            return Verification.VERIFIED
+            return MediaProof(file, fingerprint, after)
         }
         return when {
-            pendingProvider -> Verification.PROVIDER_PENDING
-            corrupt -> Verification.CONTENT_UNAVAILABLE
-            unconfirmed -> Verification.PROOF_UNAVAILABLE
-            else -> Verification.CONTENT_UNAVAILABLE
+            pendingProvider -> Unverified.PROVIDER_PENDING
+            corrupt -> Unverified.CONTENT_UNAVAILABLE
+            unconfirmed -> Unverified.PROOF_UNAVAILABLE
+            else -> Unverified.CONTENT_UNAVAILABLE
         }
     }
 

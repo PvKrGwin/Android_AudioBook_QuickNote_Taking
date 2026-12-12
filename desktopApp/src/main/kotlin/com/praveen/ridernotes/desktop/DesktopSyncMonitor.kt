@@ -15,6 +15,25 @@ data class DesktopSyncObservation(
     val message: String
 )
 
+/** Back off even when a mounted drive is online but its provider still cannot upload. */
+internal class DesktopSyncRetry {
+    private var destination: DesktopCloudDestination? = null
+    private var retryAt = 0L
+    private var interval = 60_000L
+
+    fun ready(failed: DesktopCloudDestination?, available: Boolean, now: Long): Boolean {
+        if (failed != destination) {
+            destination = failed
+            interval = 60_000L
+            retryAt = now + interval
+        }
+        if (failed == null || !available || now < retryAt) return false
+        interval = (interval * 2).coerceAtMost(15 * 60_000L)
+        retryAt = now + interval
+        return true
+    }
+}
+
 object DesktopSyncMonitor {
     fun isOnline(): Boolean = hasActiveNetwork()
 

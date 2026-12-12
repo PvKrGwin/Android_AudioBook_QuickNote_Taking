@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.DeviceStorage
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -34,8 +35,8 @@ object SyncManifestCodec {
     )
 
     fun write(file: File, manifest: SyncManifest) {
-        file.parentFile?.mkdirs()
-        file.writeText(toJson(manifest).toString(2))
+        val bytes = toJson(manifest).toString(2).toByteArray(Charsets.UTF_8)
+        DeviceStorage.writeAtomically(file, bytes.size.toLong(), keepReserve = false) { it.write(bytes) }
     }
 
     fun toJson(manifest: SyncManifest): JSONObject = JSONObject()

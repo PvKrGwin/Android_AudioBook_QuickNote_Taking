@@ -1,7 +1,7 @@
 package com.praveen.ridernotes.desktop
 
+import com.praveen.ridernotes.common.DeviceStorage
 import com.praveen.ridernotes.common.topic.equivalentTopicFolderPayload
-
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -231,11 +231,8 @@ object DesktopDeltaJournal {
     }
 
     fun write(file: File, entries: List<Entry>) {
-        file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, ".${file.name}.tmp")
-        temp.writeText(encode(entries))
-        temp.copyTo(file, overwrite = true)
-        temp.delete()
+        val bytes = encode(entries).toByteArray(Charsets.UTF_8)
+        DeviceStorage.writeAtomically(file, bytes.size.toLong(), keepReserve = false) { it.write(bytes) }
     }
 
     fun encode(entries: List<Entry>): String = JSONObject()

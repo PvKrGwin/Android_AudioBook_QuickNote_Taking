@@ -20,4 +20,11 @@ internal object ManualUploadPolicy {
             queueExpired(queuedAt, now) -> QUEUE_TIMEOUT
             else -> null
         }
+
+    // Providers do not expose account quota through SAF. Only an upload the user
+    // authorized and which hit quota may retry, with increasingly sparse checks.
+    fun quotaRetryDelayMs(previousFailures: Int): Long =
+        (30L * 60L * 1000L shl previousFailures.coerceIn(0, 3))
+
+    fun quotaRetryDue(retryAt: Long, now: Long): Boolean = retryAt > 0L && now >= retryAt
 }

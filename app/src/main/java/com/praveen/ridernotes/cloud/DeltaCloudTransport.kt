@@ -44,7 +44,8 @@ object DeltaCloudTransport {
         val uploadedObjects: Int,
         val unchangedObjects: Int,
         val checkpointUploads: Int,
-        val indexSha256: String? = null
+        val indexSha256: String? = null,
+        internal val retiredCheckpointObjects: List<DocumentFile> = emptyList()
     )
 
     fun upload(
@@ -68,39 +69,37 @@ object DeltaCloudTransport {
 
     /**
      * Writes one destination without acknowledging the shared local journal. The worker uses
-     * this operation so Cloud 1 and Cloud 2 can report independent results while local changes
-     * remain pending until every configured destination succeeds.
+     * this operation so the authoritative upload and the mirror can report independent results.
      */
     fun uploadDestination(
         context: Context,
         root: DocumentFile,
         checkpoint: File?,
         entries: List<DeltaChangeJournal.Entry> = uploadEntries(context, checkpoint),
-        checkCanContinue: () -> Unit = {}
+        checkCanContinue: () -> Unit = {},
+        publishRevision: CloudRevision? = null,
+        beforePublish: (String) -> Unit = {},
+        previousEntries: List<DeltaChangeJournal.Entry> = emptyList()
     ): Stats {
         val canonical = entries.map { it.copy(pendingUpload = false) }
         val indexText = DeltaChangeJournal.encode(canonical)
+        val indexHash = DeltaContentHash.sha256(indexText)
         var uploaded = 0
         var unchanged = 0
-        var checkpoints = 0
 
         checkCanContinue()
-        val existingCheckpoint = root.findFile(FULL_BACKUP_NAME)
-        if (checkpoint != null || existingCheckpoint == null) {
-            val source = checkpoint
-                ?: error("Cloud has no full checkpoint; create a fresh full backup first")
-            val target = existingCheckpoint?.uri
-                ?: createFile(context, root, "application/zip", FULL_BACKUP_NAME)
-            context.contentResolver.openOutputStream(target, "wt").use { output ->
-                requireNotNull(output)
-                source.inputStream().use { it.copyTo(output) }
-            }
-            checkpoints += 1
+        check(checkpoint != null || root.findFile(FULL_BACKUP_NAME)?.isFile == true) {
+            "Cloud has no full checkpoint; create a fresh full backup first"
         }
         val usingFreshCheckpoint = checkpoint != null
+        if (checkpoint != null) verifyCheckpointContent(checkpoint, canonical, checkCanContinue)
         val objects = root.findFile(OBJECT_DIRECTORY)
             ?: root.createDirectory(OBJECT_DIRECTORY)
             ?: error("Could not create $OBJECT_DIRECTORY")
+        val retired = if (usingFreshCheckpoint && publishRevision != null && previousEntries.isNotEmpty()) {
+            val names = retiredCheckpointObjectNames(previousEntries, canonical)
+            if (names.isEmpty()) emptyList() else objects.listFiles().filter { it.name in names && it.isFile }
+        } else emptyList()
         val writtenObjectNames = mutableSetOf<String>()
         entries.asSequence()
             .filter(DeltaChangeJournal.Entry::pendingUpload)
@@ -124,7 +123,7 @@ object DeltaCloudTransport {
                 if (existing != null) {
                     val matching = requireNotNull(context.contentResolver.openInputStream(existing.uri)) {
                         "Cloud file is unavailable: ${revision.relativePath}. Retry when the provider is ready."
-                    }.use { copyMatchingObject(it, checksumSink, revision) }
+                    }.use { copyMatchingObject(it, checksumSink, revision, checkCanContinue) }
                     if (matching) {
                         unchanged += 1
                         return@forEach
@@ -136,27 +135,71 @@ object DeltaCloudTransport {
                 check(local.length() == revision.sizeBytes) {
                     "Local file changed during upload: ${revision.relativePath}. Retry to sync the newer file."
                 }
-                val target = existing?.uri
-                    ?: createFile(context, objects, "application/octet-stream", objectName)
-                context.contentResolver.openOutputStream(target, "wt").use { output ->
-                    requireNotNull(output)
-                    val matches = local.inputStream().use { copyMatchingObject(it, output, revision) }
-                    check(matches) {
-                        "Local file changed during upload: ${revision.relativePath}. Retry to sync the newer file."
-                    }
-                }
+                CloudFilePublication.publish(
+                    context, objects, listOf(
+                        CloudFilePublication.Source(objectName, "application/octet-stream", revision.sizeBytes, revision.sha256) {
+                            local.inputStream()
+                        }
+                    ), checkCanContinue = checkCanContinue
+                )
                 uploaded += 1
             }
-        // A checkpoint starts updating the canonical archive before the index is written.
-        // Keep that publication together after its write begins.
-        if (!usingFreshCheckpoint) checkCanContinue()
-        writeText(context, root, INDEX_FILE, indexText)
-        if (usingFreshCheckpoint) {
-            // Every active file revision is now present inside the freshly uploaded
-            // checkpoint, so older immutable delta objects are safe to compact away.
-            objects.listFiles().forEach { it.delete() }
+        // Stage and verify the whole publication before renaming any old canonical file.
+        // The index hash also makes readers wait during a provider's non-atomic rename window.
+        val publication = buildList {
+            add(CloudFilePublication.Source(INDEX_FILE, "application/json") {
+                indexText.byteInputStream(Charsets.UTF_8)
+            })
+            if (checkpoint != null) {
+                add(CloudFilePublication.Source(FULL_BACKUP_NAME, "application/zip", checkpoint.length()) {
+                    checkpoint.inputStream()
+                })
+            }
+            if (publishRevision != null) {
+                val state = SyncRevisionStore.toJson(publishRevision.copy(deltaIndexSha256 = indexHash)).toString(2)
+                add(CloudFilePublication.Source(SyncRevisionStore.REMOTE_STATE_FILE, "application/json") {
+                    state.byteInputStream(Charsets.UTF_8)
+                })
+            }
         }
-        return Stats(uploaded, unchanged, checkpoints, DeltaContentHash.sha256(indexText))
+        CloudFilePublication.publish(context, root, publication, beforePublish, checkCanContinue)
+        // The worker may compact only after confirming the verified checkpoint is current.
+        return Stats(uploaded, unchanged, if (usingFreshCheckpoint) 1 else 0, indexHash, retired)
+    }
+
+    private fun verifyCheckpointContent(
+        checkpoint: File,
+        entries: List<DeltaChangeJournal.Entry>,
+        checkCanContinue: () -> Unit
+    ) = ZipFile(checkpoint).use { zip ->
+        entries.asSequence().map(DeltaChangeJournal.Entry::revision)
+            .filter { it.operation == DeltaOperation.UPSERT && it.relativePath != null }
+            .forEach { revision ->
+                val path = requireNotNull(revision.relativePath)
+                val entry = zip.getEntry(archivePath(path))
+                val verified = entry != null && !entry.isDirectory && zip.getInputStream(entry).use {
+                    copyMatchingObject(it, checksumSink, revision, checkCanContinue)
+                }
+                check(verified) { "The fresh backup could not verify $path. Your local changes are still pending." }
+            }
+    }
+
+    internal fun retiredCheckpointObjectNames(
+        previous: List<DeltaChangeJournal.Entry>,
+        current: List<DeltaChangeJournal.Entry>
+    ): Set<String> {
+        val activeHashes = current.map(DeltaChangeJournal.Entry::revision)
+            .filter { it.operation == DeltaOperation.UPSERT }.mapNotNullTo(mutableSetOf()) { it.sha256 }
+        val currentById = current.associate { it.revision.entityId to it.revision }
+        return previous.map(DeltaChangeJournal.Entry::revision).mapNotNullTo(mutableSetOf()) { old ->
+            if (old.operation != DeltaOperation.UPSERT || old.relativePath == null ||
+                old.sha256 == null || old.sha256 in activeHashes
+            ) return@mapNotNullTo null
+            val next = currentById[old.entityId] ?: return@mapNotNullTo null
+            objectName(old).takeIf {
+                next.parentRevisionId == old.revisionId || old.revisionId in next.ancestorRevisionIds
+            }
+        }
     }
 
     /** A checkpoint and its published index must describe the same journal snapshot. */
@@ -194,6 +237,11 @@ object DeltaCloudTransport {
         revision: CloudRevision?
     ): List<DeltaChangeJournal.Entry>? {
         val document = root.findFile(INDEX_FILE)
+        if ((document == null || revision == null) &&
+            root.listFiles().any { it.name?.let(CloudFilePublication::isTransactionFile) == true }
+        ) {
+            throw CloudRevisionNotReady("A cloud publication is incomplete. Wait for the provider, then retry.")
+        }
         if (document == null && revision?.deltaIndexSha256 == null) return null
         val text = document?.let { context.contentResolver.openInputStream(it.uri) }
             ?.bufferedReader()?.use { it.readText() }
@@ -550,10 +598,15 @@ object DeltaCloudTransport {
     internal fun copyMatchingObject(
         input: java.io.InputStream,
         output: java.io.OutputStream,
-        revision: DeltaEntityRevision
+        revision: DeltaEntityRevision,
+        checkCanContinue: (() -> Unit)? = null
     ): Boolean {
         val digest = MessageDigest.getInstance("SHA-256")
-        val bytes = input.copyTo(DigestOutputStream(output, digest))
+        val hashing = DigestOutputStream(output, digest)
+        val bytes = when (checkCanContinue) {
+            null -> input.copyTo(hashing)
+            else -> copyWhileUploadActive(input, hashing, checkCanContinue)
+        }
         val hash = digest.digest().joinToString("") { "%02x".format(it) }
         return bytes == revision.sizeBytes && hash == revision.sha256
     }

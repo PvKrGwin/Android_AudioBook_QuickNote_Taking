@@ -106,11 +106,17 @@ class DesktopMediaStorageTest {
             val reference = requireNotNull(DesktopMediaStorage.reference(published, file))
             var message = ""
             var mirrorPlaceholder: WindowsCloudFiles.Placeholder? = null
-            fun cleanup() = DesktopMediaStorage.cleanup(
-                published, mayRemove = { true }, activeFile = { null }, status = { message = it },
+            var primaryStillSyncing = false
+            var restartPrimarySyncDuringMirrorCheck = false
+            fun cleanup(snapshot: BackupSnapshot = published) = DesktopMediaStorage.cleanup(
+                snapshot, mayRemove = { true }, activeFile = { null }, status = { message = it },
                 networkAllowed = { true }, networkPresent = { true },
                 placeholder = { file ->
-                    mirrorPlaceholder.takeIf { file.toPath().startsWith(mirror.parentFile.toPath()) }
+                    if (file.toPath().startsWith(mirror.parentFile.toPath())) {
+                        if (restartPrimarySyncDuringMirrorCheck) primaryStillSyncing = true
+                        mirrorPlaceholder
+                    } else if (primaryStillSyncing) WindowsCloudFiles.Placeholder(false, 3L, 4L)
+                    else null
                 }
             )
 
@@ -137,6 +143,49 @@ class DesktopMediaStorageTest {
             assertTrue(file.isFile)
             assertContains(message, "Cloud 2 · 1 with missing, unreadable, or different contents")
             originalBytes.forEach { (target, bytes) -> target.writeBytes(bytes) }
+
+            // A rewritten index must not be trusted just because the older head is still visible.
+            val mirrorIndex = File(mirror.parentFile, DesktopDeltaCloudTransport.INDEX_FILE)
+            val committedIndex = mirrorIndex.readText()
+            mirrorIndex.appendText("\n")
+            assertFalse(cleanup())
+            assertContains(message, "Cloud 2 has an incomplete change index")
+            assertTrue(file.isFile)
+            mirrorIndex.writeText(committedIndex)
+
+            val journal = File(published.extractedRoot, DesktopDeltaJournal.FILE_NAME)
+            val committedEntries = DesktopDeltaJournal.read(journal)
+            DesktopDeltaJournal.write(journal, committedEntries.map { entry ->
+                if (entry.revision == reference) entry.copy(pendingUpload = true) else entry
+            })
+            assertFalse(cleanup())
+            assertContains(message, "Upload pending changes")
+            assertTrue(file.isFile)
+            DesktopDeltaJournal.write(journal, committedEntries)
+
+            val sharedNote = published.notes.single().copy(id = "shared", recordedAtEpochMs = System.currentTimeMillis())
+            val sharedRevision = reference.copy(entityId = "recording-audio:shared", revisionId = "shared-revision")
+            DesktopDeltaJournal.write(journal, committedEntries + DesktopDeltaJournal.Entry(sharedRevision, false))
+            assertTrue(cleanup(published.copy(notes = published.notes + sharedNote)))
+            assertTrue(file.isFile)
+            assertFalse(cleanup(published.copy(notes = published.notes + sharedNote.copy(recordedAtEpochMs = 1L))))
+            assertContains(message, "missing or different in the cloud index")
+            assertTrue(file.isFile)
+            DesktopDeltaJournal.write(journal, committedEntries)
+
+            restartPrimarySyncDuringMirrorCheck = true
+            assertFalse(cleanup())
+            assertContains(message, "kept after the final safety check")
+            assertTrue(file.isFile)
+            assertFalse(DesktopMediaStorage.isEvicted(zip, reference))
+            restartPrimarySyncDuringMirrorCheck = false
+            primaryStillSyncing = false
+
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(File(temp, "AnotherBackup.zip").absolutePath)
+            assertFalse(cleanup())
+            assertContains(message, "separate folders")
+            assertTrue(file.isFile)
+            DesktopDeviceIdentity.rememberSecondaryBackupPath(mirror.absolutePath)
 
             DesktopMediaStorage.togglePin(published, file)
             assertTrue(cleanup())

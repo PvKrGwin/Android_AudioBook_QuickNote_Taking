@@ -137,6 +137,7 @@ import com.praveen.ridernotes.common.MediaStorageDialog
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import com.praveen.ridernotes.cloud.SyncRevisionStore
+import com.praveen.ridernotes.cloud.sameLinkedCloudFolder
 import com.praveen.ridernotes.input.ButtonEvent
 import com.praveen.ridernotes.input.ButtonEventStore
 import com.praveen.ridernotes.input.RemoteButtonConfig
@@ -1233,7 +1234,7 @@ class MainActivity : ComponentActivity() {
         } else {
             CloudSyncManager.Destination.PRIMARY
         }
-        if (CloudSyncManager.destinationUri(this, other) == destination) {
+        if (sameLinkedCloudFolder(CloudSyncManager.destinationUri(this, other), destination)) {
             backupStatus.value = "Cloud 1 and Cloud 2 must be different folders"
             return
         }

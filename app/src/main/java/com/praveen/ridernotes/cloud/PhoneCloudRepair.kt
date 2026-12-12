@@ -70,15 +70,16 @@ internal object PhoneCloudRepair {
                 val directory = root.findFile(DeltaCloudTransport.OBJECT_DIRECTORY)
                     ?: root.createDirectory(DeltaCloudTransport.OBJECT_DIRECTORY) ?: continue
                 val name = DeltaCloudTransport.objectName(revision)
-                val uri = directory.findFile(name)?.uri
-                    ?: DeltaCloudTransport.createFile(context, directory, "application/octet-stream", name)
-                context.contentResolver.openOutputStream(uri, "wt").use { output ->
-                    requireNotNull(output)
-                    staged.inputStream().use { input ->
-                        check(DeltaCloudTransport.copyMatchingObject(input, output, revision))
-                    }
+                CloudFilePublication.publish(
+                    context, directory,
+                    listOf(CloudFilePublication.Source(name, "application/octet-stream", revision.sizeBytes, revision.sha256) {
+                        staged.inputStream()
+                    })
+                ) {
+                    check(manifest(context, root) == head) { "The cloud revision changed during repair." }
                 }
                 // A receipt means verified provider read-back, not a new cloud revision.
+                val uri = directory.findFile(name)?.uri ?: continue
                 val sink = object : OutputStream() {
                     override fun write(b: Int) = Unit
                     override fun write(b: ByteArray, off: Int, len: Int) = Unit

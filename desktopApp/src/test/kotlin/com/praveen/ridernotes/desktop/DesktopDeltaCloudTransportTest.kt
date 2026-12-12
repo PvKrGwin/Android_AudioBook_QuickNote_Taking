@@ -822,6 +822,104 @@ class DesktopDeltaCloudTransportTest {
     }
 
     @Test
+    fun incompleteMirrorKeepsItsPreviousCheckpointAndRetriesFromTheLatestPrimary() {
+        val root = createTempDirectory("rider-mirror-retry-").toFile()
+        try {
+            val primary = File(root, "primary").apply { mkdirs() }
+            val secondary = File(root, "secondary").apply { mkdirs() }
+            val primaryZip = emptyCheckpoint(primary)
+            val secondaryZip = emptyCheckpoint(secondary)
+            ZipOutputStream(secondaryZip.outputStream()).use {
+                it.entry("library.json", """{"version":2,"groups":[],"items":[],"placements":[]}""")
+                it.entry("recordings/previous.json", """{"recordedAtEpochMs":1,"title":"Previous"}""")
+                it.entry("recordings/previous.wav", "Previous audio")
+            }
+            val oldSecondary = BackupImporter.import(secondaryZip)
+            DesktopDeltaCloudTransport.publish(
+                oldSecondary, DesktopDeltaJournal.reconcile(oldSecondary),
+                SyncManifestCodec.next(oldSecondary.syncManifest), null
+            )
+            val oldHead = BackupPublisher.remoteManifestFor(secondaryZip)
+            val oldCheckpointHash = sha256(secondaryZip)
+            val secondaryIndex = File(secondary, DesktopDeltaCloudTransport.INDEX_FILE)
+            val oldIndexHash = sha256(secondaryIndex)
+            val first = BackupEditor.addTypedMediaNote(
+                BackupImporter.import(primaryZip),
+                CapturedMedia("Standalone", null, "First", null, null), "First note"
+            )
+            val firstManifest = SyncManifestCodec.next(first.syncManifest)
+            val incomplete = DesktopDeltaCloudTransport.publish(
+                first, DesktopDeltaJournal.reconcile(first), firstManifest, secondaryZip,
+                providerInSync = { file -> file.parentFile?.parentFile != secondary }
+            )
+            assertEquals(firstManifest.revisionId, BackupPublisher.remoteManifestFor(primaryZip)?.revisionId)
+            assertFalse(incomplete.secondaryMirrored)
+            assertNotNull(incomplete.secondaryError)
+            assertEquals(oldCheckpointHash, sha256(secondaryZip))
+            assertEquals(oldIndexHash, sha256(secondaryIndex))
+            assertEquals(oldHead, BackupPublisher.remoteManifestFor(secondaryZip))
+            assertEquals("Previous", BackupImporter.import(secondaryZip).notes.single().title)
+
+            val latest = BackupEditor.addTypedMediaNote(
+                BackupImporter.import(primaryZip),
+                CapturedMedia("Standalone", null, "Latest", null, null), "Latest note"
+            )
+            DesktopDeltaCloudTransport.publish(
+                latest, DesktopDeltaJournal.reconcile(latest), SyncManifestCodec.next(latest.syncManifest), null
+            )
+            val latestHead = assertNotNull(BackupPublisher.remoteManifestFor(primaryZip))
+            val repaired = DesktopDeltaCloudTransport.publish(
+                latest, DesktopDeltaCloudTransport.publishedEntries(primary, latestHead),
+                latestHead, secondaryZip, primaryAlreadyCurrent = true
+            )
+            assertTrue(repaired.secondaryMirrored, repaired.secondaryError)
+            assertEquals(latestHead, BackupPublisher.remoteManifestFor(primaryZip))
+            assertEquals(latestHead, BackupPublisher.remoteManifestFor(secondaryZip))
+            assertEquals(
+                setOf("First note", "Latest note"),
+                BackupImporter.import(secondaryZip).notes.map { it.typedNote }.toSet()
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun refusesToWriteOverCloudOneMidPublication() {
+        val root = createTempDirectory("rider-primary-publication-").toFile()
+        try {
+            val zip = emptyCheckpoint(root)
+            val initial = BackupImporter.import(zip)
+            fun publish(snapshot: BackupSnapshot) = DesktopDeltaCloudTransport.publish(
+                snapshot, DesktopDeltaJournal.reconcile(snapshot), SyncManifestCodec.next(snapshot.syncManifest), null
+            )
+            publish(initial)
+            val working = BackupEditor.addTypedMediaNote(
+                BackupImporter.import(zip),
+                CapturedMedia("Standalone", null, "Pending", null, null), "Locally saved"
+            )
+            val state = File(root, SyncManifestCodec.SIBLING_FILE_NAME)
+            val previous = File(root, "RiderNotes-previous-test-1")
+            assertTrue(state.renameTo(previous))
+            assertFailsWith<IllegalStateException> { publish(working) }
+            assertFailsWith<IllegalStateException> { BackupImporter.import(zip) }
+            assertFalse(state.exists())
+            assertTrue(previous.renameTo(state))
+
+            val oldHead = BackupPublisher.remoteManifestFor(zip)
+            val index = File(root, DesktopDeltaCloudTransport.INDEX_FILE)
+            index.appendText(" ")
+            val unpairedIndexHash = sha256(index)
+            assertFailsWith<IllegalStateException> { publish(working) }
+            assertEquals(oldHead, BackupPublisher.remoteManifestFor(zip))
+            assertEquals(unpairedIndexHash, sha256(index))
+            assertEquals("Locally saved", BackupImporter.reload(working).notes.single().typedNote)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun distinctPeerRequestsInBothCloudsRestoreExactObjectsWithoutChangingRevisions() {
         val temp = createTempDirectory("rider-two-cloud-repair-").toFile()
         try {

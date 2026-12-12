@@ -135,7 +135,10 @@ object PendingDeviceSignals {
     @Synchronized
     fun retireAndRelease(context: Context, uri: android.net.Uri, flags: Int) {
         val app = context.applicationContext
-        if (CloudSyncManager.configuredDestinations(app).any { it.second == uri }) return
+        fun folderStillLinked() = CloudSyncManager.configuredDestinations(app).any {
+            sameLinkedCloudFolder(it.second, uri)
+        }
+        if (folderStillLinked()) return
         try {
             val root = DocumentFile.fromTreeUri(app, uri) ?: return
             val self = SyncRevisionStore.deviceId(app)
@@ -143,8 +146,7 @@ object PendingDeviceSignals {
                 readKnown(app, uri.toString()),
                 root.findFile("${PendingDeviceNotice.PREFIX}$self.json")?.let { read(app, it) }?.let { listOf(it) }.orEmpty()
             ).firstOrNull { it.deviceId == self } ?: return
-            if (CloudSyncManager.isNetworkReady(app) &&
-                CloudSyncManager.configuredDestinations(app).none { it.second == uri }) {
+            if (CloudSyncManager.isNetworkReady(app) && !folderStillLinked()) {
                 val retired = PendingDeviceNotice.retire(previous)
                 if (publish(app, root, retired)) {
                     remember(app, uri.toString(), PendingDeviceNotice.mergeKnown(
@@ -155,7 +157,7 @@ object PendingDeviceSignals {
         } catch (_: Exception) {
             // If the former provider is inaccessible, the peer's last report will age.
         } finally {
-            if (CloudSyncManager.configuredDestinations(app).none { it.second == uri }) {
+            if (!folderStillLinked()) {
                 runCatching { app.contentResolver.releasePersistableUriPermission(uri, flags) }
             }
         }

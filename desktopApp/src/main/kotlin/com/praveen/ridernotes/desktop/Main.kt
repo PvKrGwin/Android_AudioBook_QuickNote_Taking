@@ -126,7 +126,7 @@ import javax.swing.JLabel
 import javax.swing.SwingConstants
 import javax.swing.filechooser.FileNameExtensionFilter
 
-private enum class DesktopCloudDestination(val label: String) {
+internal enum class DesktopCloudDestination(val label: String) {
     PRIMARY("Cloud 1 (primary)"),
     SECONDARY("Cloud 2 (secondary mirror)")
 }
@@ -273,6 +273,7 @@ private fun RiderNotesDesktopApp(
     val noteRecorder = remember { DesktopAudioRecorder() }
     var recordingMediaNote by remember { mutableStateOf(false) }
     var capturedAudio by remember { mutableStateOf<File?>(null) }
+    var pendingTopicRecordings by remember { mutableStateOf(emptyMap<String, Pair<String, File>>()) }
     var mediaNoteError by remember { mutableStateOf<String?>(null) }
     var lastSavedNoteLocation by remember { mutableStateOf<String?>(null) }
     var deferredMediaNoteRequest by remember { mutableStateOf(false) }
@@ -369,7 +370,7 @@ private fun RiderNotesDesktopApp(
             retryCleanupAt = System.currentTimeMillis() + 60_000
             return
         }
-        if (dirty) {
+        if (dirty || pendingOfflineSnapshot != null) {
             storageStatus = "Upload pending changes before freeing up media. Local copies are safe."
             return
         }
@@ -381,6 +382,7 @@ private fun RiderNotesDesktopApp(
                         starting,
                         mayRemove = {
                             storageSettings.enabled && snapshot?.extractedRoot == starting.extractedRoot && !dirty &&
+                                pendingOfflineSnapshot == null && fullCloudNames().isEmpty() &&
                                 !DesktopWriteGate.readOnly && DesktopBattery.lowPercent() == null
                         },
                         activeFile = { audioPlayer.state.file.takeIf { audioPlayer.state.playing } },
@@ -610,7 +612,7 @@ private fun RiderNotesDesktopApp(
             syncSucceeded = false
             if (secondaryUploadStatus.state != DesktopDestinationSyncState.STORAGE_FULL) {
                 DesktopDeviceIdentity.rememberSecondaryCloudStatus(
-                    DesktopDestinationSyncState.PENDING,
+                    DesktopDestinationSyncState.FAILED,
                     "Mirror paused for low battery. Connect a charger, then retry."
                 )
                 secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
@@ -694,6 +696,7 @@ private fun RiderNotesDesktopApp(
     }
 
     fun openBackup(zip: File) {
+        val sameBackup = DesktopDeviceIdentity.lastBackupPath()?.let(::File)?.absoluteFile == zip.absoluteFile
         val saved = runCatching { pendingChanges.recover(zip) }.getOrElse { error ->
             status = "Pending PC changes could not be reopened: ${error.message}. The local files were kept."
             showBackupStatus = true
@@ -722,11 +725,16 @@ private fun RiderNotesDesktopApp(
         showOfflineEditWarning = false
         showMediaNoteDialog = false
         DesktopDeviceIdentity.rememberBackupPath(zip.absolutePath)
-        DesktopDeviceIdentity.rememberPrimaryCloudStatus(
-            DesktopDestinationSyncState.PENDING, "Recovered local PC changes are waiting for Sync now"
-        )
+        if (!sameBackup || !primaryUploadStatus.state.failed) {
+            val interrupted = sameBackup && primaryUploadStatus.state == DesktopDestinationSyncState.SYNCING
+            DesktopDeviceIdentity.rememberPrimaryCloudStatus(
+                if (interrupted) DesktopDestinationSyncState.FAILED else DesktopDestinationSyncState.PENDING,
+                if (interrupted) "An interrupted upload will be retried from the recovered PC changes"
+                else "Recovered local PC changes are waiting for Sync now"
+            )
+        }
         primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
-        if (secondaryZipPath != null) {
+        if (secondaryZipPath != null && (!sameBackup || !secondaryUploadStatus.state.failed)) {
             DesktopDeviceIdentity.rememberSecondaryCloudStatus(
                 DesktopDestinationSyncState.PENDING, "Waiting for recovered PC changes to sync to Cloud 1"
             )
@@ -795,12 +803,14 @@ private fun RiderNotesDesktopApp(
         secondaryRetryOnly = false
         syncSucceeded = false
         val persistenceError = rememberPending(working, changedAt)
-        DesktopDeviceIdentity.rememberPrimaryCloudStatus(
-            DesktopDestinationSyncState.PENDING,
-            "Local PC changes are waiting for Sync now"
-        )
-        primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
-        if (secondaryZipPath != null) {
+        if (!primaryUploadStatus.state.failed) {
+            DesktopDeviceIdentity.rememberPrimaryCloudStatus(
+                DesktopDestinationSyncState.PENDING,
+                "Local PC changes are waiting for Sync now"
+            )
+            primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
+        }
+        if (secondaryZipPath != null && !secondaryUploadStatus.state.failed) {
             DesktopDeviceIdentity.rememberSecondaryCloudStatus(
                 DesktopDestinationSyncState.PENDING,
                 "Local PC changes are waiting for Sync now"
@@ -839,15 +849,15 @@ private fun RiderNotesDesktopApp(
         showSyncPrompt = true
     }
 
-    fun publishNow(forceAgainstRemote: SyncManifest? = null, reviewedCloudVersion: Boolean = false) {
+    fun publishNow(
+        forceAgainstRemote: SyncManifest? = null,
+        reviewedCloudVersion: Boolean = false,
+        backgroundRetry: Boolean = false
+    ) {
         val current = snapshot ?: return
         if (DesktopBattery.lowPercent() != null) {
             status = "Sync paused for low battery. Your changes are saved locally. Connect a charger, then retry."
-            tray.notify("Rider Notes low battery", status)
-            return
-        }
-        if (!current.sourceZip.isFile) {
-            status = "Reconnect the backup folder to sync. Your local changes are still available."
+            if (!backgroundRetry) tray.notify("Rider Notes low battery", status)
             return
         }
         if (!reviewedCloudVersion) {
@@ -860,6 +870,25 @@ private fun RiderNotesDesktopApp(
             }
         }
         val retryingSecondaryOnly = secondaryRetryOnly && forceAgainstRemote == null
+        val disconnected = when {
+            !current.sourceZip.isFile -> "Reconnect the backup folder to sync."
+            !DesktopSyncMonitor.isOnline() -> "The PC is offline. Reconnect to sync."
+            else -> null
+        }
+        if (disconnected != null) {
+            if (retryingSecondaryOnly) {
+                if (secondaryUploadStatus.state != DesktopDestinationSyncState.STORAGE_FULL) {
+                    DesktopDeviceIdentity.rememberSecondaryCloudStatus(DesktopDestinationSyncState.FAILED, disconnected)
+                    secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+                }
+            } else if (primaryUploadStatus.state != DesktopDestinationSyncState.STORAGE_FULL) {
+                DesktopDeviceIdentity.rememberPrimaryCloudStatus(DesktopDestinationSyncState.FAILED, disconnected)
+                primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
+            }
+            showBackupStatus = true
+            status = "$disconnected Your local changes are still available."
+            return
+        }
         DesktopDeviceIdentity.rememberPrimaryCloudStatus(
             if (retryingSecondaryOnly) {
                 DesktopDestinationSyncState.COMPLETED
@@ -946,11 +975,13 @@ private fun RiderNotesDesktopApp(
                     status += ". The old pending marker could not be cleared: ${markerError.message}"
                 }
                 syncObservation = DesktopSyncMonitor.inspect(published)
-                tray.notify(
-                    if (result.secondaryError == null) "Rider Notes cloud folder updated"
-                    else "Rider Notes sync incomplete",
-                    status
-                )
+                if (!backgroundRetry || result.secondaryError == null || result.primaryUpdated) {
+                    tray.notify(
+                        if (result.secondaryError == null) "Rider Notes cloud folder updated"
+                        else "Rider Notes sync incomplete",
+                        status
+                    )
+                }
                 if (syncSucceeded && markerError == null) DesktopInteractionSounds.playSyncComplete()
                 if (deferredMediaNoteRequest) {
                     deferredMediaNoteRequest = false
@@ -960,23 +991,32 @@ private fun RiderNotesDesktopApp(
             }
             .onFailure { error ->
                 val storageFull = CloudStorageFailure.isQuotaExceeded(error)
-                DesktopDeviceIdentity.rememberPrimaryCloudStatus(
-                    desktopUploadFailureState(storageFull),
-                    CloudStorageFailure.message(error)
-                )
-                primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
-                if (secondaryZipPath != null && secondaryUploadStatus.state != DesktopDestinationSyncState.STORAGE_FULL) {
+                if (retryingSecondaryOnly) {
                     DesktopDeviceIdentity.rememberSecondaryCloudStatus(
-                        DesktopDestinationSyncState.PENDING,
-                        "Not attempted because Cloud 1 did not complete"
+                        desktopUploadFailureState(storageFull), CloudStorageFailure.message(error)
                     )
                     secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+                } else {
+                    DesktopDeviceIdentity.rememberPrimaryCloudStatus(
+                        desktopUploadFailureState(storageFull), CloudStorageFailure.message(error)
+                    )
+                    primaryUploadStatus = DesktopDeviceIdentity.primaryCloudStatus()
+                    if (secondaryZipPath != null && !secondaryUploadStatus.state.failed) {
+                        DesktopDeviceIdentity.rememberSecondaryCloudStatus(
+                            DesktopDestinationSyncState.PENDING,
+                            "Waiting for Cloud 1 to complete"
+                        )
+                        secondaryUploadStatus = DesktopDeviceIdentity.secondaryCloudStatus()
+                    }
                 }
                 showBackupStatus = true
-                status = if (storageFull) {
-                    "Cloud 1 storage is full. ${CloudStorageFailure.resolution}"
-                } else "Sync stopped safely: ${CloudStorageFailure.message(error)}"
-                tray.notify("Rider Notes sync incomplete", status)
+                status = when {
+                    retryingSecondaryOnly && storageFull -> "Cloud 2 storage is full. ${CloudStorageFailure.resolution}"
+                    storageFull -> "Cloud 1 storage is full. ${CloudStorageFailure.resolution}"
+                    retryingSecondaryOnly -> "Cloud 2 could not be updated: ${CloudStorageFailure.message(error)}"
+                    else -> "Sync stopped safely: ${CloudStorageFailure.message(error)}"
+                }
+                if (!backgroundRetry) tray.notify("Rider Notes sync incomplete", status)
             }
     }
 
@@ -989,10 +1029,10 @@ private fun RiderNotesDesktopApp(
                 ?: DesktopDeviceIdentity.lastBackupPath()
         }
         val duplicatesOtherCloud = runCatching {
-            otherPath?.let(::File)?.canonicalFile == absolute.canonicalFile
+            otherPath?.let(::File)?.canonicalFile?.parentFile == absolute.canonicalFile.parentFile
         }.getOrDefault(false)
         if (duplicatesOtherCloud) {
-            status = "Cloud 1 and Cloud 2 must use different ZIP locations."
+            status = "Cloud 1 and Cloud 2 must use separate folders."
             return
         }
         if (destination == DesktopCloudDestination.SECONDARY) {
@@ -1083,19 +1123,26 @@ private fun RiderNotesDesktopApp(
         showMediaNoteDialog = true
     }
 
+    fun finishMediaRecording() {
+        val result = noteRecorder.stop()
+        recordingMediaNote = false
+        result.audio?.let { audio ->
+            capturedAudio?.takeIf { it != audio }?.delete()
+            capturedAudio = audio
+        }
+        mediaNoteError = result.notice()
+    }
+
     fun holdMediaDraft() {
         if (!showMediaNoteDialog) return
-        if (recordingMediaNote) {
-            capturedAudio = noteRecorder.stop()
-            recordingMediaNote = false
-        }
+        if (recordingMediaNote) finishMediaRecording()
         deferredMediaNoteRequest = true
         showMediaNoteDialog = false
     }
 
     fun closeMediaNote() {
         val stopped = noteRecorder.stop()
-        stopped?.delete()
+        stopped.audio?.delete()
         recordingMediaNote = false
         capturedAudio?.delete()
         capturedAudio = null
@@ -1137,6 +1184,17 @@ private fun RiderNotesDesktopApp(
             val note = updated.notes.singleOrNull { it.id !in knownIds }
                 ?: error("The new note could not be found.")
             markChanged(updated)
+            val savedToWorkingCopy = snapshot?.notes?.any { it.id == note.id } == true
+            val awaitingOfflineConfirmation = pendingOfflineSnapshot?.notes?.any { it.id == note.id } == true
+            if (!savedToWorkingCopy && !awaitingOfflineConfirmation) {
+                mediaNoteError = audio?.let { "$status Audio is still at ${it.absolutePath}" } ?: status
+                return@runCatching
+            }
+            if (audio != null && status.startsWith("Could not save restart recovery")) {
+                // Keep the original in case the working copy cannot be reopened after a restart.
+                capturedAudio = null
+                status += " Original audio is still at ${audio.absolutePath}"
+            }
             lastSavedNoteLocation = "${note.sourceApp} › ${note.title}"
             if (snapshot?.notes?.any { it.id == note.id } == true && dirty && !showCloudChangeDialog &&
                 !status.startsWith("Could not save restart recovery")
@@ -1150,17 +1208,15 @@ private fun RiderNotesDesktopApp(
             closeMediaNote()
         }.onFailure {
             DeviceStorageAlerts.report(it)
-            mediaNoteError = it.message ?: "Could not save this note."
+            val problem = it.message ?: "Could not save this note."
+            mediaNoteError = audio?.let { "$problem Audio is still at ${it.absolutePath}" } ?: problem
         }
     }
 
     LaunchedEffect(recordingMediaNote) {
         while (recordingMediaNote) {
             if (noteRecorder.shouldStop()) {
-                capturedAudio = noteRecorder.stop()
-                recordingMediaNote = false
-                if (capturedAudio != null) DeviceStorageAlerts.show(DeviceStorage.recordingStopped)
-                else mediaNoteError = "Recording stopped before audio could be saved."
+                finishMediaRecording()
                 break
             }
             delay(500)
@@ -1178,6 +1234,7 @@ private fun RiderNotesDesktopApp(
     }
 
     LaunchedEffect(snapshot?.sourceZip?.absolutePath) {
+        val retries = DesktopSyncRetry()
         while (true) {
             delay(4_000)
             val current = snapshot ?: continue
@@ -1188,6 +1245,21 @@ private fun RiderNotesDesktopApp(
                 holdMediaDraft()
                 showCloudChangeDialog = true
                 tray.notify("New Rider Notes backup", observation.message)
+            }
+            val retryDestination = when {
+                !dirty -> null
+                !secondaryRetryOnly && primaryUploadStatus.state.failed -> DesktopCloudDestination.PRIMARY
+                secondaryRetryOnly && secondaryZipPath != null && automaticCloud2MirrorEnabled &&
+                    secondaryUploadStatus.state.failed -> DesktopCloudDestination.SECONDARY
+                else -> null
+            }
+            val canRetry = observation.health != DesktopSyncHealth.OFFLINE_UNVERIFIED &&
+                observation.health != DesktopSyncHealth.NEW_CLOUD_VERSION && current.sourceZip.isFile &&
+                !showCloudChangeDialog && !showOfflineEditWarning && !showMediaNoteDialog &&
+                !recordingMediaNote && !storageBusy && DesktopBattery.lowPercent() == null
+            if (retries.ready(retryDestination, canRetry, System.nanoTime() / 1_000_000L)) {
+                publishNow(backgroundRetry = true)
+                continue
             }
             if (observation.health != DesktopSyncHealth.OFFLINE_UNVERIFIED && !storageBusy) {
                 val secondary = secondaryZipPath?.let(::File)
@@ -1367,11 +1439,12 @@ private fun RiderNotesDesktopApp(
     }
 
     if (showCloudChangeDialog) {
+        val hasLocalChanges = dirty && !secondaryRetryOnly
         val observation = syncObservation
         val localRevision = snapshot?.syncManifest
-        val localDevice = if (dirty) DesktopDeviceIdentity.name()
+        val localDevice = if (hasLocalChanges) DesktopDeviceIdentity.name()
             else localRevision?.deviceName ?: DesktopDeviceIdentity.name()
-        val localTime = localChangedAt ?: localRevision?.modifiedAtEpochMs
+        val localTime = localChangedAt?.takeIf { hasLocalChanges } ?: localRevision?.modifiedAtEpochMs
         val cloudRevision = observation?.remoteRevision
         var showIncoming by remember(cloudRevision?.revisionId) { mutableStateOf(false) }
         var incoming by remember(cloudRevision?.revisionId) { mutableStateOf<DesktopChangeSummary?>(null) }
@@ -1419,9 +1492,9 @@ private fun RiderNotesDesktopApp(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        if (dirty && baseSnapshot != null) {
+                        if (hasLocalChanges && baseSnapshot != null) {
                             "This PC and the cloud both contain changes. Merge both is recommended and keeps independently created notes and Topic points."
-                        } else if (dirty) {
+                        } else if (hasLocalChanges) {
                             "Your local changes were recovered. The original comparison copy is unavailable. You can explicitly choose which version to use."
                         } else {
                             "${observation?.message.orEmpty()}. Reload it before continuing so this PC shows the latest notes."
@@ -1444,10 +1517,10 @@ private fun RiderNotesDesktopApp(
                 }
             },
             confirmButton = {
-                TextButton(enabled = !dirty || baseSnapshot != null, onClick = {
+                TextButton(enabled = !hasLocalChanges || baseSnapshot != null, onClick = {
                     val current = snapshot
                     val base = baseSnapshot
-                    if (dirty && current != null && base != null) {
+                    if (hasLocalChanges && current != null && base != null) {
                         runCatching {
                             val cloud = BackupImporter.import(current.sourceZip)
                             check(cloudRevision == null || cloud.syncManifest?.revisionId == cloudRevision.revisionId) {
@@ -1480,11 +1553,11 @@ private fun RiderNotesDesktopApp(
                             status = "Cloud copy loaded — continue the note for the paused media"
                         }
                     }
-                }) { Text(if (dirty) "Merge both (recommended)" else "Reload cloud version") }
+                }) { Text(if (hasLocalChanges) "Merge both (recommended)" else "Reload cloud version") }
             },
             dismissButton = {
                 Row {
-                    if (dirty) {
+                    if (hasLocalChanges) {
                         TextButton(onClick = {
                             snapshot?.sourceZip?.takeIf(File::isFile)?.let { loadCloudOneAndMirror(it, discardPending = true) }
                             showCloudChangeDialog = false
@@ -1572,26 +1645,15 @@ private fun RiderNotesDesktopApp(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(enabled = !cloudWriteLocked || recordingMediaNote, playSound = false, onClick = {
                             if (recordingMediaNote) {
-                                capturedAudio = noteRecorder.stop()
-                                recordingMediaNote = false
+                                finishMediaRecording()
                                 Toolkit.getDefaultToolkit().beep()
                             } else {
-                                if (DesktopBattery.lowPercent() != null) {
-                                    mediaNoteError = DesktopBattery.recordingBlocked
-                                    return@OutlinedButton
-                                }
-                                var temporary: File? = null
                                 runCatching {
-                                    val file = File.createTempFile("rider-note-", ".wav").also { temporary = it }
-                                    Toolkit.getDefaultToolkit().beep()
-                                    noteRecorder.start(file)
+                                    noteRecorder.start(topic = false) { Toolkit.getDefaultToolkit().beep() }
                                 }.onSuccess {
-                                    capturedAudio?.delete()
-                                    capturedAudio = null
                                     recordingMediaNote = true
                                     mediaNoteError = null
                                 }.onFailure {
-                                    temporary?.delete()
                                     DeviceStorageAlerts.report(it)
                                     mediaNoteError = it.message ?: "Microphone unavailable."
                                 }
@@ -1601,7 +1663,7 @@ private fun RiderNotesDesktopApp(
                         }
                     }
                     if (recordingMediaNote) Text("Recording microphone…", color = MaterialTheme.colorScheme.error)
-                    if (capturedAudio != null) Text("Audio captured. Save note to keep it.")
+                    if (capturedAudio != null && !recordingMediaNote) Text("Audio captured. Save note to add it to your Notes.")
                     OutlinedTextField(mediaTitle, { mediaTitle = it }, Modifier.fillMaxWidth(),
                         label = { Text("Book, course or video title") })
                     OutlinedTextField(mediaNoteText, { mediaNoteText = it }, Modifier.fillMaxWidth(),
@@ -2078,10 +2140,16 @@ private fun RiderNotesDesktopApp(
                     onRequestedNoteShown = { jump -> if (requestedNote == jump) requestedNote = null }
                 )
             } else if (selectedTab == 1) {
+                val sourcePath = loaded.sourceZip.absolutePath
                 ReadingTextScale(readingPreferences.settings.topicsZoom.factor) {
                     TopicsScreen(
                         loaded, ::markChanged, audioPlayer, searchQuery,
                         onSearchQueryChange = { searchQuery = it },
+                        pendingTopicAudio = pendingTopicRecordings[sourcePath],
+                        onPendingTopicAudio = { draft ->
+                            pendingTopicRecordings = if (draft == null) pendingTopicRecordings - sourcePath
+                            else pendingTopicRecordings + (sourcePath to draft)
+                        },
                         onWarning = {
                             status = it
                             tray.notify("Rider Notes", it)
@@ -2881,6 +2949,8 @@ private fun TopicsScreen(
     audioPlayer: DesktopAudioPlayer,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
+    pendingTopicAudio: Pair<String, File>?,
+    onPendingTopicAudio: (Pair<String, File>?) -> Unit,
     onWarning: (String) -> Unit,
     onGoToOriginalNote: (DesktopNote) -> Unit,
     requestedPointId: String?,
@@ -2944,19 +3014,29 @@ private fun TopicsScreen(
     var showTopicTools by remember { mutableStateOf(false) }
     var sidebarWidth by remember { mutableStateOf(reading.topicsSidebar) }
     LaunchedEffect(sidebarWidth) { delay(300); readingPreferences.update { it.copy(topicsSidebar = sidebarWidth) } }
-    val recorder = remember { DesktopAudioRecorder() }
-    DisposableEffect(recorder) { onDispose { recorder.stop() } }
-    var recording by remember { mutableStateOf(false) }
-    var recordingGroup by remember { mutableStateOf<String?>(null) }
-    var pendingTopicAudio by remember { mutableStateOf<Pair<String, File>?>(null) }
+    val recorder = remember(snapshot.sourceZip.absolutePath) { DesktopAudioRecorder() }
+    var recording by remember(recorder) { mutableStateOf(false) }
+    var recordingGroup by remember(recorder) { mutableStateOf<String?>(null) }
+    DisposableEffect(recorder) {
+        onDispose {
+            if (recording) {
+                val result = recorder.stop()
+                val audio = result.audio
+                val groupId = recordingGroup
+                if (audio != null && groupId != null) onPendingTopicAudio(groupId to audio)
+                val notice = result.notice() ?: audio?.let { "Topic recording saved locally at ${it.absolutePath}" }
+                notice?.let(onWarning)
+            }
+        }
+    }
 
-    fun saveTopicAudio() {
-        val (groupId, audio) = pendingTopicAudio ?: return
+    fun saveTopicAudio(draft: Pair<String, File>? = pendingTopicAudio) {
+        val (groupId, audio) = draft ?: return
         runCatching { BackupEditor.addAttachment(snapshot, groupId, audio) }
             .onSuccess { updated ->
                 if (updated !== snapshot) {
                     onChanged(updated)
-                    pendingTopicAudio = null
+                    onPendingTopicAudio(null)
                 }
             }.onFailure {
                 DeviceStorageAlerts.report(it)
@@ -2964,24 +3044,29 @@ private fun TopicsScreen(
             }
     }
 
-    fun finishTopicRecording(storageStop: Boolean = false) {
-        val audio = recorder.stop()
+    fun finishTopicRecording() {
+        val result = recorder.stop()
+        val audio = result.audio
         recording = false
         val groupId = recordingGroup
         recordingGroup = null
         if (audio != null && groupId != null) {
-            pendingTopicAudio = groupId to audio
-            if (storageStop) DeviceStorageAlerts.show(DeviceStorage.recordingStopped + " Use Retry saving recording to attach it.")
-            else saveTopicAudio()
-        } else if (storageStop) {
-            onWarning("Recording stopped before audio could be saved.")
+            onPendingTopicAudio(groupId to audio)
+            val notice = result.notice()
+            if (notice != null) {
+                onWarning("$notice Use Retry saving recording to attach it.")
+            } else {
+                saveTopicAudio(groupId to audio)
+            }
+        } else {
+            result.notice()?.let(onWarning)
         }
     }
 
     LaunchedEffect(recording) {
         while (recording) {
             if (recorder.shouldStop()) {
-                finishTopicRecording(storageStop = true)
+                finishTopicRecording()
                 break
             }
             delay(500)
@@ -3626,7 +3711,7 @@ private fun TopicsScreen(
                     Button(onClick = { finishTopicRecording() }, playSound = false) { Text("■ Stop recording") }
                 }
                 if (pendingTopicAudio != null) {
-                    TextButton(onClick = ::saveTopicAudio) { Text("Retry saving recording") }
+                    TextButton(onClick = { saveTopicAudio() }) { Text("Retry saving recording") }
                 }
             }
             if (showTopicTools) BoxWithConstraints(Modifier.fillMaxWidth()) {
