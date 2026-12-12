@@ -97,8 +97,12 @@ internal class HandsFreeMicrophone(
                 "The phone microphone could not start."
             }
             readMicrophone(manager, audio, phoneMic, effects)
+        } catch (error: LinkageError) {
+            android.util.Log.e("RiderHandsFree", "Native recognition initialization failed", error)
+            failure = "Recognition native library error: ${error.javaClass.simpleName}: ${error.message}"
         } catch (error: Exception) {
-            failure = error.message ?: "Hands-free microphone stopped."
+            android.util.Log.e("RiderHandsFree", "Hands-free capture failed", error)
+            failure = "Hands-free error: ${error.javaClass.simpleName}: ${error.message ?: "Unknown error"}"
         } finally {
             synchronized(lock) { input = null }
             recorder?.let { audio ->
