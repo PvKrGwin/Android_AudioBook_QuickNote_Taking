@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.SystemClock
 import android.os.Build
 
@@ -53,6 +54,7 @@ internal class HandsFreeMicrophone(
     private fun capture() {
         var recorder: AudioRecord? = null
         var echoCanceler: AcousticEchoCanceler? = null
+        var noiseSuppressor: NoiseSuppressor? = null
         var failure: String? = null
         try {
             if (closing) return
@@ -65,7 +67,7 @@ internal class HandsFreeMicrophone(
             )
             check(minimumBuffer > 0) { "The phone microphone does not support hands-free audio." }
             val audio = AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setSampleRate(SAMPLE_RATE)
@@ -83,6 +85,9 @@ internal class HandsFreeMicrophone(
                 if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(audio.audioSessionId) else null
             }.getOrNull()
             runCatching { echoCanceler?.setEnabled(true) }
+            noiseSuppressor = runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(audio.audioSessionId) else null }.getOrNull()
+            runCatching { noiseSuppressor?.setEnabled(true) }
+            val effects = " · communication source · AEC " + (runCatching { echoCanceler?.enabled == true }.getOrDefault(false)) + " · NS " + (runCatching { noiseSuppressor?.enabled == true }.getOrDefault(false))
             synchronized(lock) {
                 if (closing) return
                 input = audio
@@ -91,7 +96,7 @@ internal class HandsFreeMicrophone(
             check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                 "The phone microphone could not start."
             }
-            readMicrophone(manager, audio, phoneMic)
+            readMicrophone(manager, audio, phoneMic, effects)
         } catch (error: Exception) {
             failure = error.message ?: "Hands-free microphone stopped."
         } finally {
@@ -100,6 +105,7 @@ internal class HandsFreeMicrophone(
                 synchronized(audio) {
                     stopInput(audio)
                     runCatching { echoCanceler?.release() }
+                    runCatching { noiseSuppressor?.release() }
                     runCatching { audio.release() }
                 }
             }
@@ -144,7 +150,7 @@ internal class HandsFreeMicrophone(
         audio.setPreferredDevice(phoneMic)
     }
 
-    private fun readMicrophone(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo) {
+    private fun readMicrophone(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo, effects: String) {
         val samples = ShortArray(CHUNK_SAMPLES)
         var routeDeadline = SystemClock.elapsedRealtime() + ROUTE_TIMEOUT_MS
         var ready = false
@@ -175,9 +181,9 @@ internal class HandsFreeMicrophone(
             }
             if (route.id != lastRouteId) {
                 lastRouteId = route.id
-                onRoute(if (isBluetooth(route)) "Bluetooth mic: " + route.productName
+                onRoute((if (isBluetooth(route)) "Bluetooth mic: " + route.productName
                     else if (route.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) "Phone mic"
-                    else "Microphone: " + route.productName)
+                    else "Microphone: " + route.productName) + effects)
             }
             if (!ready) {
                 ready = true
