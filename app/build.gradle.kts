@@ -148,6 +148,8 @@ android {
         "**/libsherpa-onnx-cxx-api.so",
     )
 
+    packaging.jniLibs.pickFirsts += setOf("**/libonnxruntime.so", "**/libc++_shared.so")
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -164,6 +166,7 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
+    implementation("com.github.msnilsen:openwakeword-android:0.1.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.work.runtime)
