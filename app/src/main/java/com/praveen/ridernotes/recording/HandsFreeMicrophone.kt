@@ -9,6 +9,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.os.SystemClock
+import android.os.Build
 
 /** Provides idle command audio without storing it. Callbacks run on the reader thread. */
 internal class HandsFreeMicrophone(
@@ -16,7 +17,8 @@ internal class HandsFreeMicrophone(
     private val onPcm: (ShortArray, Int) -> Unit,
     private val onReady: () -> Unit,
     private val onFailure: (String) -> Unit,
-    private val onClosed: () -> Unit
+    private val onClosed: () -> Unit,
+    private val onRoute: (String) -> Unit = {}
 ) : AutoCloseable {
     private val lock = Any()
 
@@ -24,6 +26,8 @@ internal class HandsFreeMicrophone(
     private var closing = false
     private var started = false
     private var input: AudioRecord? = null
+    private var communicationRouteRequested = false
+    private var selectedBluetoothId: Int? = null
 
     fun start() {
         synchronized(lock) {
@@ -73,7 +77,7 @@ internal class HandsFreeMicrophone(
                 .build()
             recorder = audio
             check(audio.state == AudioRecord.STATE_INITIALIZED) { "The phone microphone could not initialize." }
-            audio.setPreferredDevice(phoneMic)
+            selectInput(manager, audio, phoneMic)
             // Some devices provide speaker echo cancellation for this capture session.
             echoCanceler = runCatching {
                 if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(audio.audioSessionId) else null
@@ -87,7 +91,7 @@ internal class HandsFreeMicrophone(
             check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                 "The phone microphone could not start."
             }
-            readPhoneMicrophone(audio)
+            readMicrophone(manager, audio, phoneMic)
         } catch (error: Exception) {
             failure = error.message ?: "Hands-free microphone stopped."
         } finally {
@@ -99,6 +103,7 @@ internal class HandsFreeMicrophone(
                     runCatching { audio.release() }
                 }
             }
+            releaseRoute(context.getSystemService(AudioManager::class.java))
             try {
                 if (!closing) failure?.let(onFailure)
             } finally {
@@ -107,27 +112,76 @@ internal class HandsFreeMicrophone(
         }
     }
 
-    private fun readPhoneMicrophone(audio: AudioRecord) {
+    private fun bluetoothInput(manager: AudioManager): AudioDeviceInfo? =
+        manager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+            it.isSource && isBluetooth(it)
+        }
+
+    private fun isBluetooth(device: AudioDeviceInfo): Boolean =
+        device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && device.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+
+    private fun releaseRoute(manager: AudioManager) {
+        if (communicationRouteRequested && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { manager.clearCommunicationDevice() }
+        }
+        communicationRouteRequested = false
+    }
+
+    private fun selectInput(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo) {
+        val bluetooth = bluetoothInput(manager)
+        selectedBluetoothId = bluetooth?.id
+        releaseRoute(manager)
+        if (bluetooth != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val output = manager.availableCommunicationDevices.firstOrNull { isBluetooth(it) }
+            if (output != null) {
+                communicationRouteRequested = runCatching { manager.setCommunicationDevice(output) }.getOrDefault(false)
+                if (communicationRouteRequested &&
+                    runCatching { audio.setPreferredDevice(bluetooth) }.getOrDefault(false)) return
+                releaseRoute(manager)
+            }
+        }
+        audio.setPreferredDevice(phoneMic)
+    }
+
+    private fun readMicrophone(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo) {
         val samples = ShortArray(CHUNK_SAMPLES)
-        val routeDeadline = SystemClock.elapsedRealtime() + ROUTE_TIMEOUT_MS
+        var routeDeadline = SystemClock.elapsedRealtime() + ROUTE_TIMEOUT_MS
         var ready = false
         var recheckAt = 0L
+        var lastRouteId: Int? = null
         while (!closing) {
             val count = audio.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
             if (closing) return
-            check(count >= 0) { "The phone microphone stopped supplying audio ($count)." }
+            check(count >= 0) { "The microphone stopped supplying audio ($count)." }
             val now = SystemClock.elapsedRealtime()
-            if (!ready || now >= recheckAt) {
-                if (audio.routedDevice?.type != AudioDeviceInfo.TYPE_BUILTIN_MIC) {
-                    check(!ready && now < routeDeadline) { "Hands-free listening requires the built-in phone microphone." }
-                    if (count == 0) SystemClock.sleep(10L)
-                    continue
+            if (now >= recheckAt) {
+                if (bluetoothInput(manager)?.id != selectedBluetoothId) {
+                    selectInput(manager, audio, phoneMic)
+                    routeDeadline = now + ROUTE_TIMEOUT_MS
                 }
-                if (!ready) {
-                    ready = true
-                    onReady()
+                if (communicationRouteRequested && now >= routeDeadline &&
+                    audio.routedDevice?.let { isBluetooth(it) } != true) {
+                    releaseRoute(manager)
+                    audio.setPreferredDevice(phoneMic)
                 }
                 recheckAt = now + ROUTE_RECHECK_MS
+            }
+            val route = audio.routedDevice
+            if (route == null) {
+                check(now < routeDeadline || ready) { "Hands-free microphone route unavailable." }
+                if (count == 0) SystemClock.sleep(10L)
+                continue
+            }
+            if (route.id != lastRouteId) {
+                lastRouteId = route.id
+                onRoute(if (isBluetooth(route)) "Bluetooth mic: " + route.productName
+                    else if (route.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) "Phone mic"
+                    else "Microphone: " + route.productName)
+            }
+            if (!ready) {
+                ready = true
+                onReady()
             }
             if (count > 0) {
                 if (!closing) onPcm(samples, count)
@@ -146,7 +200,7 @@ internal class HandsFreeMicrophone(
     private companion object {
         const val SAMPLE_RATE = 16_000
         const val CHUNK_SAMPLES = 640
-        const val ROUTE_TIMEOUT_MS = 1_000L
+        const val ROUTE_TIMEOUT_MS = 3_000L
         const val ROUTE_RECHECK_MS = 500L
     }
 }
