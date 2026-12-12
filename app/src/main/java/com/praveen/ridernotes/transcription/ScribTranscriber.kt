@@ -60,6 +60,21 @@ object ScribTranscriber {
 
     private val queue = ArrayDeque<QueuedJob>()
     private var activeJob: ActiveJob? = null
+    private var commandLease = false
+
+    @Synchronized
+    internal fun acquireCommandLease(): Boolean {
+        if (commandLease || activeJob != null || queue.isNotEmpty()) return false
+        commandLease = true
+        return true
+    }
+
+    @Synchronized
+    internal fun releaseCommandLease(context: Context) {
+        if (!commandLease) return
+        commandLease = false
+        startNext(context.applicationContext)
+    }
     private var revisionContext: Context? = null
     private val timeoutHandler = Handler(Looper.getMainLooper())
     private var activeTimeout: Runnable? = null
@@ -195,7 +210,7 @@ object ScribTranscriber {
 
     @Synchronized
     private fun startNext(appContext: Context) {
-        if (activeJob != null || queue.isEmpty()) return
+        if (commandLease || activeJob != null || queue.isEmpty()) return
         val queuedJob = queue.removeFirst()
         val audioFile = queuedJob.file
         if (!audioFile.isFile || audioFile.length() <= 0L) {
@@ -464,7 +479,7 @@ object ScribTranscriber {
         return ComponentName(service.serviceInfo.packageName, service.serviceInfo.name)
     }
 
-    private fun approvedComponent(context: Context): ComponentName? {
+    internal fun approvedComponent(context: Context): ComponentName? {
         val flattened = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(PREF_COMPONENT, null)
             ?: return null
