@@ -46,7 +46,7 @@ internal fun HandsFreeListeningSettings(
             Text("Hands-free listening", fontWeight = FontWeight.Bold)
             Text(
                 "Start before locking the phone. The connected Bluetooth headset mic is preferred; otherwise the phone mic checks for commands on this device. " +
-                    "Say “Hey Jarvis”, wait for the beep, then say “Record”. Voice stop during recording still uses Rider Notes Stop."
+                    "Say “Ganesha Notes”, wait for the beep, then say “Record”. Voice stop during recording still uses Ganesha Notes Stop."
             )
             Text(
                 "Listening ends when you stop the session or the battery drops below 15%. " +
@@ -60,7 +60,7 @@ internal fun HandsFreeListeningSettings(
                 options = options.copy(highSensitivity = it)
                 WakeListeningPreferences.write(context, options)
             }
-            Text("For a quiet-room test, leave echo cancellation off. Turn it on before starting when testing against speaker playback. Standard threshold: 0.50; high sensitivity: 0.30.", style = MaterialTheme.typography.bodySmall)
+            Text("For a quiet-room test, leave echo cancellation off. Turn it on before starting when testing against speaker playback. Standard keyword threshold: 0.25; high sensitivity: 0.15.", style = MaterialTheme.typography.bodySmall)
             if (microphoneEnabled) {
                 TactileButton(onClick = { startError = onStart() }, enabled = canStart) {
                     Text("Start hands-free listening")
@@ -121,7 +121,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
             if (expanded) {
                 Text(state.diagnostics ?: "Waiting for microphone samples…")
                 Text("Last command: " + (state.lastCommand ?: "None detected"))
-                Text("Recognition: openWakeWord, on device (no internet required)")
+                Text("Recognition: local Ganesha keyword spotter + Scrib commands")
                 Text("Status: " + (state.message ?: "Starting"))
             }
         }

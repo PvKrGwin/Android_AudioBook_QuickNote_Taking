@@ -10,7 +10,7 @@ import android.media.AudioFocusRequest
 import android.media.ToneGenerator
 import com.praveen.ridernotes.R
 import com.praveen.ridernotes.voice.VoiceCommand
-import com.praveen.ridernotes.voice.OpenWakePcm
+import com.praveen.ridernotes.voice.GaneshaWakePcm
 import com.praveen.ridernotes.voice.WakeListeningPreferences
 import com.praveen.ridernotes.voice.RecentVoiceSamples
 import kotlin.math.sqrt
@@ -48,7 +48,7 @@ internal class HandsFreeCommandCapture(
         .setOnAudioFocusChangeListener { }.build()
     private var focusHeld = false
     private var tone: ToneGenerator? = null
-    private val wakePrompt = RecordingAnnouncement(context)
+    private val wakePrompt = RecordingAnnouncement(context, commandCue = true)
     @Volatile private var wakeCueStatus = "Not triggered yet"
     @Volatile private var commandUntil = 0L
     @Volatile private var commandAfter = 0L
@@ -58,15 +58,17 @@ internal class HandsFreeCommandCapture(
     private var quiet = 0
     private val expiry = Runnable {
         endWindow()
-        if (!paused.get() && !closed.get()) onWakeStatus("Waiting for “Hey Jarvis”.")
+        if (!paused.get() && !closed.get()) onWakeStatus("Waiting for “Ganesha Notes”.")
     }
     private val scribProbe = ScribCommandProbe(context) { text ->
         scribText = text
         if (!closed.get() && !paused.get() && submitted && SystemClock.elapsedRealtime() <= commandUntil) {
-            val command = VoiceCommand.parse("Rider Notes " + text.trim())
-            if (command != null) {
-                endWindow()
-                if (paused.compareAndSet(false, true)) onResult(LockScreenVoiceCommandDetector.Result.Command(command))
+            if (text == "Scrib: decoding…") return@ScribCommandProbe
+            val command = VoiceCommand.parseAfterWake(text)
+            endWindow()
+            if (paused.compareAndSet(false, true)) {
+                if (command != null) onResult(LockScreenVoiceCommandDetector.Result.Command(command))
+                else onResult(LockScreenVoiceCommandDetector.Result.Unclear)
             }
         }
     }
@@ -138,7 +140,7 @@ internal class HandsFreeCommandCapture(
             scribProbe.submit(commandAudio.since(speechStart))
         }
     }
-    private var detector: OpenWakePcm? = null
+    private var detector: GaneshaWakePcm? = null
     private val microphone = HandsFreeMicrophone(
         context,
         onPcm = ::accept,
@@ -149,7 +151,7 @@ internal class HandsFreeCommandCapture(
             postIfOpen { onDiagnostics(label + " · route changed") }
         },
         onReady = {
-            detector = OpenWakePcm(context, wakeOptions.threshold)
+            detector = GaneshaWakePcm(context, wakeOptions.threshold)
             postIfOpen(onReady)
         },
         onFailure = { message -> postIfOpen { onFailure(message) } },
@@ -205,10 +207,9 @@ internal class HandsFreeCommandCapture(
         if (now - lastDiagnosticAt >= 500L && sampleCount > 0) {
             val rms = sqrt(energy / sampleCount.toDouble()) / 32768.0
             val db = (20 * log10(rms.coerceAtLeast(0.000001))).toInt()
-            fun formatScore(value: Float) = String.format(java.util.Locale.US, "%.4f", value)
             val info = "$microphoneLabel\nRMS $db dBFS · PCM peak $peak / 32768 · session peak $sessionPeak\n" +
-                "Hey Jarvis score: ${formatScore(active.score)} · best: ${formatScore(active.peakScore)} · threshold: ${formatScore(active.threshold)}\n" +
-                "Model predictions: ${active.predictionCount} · Mode: ${if (commandUntil == 0L) "Waiting for Hey Jarvis" else "Command window"}\nWake cue: $wakeCueStatus\nScrib: $scribText"
+                "Ganesha keyword spotter · decoded frames: ${active.decodedFrames} · threshold: ${active.threshold}\n" +
+                "Mode: ${if (commandUntil == 0L) "Waiting for Ganesha Notes" else "Command window"}\nWake cue: $wakeCueStatus\nScrib: $scribText"
             postIfOpen { if (!paused.get()) onDiagnostics(info) }
             lastDiagnosticAt = now
             energy = 0.0

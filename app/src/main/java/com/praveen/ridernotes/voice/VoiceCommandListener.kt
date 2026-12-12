@@ -20,7 +20,9 @@ internal sealed interface VoiceCommand {
     data class Rewind(val seconds: Int) : VoiceCommand
 
     companion object {
-        private const val PREFIX = "rider notes "
+        private const val PREFIX = "ganesha notes "
+        private val addressedPrefixes = listOf("ganesha", "ganesh", "gunesha", "ganeshah", "ganeshaa")
+            .flatMap { name -> listOf("notes", "nots", "nuts", "note").map { "$name $it " } }.distinct()
         private val separators = Regex("[\\p{P}\\s]+")
         private val duration = Regex("(10|20|30|40|50|60|ten|twenty|thirty|forty|fifty|sixty)(?: ?(?:s|secs?|seconds?))?")
         private val spokenSeconds = mapOf(
@@ -42,9 +44,17 @@ internal sealed interface VoiceCommand {
             }
         }
 
-        private fun addressedWords(phrase: String?): String? =
-            phrase.orEmpty().lowercase(Locale.ROOT).replace(separators, " ").trim()
-                .takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX)
+        /** Inside a confirmed wake window, accept either the bare command or a full addressed phrase. */
+        fun parseAfterWake(phrase: String?): VoiceCommand? {
+            val text = phrase.orEmpty().trim()
+            return parse(text) ?: parse(PREFIX + text)
+        }
+
+        private fun addressedWords(phrase: String?): String? {
+            val normalized = phrase.orEmpty().lowercase(Locale.ROOT).replace(separators, " ").trim()
+            val prefix = addressedPrefixes.firstOrNull { normalized.startsWith(it) } ?: return null
+            return normalized.removePrefix(prefix)
+        }
 
         private fun parseSeconds(words: String): Int? =
             duration.matchEntire(words)?.groupValues?.get(1)?.let { it.toIntOrNull() ?: spokenSeconds[it] }

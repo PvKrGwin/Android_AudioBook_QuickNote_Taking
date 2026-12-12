@@ -8,7 +8,7 @@ internal object WakeListeningPreferences {
         val echoCancelled: Boolean = true,
         val highSensitivity: Boolean = false
     ) {
-        val threshold: Float get() = if (highSensitivity) 0.30f else 0.50f
+        val threshold: Float get() = if (highSensitivity) 0.15f else 0.25f
     }
 
     private fun preferences(context: Context) =

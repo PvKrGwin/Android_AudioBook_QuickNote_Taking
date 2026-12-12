@@ -38,7 +38,7 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
             featConfig = features,
             modelConfig = model,
             maxActivePaths = 6,
-            keywordsFile = "$MODEL/$KEYWORDS",
+            keywordsFile = if (wakeOnly) "$MODEL/ganesha_wake.txt" else "$MODEL/$KEYWORDS",
             keywordsScore = 1.5f,
             keywordsThreshold = 0.25f,
             numTrailingBlanks = 5
@@ -56,7 +56,7 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
         )
     }
     private var stream = try {
-        spotter.createStream(if (wakeOnly) wakeGrammar() else BARE_REWIND_LINE)
+        if (wakeOnly) spotter.createStream() else spotter.createStream(bareRewindGrammar())
     } catch (error: Throwable) {
         spotter.release()
         throw error
@@ -154,7 +154,7 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
     @Synchronized
     fun reset() {
         if (closed) return
-        replaceStream(spotter.createStream(BARE_REWIND_LINE))
+        replaceStream(if (wakeOnly) spotter.createStream() else spotter.createStream(bareRewindGrammar()))
         history.clear()
         rewindDeadline = null
         rewindPhraseStart = null
@@ -178,28 +178,10 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
         }
     }
 
-    private fun wakeGrammar(): String {
-        // Use the packaged vocabulary rather than assuming a particular BPE split.
-        val tokens = assets.open("$MODEL/$TOKENS").bufferedReader().useLines { lines ->
-            lines.map { it.substringBeforeLast(' ') }.toSet()
+    private fun bareRewindGrammar(): String =
+        assets.open("$MODEL/ganesha_rewind.txt").bufferedReader().useLines { lines ->
+            lines.filter { it.isNotBlank() }.joinToString("/")
         }
-        fun encode(word: String): String? {
-            val value = "▁" + word
-            val paths = arrayOfNulls<List<String>>(value.length + 1)
-            paths[0] = emptyList()
-            for (i in value.indices) {
-                val prefix = paths[i] ?: continue
-                for (j in i + 1..value.length) {
-                    val token = value.substring(i, j)
-                    if (token in tokens && (paths[j] == null || paths[j]!!.size > prefix.size + 1))
-                        paths[j] = prefix + token
-                }
-            }
-            return paths.last()?.joinToString(" ")
-        }
-        val words = listOf("GANESHA", "NOTES").map { encode(it) ?: error("Wake phrase token unavailable: $it") }
-        return words.joinToString(" ") + " @ganesha_wake"
-    }
 
     private fun decodeKeyword(): KeywordSpotterResult? {
         while (spotter.isReady(stream)) {
@@ -243,16 +225,15 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
         private const val DECODER = "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
         private const val JOINER = "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
         private const val TOKENS = "tokens.txt"
-        private const val KEYWORDS = "hands_free_commands.txt"
+        private const val KEYWORDS = "ganesha_commands.txt"
         private const val BARE_REWIND = "rewind"
-        private const val BARE_REWIND_LINE = "▁RI DER ▁NOT ES ▁RE W IN D @rewind"
         private const val REWIND_REPLAY_SAMPLES = SAMPLE_RATE * 3
         private const val REWIND_LEAD_IN_SAMPLES = SAMPLE_RATE * 450 / 1_000
         private const val REWIND_FOLLOW_UP_SAMPLES = SAMPLE_RATE * 1_200 / 1_000
 
         fun isSupported(context: Context): Boolean = runCatching {
             val assets = context.assets.list(MODEL).orEmpty().toSet()
-            check(assets.containsAll(listOf(ENCODER, DECODER, JOINER, TOKENS, KEYWORDS)))
+            check(assets.containsAll(listOf(ENCODER, DECODER, JOINER, TOKENS, KEYWORDS, "ganesha_wake.txt", "ganesha_rewind.txt")))
             System.loadLibrary("sherpa-onnx-jni")
         }.isSuccess
     }

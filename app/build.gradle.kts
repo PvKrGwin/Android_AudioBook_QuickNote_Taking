@@ -100,6 +100,71 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         for (file in files) {
             check(destination.resolve("voice-keyword/$file").isFile) { "Voice keyword archive is missing $file" }
         }
+
+        // Generate the Ganesha grammar using the exact vocabulary shipped with the model.
+        // Never feed unknown token strings into Sherpa's native keyword parser.
+        val folder = destination.resolve("voice-keyword")
+        val tokens = folder.resolve("tokens.txt").readLines()
+            .map { it.substringBeforeLast(' ') }.toSet()
+        fun encodings(word: String, limit: Int = 3): List<String> {
+            val text = "▁" + word
+            val paths = Array(text.length + 1) { emptyList<List<String>>() }
+            paths[0] = listOf(emptyList())
+            for (end in 1..text.length) {
+                val candidates = mutableListOf<List<String>>()
+                for (start in 0 until end) {
+                    val token = text.substring(start, end)
+                    if (token in tokens) paths[start].forEach { candidates.add(it + token) }
+                }
+                paths[end] = candidates.distinct().sortedWith(
+                    compareBy<List<String>> { it.size }.thenByDescending { it.firstOrNull()?.length ?: 0 }
+                ).take(limit)
+            }
+            return paths.last().map { it.joinToString(" ") }
+        }
+        val prefixes = linkedSetOf<String>()
+        val nameVariants = listOf("GANESHA", "GANESH", "GUNESHA", "GANESHAH")
+        val noteVariants = listOf("NOTES", "NOTS", "NUTS", "NOTE")
+        for (name in nameVariants) {
+            for (note in noteVariants) {
+                // All pronunciation pairs get their best path; retain additional
+                // BPE segmentations for the intended name and normal pronunciation.
+                val n = encodings(name, if (name == "GANESHA") 3 else 1)
+                val w = encodings(note, if (note == "NOTES") 2 else 1)
+                for (a in n) for (b in w) prefixes.add("$a $b")
+            }
+        }
+        check(prefixes.isNotEmpty() && encodings("GANESHA").isNotEmpty() && encodings("NOTES").isNotEmpty()) {
+            "The speech model cannot encode Ganesha Notes"
+        }
+        fun lines(suffix: String, label: String) = prefixes.map {
+            if (suffix.isBlank()) "$it @$label" else "$it $suffix @$label"
+        }
+        fun write(name: String, lines: List<String>) {
+            for (line in lines) check(line.substringBeforeLast(" @").split(' ').all { it in tokens }) {
+                "Invalid keyword token in $name: $line"
+            }
+            folder.resolve(name).writeText(lines.distinct().joinToString("\n", postfix = "\n"))
+        }
+        write("ganesha_wake.txt", lines("", "ganesha_wake"))
+        // Retain the established token sequence for STOP and the other command words.
+        val stop = "▁ST O P"
+        val rewind = "▁RE W IN D"
+        write("ganesha_stop.txt", lines(stop, "ganesha_notes_stop"))
+        write("ganesha_rewind.txt", lines(rewind, "rewind"))
+        val commandLines = mutableListOf<String>()
+        for ((suffix, label) in listOf(
+            "▁RE C OR D" to "record", stop to "stop", "▁PA U SE" to "pause", "▁PLAY" to "play",
+            "▁RE P LA Y" to "reject"
+        )) commandLines.addAll(lines(suffix, label))
+        for ((duration, word) in listOf(10 to "▁T EN", 20 to "▁TWENTY", 30 to "▁TH IR TY",
+            40 to "▁FOR TY", 50 to "▁FI F TY", 60 to "▁SIX TY", 15 to "▁FI F TE EN")) {
+            val label = if (duration == 15) "reject" else "rewind_$duration"
+            commandLines.addAll(lines("$rewind $word", label))
+            commandLines.addAll(lines("$rewind $word ▁SECOND S", label))
+        }
+        write("ganesha_commands.txt", commandLines)
+        println("Rider Notes: generated ${prefixes.size} Ganesha wake pronunciations")
     }
 }
 

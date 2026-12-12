@@ -10,7 +10,7 @@ import androidx.annotation.RawRes
 import com.praveen.ridernotes.R
 
 /** Plays local speech cues without waiting for a phone text-to-speech engine. */
-internal class RecordingAnnouncement(context: Context) {
+internal class RecordingAnnouncement(context: Context, private val commandCue: Boolean = false) {
     enum class Cue(@RawRes val resourceId: Int) {
         INDIVIDUAL(R.raw.cue_start_individual),
         MEDIA(R.raw.cue_start_media),
@@ -57,7 +57,11 @@ internal class RecordingAnnouncement(context: Context) {
         val playback = Playback(player, onFinished, onFailure)
         active = playback
         // Standalone startup requires the cue, so allow a cold audio route time to prepare.
-        val prepareTimeout = if (standaloneStart) INDIVIDUAL_PREPARE_TIMEOUT_MS else PREPARE_TIMEOUT_MS
+        val prepareTimeout = when {
+            standaloneStart -> INDIVIDUAL_PREPARE_TIMEOUT_MS
+            commandCue -> 2500L
+            else -> PREPARE_TIMEOUT_MS
+        }
         main.postDelayed(playback.timeout, prepareTimeout)
         try {
             player.setAudioAttributes(
@@ -75,8 +79,8 @@ internal class RecordingAnnouncement(context: Context) {
                         durationMs.coerceIn(INDIVIDUAL_CLIP_DURATION_MS, MAX_CUE_PLAYBACK_MS) +
                             INDIVIDUAL_OUTPUT_GRACE_MS
                     } else {
-                        (it.duration.toLong() + OUTPUT_GRACE_MS)
-                            .coerceIn(OUTPUT_GRACE_MS, MAX_CUE_PLAYBACK_MS)
+                        (it.duration.toLong() + if (commandCue) 1500L else OUTPUT_GRACE_MS)
+                            .coerceIn(OUTPUT_GRACE_MS, if (commandCue) 8000L else MAX_CUE_PLAYBACK_MS)
                     }
                     it.start()
                     playback.standalonePlaybackStarted = standaloneStart
