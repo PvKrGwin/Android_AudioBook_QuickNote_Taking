@@ -42,6 +42,22 @@ object MediaControlGateway {
 
     data class Result(val successful: Boolean, val message: String)
 
+    internal enum class VoicePlaybackStatus { SUCCESS, NO_MEDIA, ACCESS_REQUIRED, UNSUPPORTED, FAILED }
+
+    internal data class VoicePlaybackResult(val status: VoicePlaybackStatus, val message: String)
+
+    internal sealed interface VoicePlaybackTarget {
+        data class Available(
+            val session: MediaSession.Token,
+            val item: VoiceCommandMedia?,
+            val wasPlaying: Boolean
+        ) : VoicePlaybackTarget
+
+        data class Unavailable(val result: VoicePlaybackResult) : VoicePlaybackTarget
+    }
+
+    internal enum class VoiceRewindAction { SEEK, PLAYER_DEFAULT, UNSUPPORTED }
+
     data class MediaIdentity(
         val packageName: String,
         val appName: String,
@@ -644,64 +660,151 @@ object MediaControlGateway {
         }
     }
 
-    fun pausePlayback(context: Context): Result = setPlaying(context, playing = false)
+    internal fun voicePlaybackTarget(context: Context): VoicePlaybackTarget = try {
+        val controller = findControllers(context).asSequence()
+            .filter { isMediaApp(context, it.packageName) && isVoicePlaybackState(it.playbackState) }
+            .maxByOrNull(::priority)
+        if (controller != null) {
+            VoicePlaybackTarget.Available(
+                controller.sessionToken,
+                snapshotMediaItem(controller),
+                isPlayingState(controller.playbackState)
+            )
+        } else {
+            VoicePlaybackTarget.Unavailable(if (notificationAccessConnected) noVoiceMedia() else voiceAccessRequired())
+        }
+    } catch (_: SecurityException) {
+        VoicePlaybackTarget.Unavailable(voiceAccessRequired())
+    } catch (error: RuntimeException) {
+        VoicePlaybackTarget.Unavailable(voiceMediaFailed(error))
+    }
 
-    fun resumePlayback(context: Context): Result = setPlaying(context, playing = true)
+    internal fun pausePlayback(
+        context: Context,
+        target: VoicePlaybackTarget = voicePlaybackTarget(context)
+    ): VoicePlaybackResult = setPlaying(context, target, playing = false)
 
-    private fun setPlaying(context: Context, playing: Boolean): Result {
-        val (controller, failure) = controllerOrResult(context)
-        if (controller == null) return checkNotNull(failure)
-        val label = appLabel(context, controller.packageName)
-        val state = controller.playbackState
-            ?: return Result(false, "$label has no playback state")
-        if (playing && isPlayingState(state)) return Result(true, "$label is already playing")
-        if (playing && state.state != PlaybackState.STATE_PAUSED) {
-            return Result(false, "$label has no paused playback to resume")
-        }
-        if (!playing && !isPlayingState(state)) {
-            return Result(true, "$label is not playing")
-        }
-        val action = if (playing) PlaybackState.ACTION_PLAY else PlaybackState.ACTION_PAUSE
-        if (!supports(controller, action)) {
-            val labelAction = if (playing) "resume" else "pause"
-            return Result(false, "$label does not expose $labelAction control")
-        }
-        return try {
-            // Dedicated transport commands remain idempotent even if playback changes.
+    internal fun resumePlayback(
+        context: Context,
+        target: VoicePlaybackTarget = voicePlaybackTarget(context)
+    ): VoicePlaybackResult = setPlaying(context, target, playing = true)
+
+    private fun setPlaying(context: Context, target: VoicePlaybackTarget, playing: Boolean): VoicePlaybackResult =
+        withVoicePlayback(context, target) { controller, state, selected ->
+            val label = appLabel(context, controller.packageName)
+            if (playing && isPlayingState(state)) {
+                return@withVoicePlayback VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "$label is already playing")
+            }
+            if (!playing && !isPlayingState(state)) {
+                return@withVoicePlayback if (selected.wasPlaying) {
+                    VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Paused $label")
+                } else noVoiceMedia()
+            }
+            val action = if (playing) PlaybackState.ACTION_PLAY else PlaybackState.ACTION_PAUSE
+            if (state.actions and action == 0L) {
+                val labelAction = if (playing) "resume" else "pause"
+                return@withVoicePlayback VoicePlaybackResult(
+                    VoicePlaybackStatus.UNSUPPORTED, "$label does not expose $labelAction control"
+                )
+            }
+
             if (playing) controller.transportControls.play() else controller.transportControls.pause()
-            Result(true, if (playing) "Resumed $label" else "Paused $label")
-        } catch (error: RuntimeException) {
-            Result(false, "Media control failed: ${error.javaClass.simpleName}")
+            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, if (playing) "Resumed $label" else "Paused $label")
+        }
+
+    internal fun rewindPlayback(
+        context: Context,
+        seconds: Int,
+        target: VoicePlaybackTarget = voicePlaybackTarget(context)
+    ): VoicePlaybackResult {
+        require(seconds in 10..60 && seconds % 10 == 0)
+        return withVoicePlayback(context, target) { controller, state, _ ->
+            val label = appLabel(context, controller.packageName)
+            when (voiceRewindAction(state.position, state.actions)) {
+                VoiceRewindAction.SEEK -> {
+                    val position = estimatedPosition(state)
+                    val targetPosition = max(0L, position - seconds * 1_000L)
+                    try {
+                        controller.transportControls.seekTo(targetPosition)
+                    } catch (error: RuntimeException) {
+                        if (state.actions and PlaybackState.ACTION_REWIND == 0L) throw error
+                        return@withVoicePlayback playerDefaultRewind(controller, label)
+                    }
+                    VoicePlaybackResult(
+                        VoicePlaybackStatus.SUCCESS,
+                        if (targetPosition == 0L) "Rewound $label to the start" else "Rewound $label by $seconds seconds"
+                    )
+                }
+                VoiceRewindAction.PLAYER_DEFAULT -> playerDefaultRewind(controller, label)
+                VoiceRewindAction.UNSUPPORTED ->
+                    VoicePlaybackResult(VoicePlaybackStatus.UNSUPPORTED, "$label does not expose rewind control")
+            }
         }
     }
 
-    fun rewindTenSeconds(context: Context, requireExactSeek: Boolean = false): Result {
+    internal fun voiceRewindAction(position: Long, actions: Long): VoiceRewindAction = when {
+        position >= 0L && actions and PlaybackState.ACTION_SEEK_TO != 0L -> VoiceRewindAction.SEEK
+        actions and PlaybackState.ACTION_REWIND != 0L -> VoiceRewindAction.PLAYER_DEFAULT
+        else -> VoiceRewindAction.UNSUPPORTED
+    }
+
+    private fun playerDefaultRewind(controller: MediaController, label: String): VoicePlaybackResult {
+        controller.transportControls.rewind()
+        return VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Used $label rewind command")
+    }
+
+    private fun withVoicePlayback(
+        context: Context,
+        target: VoicePlaybackTarget,
+        action: (MediaController, PlaybackState, VoicePlaybackTarget.Available) -> VoicePlaybackResult
+    ): VoicePlaybackResult = when (target) {
+        is VoicePlaybackTarget.Unavailable -> target.result
+        is VoicePlaybackTarget.Available -> try {
+            val controller = findControllers(context).firstOrNull {
+                it.sessionToken == target.session && isMediaApp(context, it.packageName)
+            }
+            val state = controller?.playbackState
+            if (controller == null || state == null || !isVoicePlaybackState(state) ||
+                (target.item != null && snapshotMediaItem(controller) != target.item)
+            ) {
+                noVoiceMedia()
+            } else {
+                action(controller, state, target)
+            }
+        } catch (_: SecurityException) {
+            voiceAccessRequired()
+        } catch (error: RuntimeException) {
+            voiceMediaFailed(error)
+        }
+    }
+
+    private fun isVoicePlaybackState(state: PlaybackState?): Boolean =
+        isPlayingState(state) || state?.state == PlaybackState.STATE_PAUSED
+
+    private fun noVoiceMedia() = VoicePlaybackResult(VoicePlaybackStatus.NO_MEDIA, "No media playing")
+
+    private fun voiceAccessRequired() = VoicePlaybackResult(
+        VoicePlaybackStatus.ACCESS_REQUIRED, "Enable Rider Notes notification access"
+    )
+
+    private fun voiceMediaFailed(error: RuntimeException) = VoicePlaybackResult(
+        VoicePlaybackStatus.FAILED, "Media control failed: ${error.javaClass.simpleName}"
+    )
+
+    fun rewindTenSeconds(context: Context): Result {
         val controller = controllerOrResult(context)
         if (controller.second != null) return controller.second!!
         val mediaController = controller.first!!
         val packageLabel = appLabel(context, mediaController.packageName)
         val state = mediaController.playbackState
             ?: return Result(false, "$packageLabel has no playback position")
-        if (requireExactSeek) {
-            if (!isPlayingState(state) && state.state != PlaybackState.STATE_PAUSED) {
-                return Result(false, "$packageLabel has no active or paused media to rewind")
-            }
-            if (!supports(mediaController, PlaybackState.ACTION_SEEK_TO) || state.position < 0L) {
-                return Result(false, "$packageLabel does not expose a seekable playback position")
-            }
-        }
-
         return try {
             when {
                 supports(mediaController, PlaybackState.ACTION_SEEK_TO) -> {
                     val currentPosition = estimatedPosition(state)
                     val targetPosition = max(0L, currentPosition - SEEK_STEP_MS)
                     mediaController.transportControls.seekTo(targetPosition)
-                    if (requireExactSeek && currentPosition < SEEK_STEP_MS) {
-                        Result(true, "Rewound $packageLabel to the start")
-                    } else {
-                        Result(true, "Rewound $packageLabel by 10 seconds")
-                    }
+                    Result(true, "Rewound $packageLabel by 10 seconds")
                 }
                 supports(mediaController, PlaybackState.ACTION_REWIND) -> {
                     mediaController.transportControls.rewind()

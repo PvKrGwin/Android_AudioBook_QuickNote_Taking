@@ -158,6 +158,7 @@ import com.praveen.ridernotes.topics.TopicLibraryScreen
 import com.praveen.ridernotes.topics.TopicLibrary
 import com.praveen.ridernotes.topics.TopicGroup
 import com.praveen.ridernotes.voice.VoiceCommand
+import com.praveen.ridernotes.voice.VoiceCommandFeedback
 import com.praveen.ridernotes.voice.VoiceCommandListener
 import com.praveen.ridernotes.voice.VoiceCommandSettings
 import com.praveen.ridernotes.voice.VoiceCommandStatus
@@ -183,7 +184,10 @@ class MainActivity : ComponentActivity() {
     private val voiceRecordingActive = mutableStateOf(false)
     private val voiceCommandMessage = mutableStateOf<String?>(null)
     private val voiceCommandListener by lazy { VoiceCommandListener(this) }
+    private val voiceCommandFeedback by lazy { VoiceCommandFeedback(this) }
     private val voiceCommandHandler = Handler(Looper.getMainLooper())
+    private var voiceCommandSession: VoiceCommandSession? = null
+    private var voiceFeedbackPlaying = false
     private var voiceLaunchPending = false
     private val startLaunchVoiceCommand = Runnable {
         if (voiceLaunchPending && voiceCommandScreenReady()) {
@@ -333,7 +337,9 @@ class MainActivity : ComponentActivity() {
                 RiderRecordTileService.ACTION_RECORDING_STATE_CHANGED -> {
                     recordingBusy.value = recordingBlocksCloudReview()
                     voiceRecordingActive.value = RecordingController.isVoiceRecordingActive
-                    if (recordingBusy.value && listeningForVoiceCommand.value) cancelVoiceCommand()
+                    if (recordingBusy.value && (listeningForVoiceCommand.value || voiceFeedbackPlaying)) {
+                        cancelVoiceCommand()
+                    }
                 }
                 VoiceRecordingService.ACTION_TOPIC_RECORDING_STARTED -> {
                     topicRecordingActive.value = true
@@ -944,43 +950,114 @@ class MainActivity : ComponentActivity() {
             requestRecordingPermissions()
             return
         }
+        cancelVoiceCommand()
         voiceCommandMessage.value = null
         listeningForVoiceCommand.value = true
-        val playingAtEntry = MediaControlGateway.snapshotVoiceCommandMedia(this)
+        val session = VoiceCommandSession(
+            playbackTarget = MediaControlGateway.voicePlaybackTarget(this),
+            playingAtEntry = MediaControlGateway.snapshotVoiceCommandMedia(this)
+        )
+        voiceCommandSession = session
+        listenInVoiceCommandSession(session)
+    }
+
+    private fun canContinueVoiceCommand(session: VoiceCommandSession): Boolean =
+        voiceCommandSession === session && voiceCommandScreenReady() && !recordingBlocksCloudReview()
+
+    private fun listenInVoiceCommandSession(session: VoiceCommandSession) {
+        if (!canContinueVoiceCommand(session)) return
         voiceCommandListener.listen(
             onResult = { command ->
-                listeningForVoiceCommand.value = false
-                // The recognizer releases its microphone before the recorder takes over.
+                // Release the recognizer before running the command or playing a prompt.
                 voiceCommandHandler.post {
-                    if (voiceCommandScreenReady() && !recordingBlocksCloudReview()) {
-                        executeVoiceCommand(command, playingAtEntry)
-                    }
+                    if (canContinueVoiceCommand(session)) handleVoiceCommand(command, session)
                 }
             },
+            onTimeout = {
+                if (canContinueVoiceCommand(session)) completeVoiceCommand("No voice command heard.")
+            },
             onFailure = { message ->
-                listeningForVoiceCommand.value = false
-                voiceCommandMessage.value = message
+                if (canContinueVoiceCommand(session)) completeVoiceCommand(message)
             }
         )
     }
 
-    private fun executeVoiceCommand(command: VoiceCommand, playingAtEntry: MediaControlGateway.VoiceCommandMedia?) {
-        val result = when (command) {
-            VoiceCommand.RECORD, VoiceCommand.RECORD_STANDALONE -> RecordingController.startVoice(
-                this, standalone = command == VoiceCommand.RECORD_STANDALONE, voiceCommandMedia = playingAtEntry
-            )
-            VoiceCommand.PAUSE -> MediaControlGateway.pausePlayback(this).message
-            VoiceCommand.RESUME -> MediaControlGateway.resumePlayback(this).message
-            VoiceCommand.REWIND -> MediaControlGateway.rewindTenSeconds(this, requireExactSeek = true).message
+    private fun handleVoiceCommand(command: VoiceCommand?, session: VoiceCommandSession) {
+        if (command == null) {
+            val message = "Command not clear. Please repeat the command again."
+            if (session.retryAvailable) {
+                session.retryAvailable = false
+                voiceCommandMessage.value = message
+                playVoiceFeedback(VoiceCommandFeedback.Cue.UNCLEAR) {
+                    if (canContinueVoiceCommand(session)) {
+                        voiceCommandHandler.post { listenInVoiceCommandSession(session) }
+                    }
+                }
+            } else {
+                completeVoiceCommand(message, VoiceCommandFeedback.Cue.UNCLEAR)
+            }
+            return
         }
-        voiceRecordingActive.value = RecordingController.isVoiceRecordingActive
-        voiceCommandMessage.value = result.takeUnless { voiceRecordingActive.value }
+        executeVoiceCommand(command, session)
+    }
+
+    private fun executeVoiceCommand(command: VoiceCommand, session: VoiceCommandSession) {
+        when (command) {
+            VoiceCommand.Record, VoiceCommand.RecordStandalone -> {
+                cancelVoiceCommand()
+                val result = RecordingController.startVoice(
+                    this,
+                    standalone = command == VoiceCommand.RecordStandalone,
+                    voiceCommandMedia = session.playingAtEntry
+                )
+                voiceRecordingActive.value = RecordingController.isVoiceRecordingActive
+                voiceCommandMessage.value = result.takeUnless { voiceRecordingActive.value }
+            }
+            VoiceCommand.Pause -> completeVoicePlaybackCommand(
+                MediaControlGateway.pausePlayback(this, session.playbackTarget)
+            )
+            VoiceCommand.Play -> completeVoicePlaybackCommand(
+                MediaControlGateway.resumePlayback(this, session.playbackTarget)
+            )
+            VoiceCommand.Stop -> completeVoiceCommand(
+                "No recording is active.", VoiceCommandFeedback.Cue.NO_RECORDING
+            )
+            is VoiceCommand.Rewind -> completeVoicePlaybackCommand(
+                MediaControlGateway.rewindPlayback(this, command.seconds, session.playbackTarget)
+            )
+        }
+    }
+
+    private fun completeVoicePlaybackCommand(result: MediaControlGateway.VoicePlaybackResult) {
+        val cue = when (result.status) {
+            MediaControlGateway.VoicePlaybackStatus.SUCCESS -> null
+            MediaControlGateway.VoicePlaybackStatus.NO_MEDIA -> VoiceCommandFeedback.Cue.NO_MEDIA
+            else -> VoiceCommandFeedback.Cue.MEDIA_ACTION_UNAVAILABLE
+        }
+        completeVoiceCommand(result.message, cue)
+    }
+
+    private fun completeVoiceCommand(message: String, cue: VoiceCommandFeedback.Cue? = null) {
+        cancelVoiceCommand()
+        voiceCommandMessage.value = message
+        if (cue != null) playVoiceFeedback(cue)
+    }
+
+    private fun playVoiceFeedback(cue: VoiceCommandFeedback.Cue, onComplete: () -> Unit = {}) {
+        voiceFeedbackPlaying = true
+        voiceCommandFeedback.play(cue) {
+            voiceFeedbackPlaying = false
+            onComplete()
+        }
     }
 
     private fun cancelVoiceCommand() {
         voiceCommandHandler.removeCallbacksAndMessages(null)
+        voiceCommandSession = null
         if (listeningForVoiceCommand.value) voiceCommandListener.cancel()
         listeningForVoiceCommand.value = false
+        if (voiceFeedbackPlaying) voiceCommandFeedback.cancel()
+        voiceFeedbackPlaying = false
     }
 
     private fun requestRecordingPermissions() {
@@ -1854,6 +1931,13 @@ class MainActivity : ComponentActivity() {
         val text = ButtonEventStore.asShareableText()
             .ifBlank { "No Beauty-R1 signals captured yet." }
         clipboard.setPrimaryClip(ClipData.newPlainText("Beauty-R1 signal test", text))
+    }
+
+    private class VoiceCommandSession(
+        val playbackTarget: MediaControlGateway.VoicePlaybackTarget,
+        val playingAtEntry: MediaControlGateway.VoiceCommandMedia?
+    ) {
+        var retryAvailable = true
     }
 
     private data class CloudResolutionFailure(

@@ -30,9 +30,20 @@ internal class RecordingAnnouncement(context: Context) {
     fun play(cue: Cue, onFinished: () -> Unit) = play(cue, onFinished, onFinished)
 
     @MainThread
-    fun play(cue: Cue, onFinished: () -> Unit, onFailure: () -> Unit) {
+    fun play(cue: Cue, onFinished: () -> Unit, onFailure: () -> Unit) =
+        playResource(cue.resourceId, onFinished, onFailure, standaloneStart = cue == Cue.INDIVIDUAL)
+
+    @MainThread
+    fun playResource(@RawRes resourceId: Int, onFinished: () -> Unit) =
+        playResource(resourceId, onFinished, onFinished, standaloneStart = false)
+
+    private fun playResource(
+        @RawRes resourceId: Int,
+        onFinished: () -> Unit,
+        onFailure: () -> Unit,
+        standaloneStart: Boolean
+    ) {
         cancel()
-        val standaloneStart = cue == Cue.INDIVIDUAL
         val player = try {
             MediaPlayer()
         } catch (_: RuntimeException) {
@@ -78,7 +89,7 @@ internal class RecordingAnnouncement(context: Context) {
                 if (!playback.standalonePlaybackStarted) finish(playback, playback.onFailure)
                 true
             }
-            requireNotNull(app.resources.openRawResourceFd(cue.resourceId)).use { source ->
+            requireNotNull(app.resources.openRawResourceFd(resourceId)).use { source ->
                 player.setDataSource(source.fileDescriptor, source.startOffset, source.length)
             }
             player.prepareAsync()

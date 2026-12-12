@@ -11,32 +11,57 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import java.util.Locale
 
-internal enum class VoiceCommand {
-    RECORD, RECORD_STANDALONE, PAUSE, RESUME, REWIND;
+internal sealed interface VoiceCommand {
+    data object Record : VoiceCommand
+    data object RecordStandalone : VoiceCommand
+    data object Pause : VoiceCommand
+    data object Play : VoiceCommand
+    data object Stop : VoiceCommand
+    data class Rewind(val seconds: Int) : VoiceCommand
 
     companion object {
-        private val separators = Regex("[\\p{Punct}\\s]+")
+        private const val PREFIX = "rider notes "
+        private val separators = Regex("[\\p{P}\\s]+")
+        private val duration = Regex("(10|20|30|40|50|60|ten|twenty|thirty|forty|fifty|sixty)(?: ?(?:s|secs?|seconds?))?")
+        private val spokenSeconds = mapOf(
+            "ten" to 10, "twenty" to 20, "thirty" to 30,
+            "forty" to 40, "fifty" to 50, "sixty" to 60
+        )
 
-        fun parse(phrase: String?): VoiceCommand? = when (
-            phrase.orEmpty().lowercase(Locale.ROOT).replace(separators, " ").trim()
-        ) {
-            "record a note", "record note" -> RECORD
-            "record a standalone note", "record a stand alone note" -> RECORD_STANDALONE
-            "pause", "pause playback" -> PAUSE
-            "resume", "resume playback" -> RESUME
-            "rewind ten seconds", "rewind 10 seconds" -> REWIND
-            else -> null
+        fun parse(phrase: String?): VoiceCommand? {
+            val words = addressedWords(phrase) ?: return null
+            return when (words) {
+                "pause", "pause playback" -> Pause
+                "play", "resume", "resume playback" -> Play
+                "record", "record a note", "record note" -> Record
+                "record a standalone note", "record a stand alone note" -> RecordStandalone
+                "stop", "stop recording" -> Stop
+                "rewind" -> Rewind(seconds = 10)
+                else -> words.takeIf { it.startsWith("rewind ") }
+                    ?.removePrefix("rewind ")?.let(::parseSeconds)?.let(::Rewind)
+            }
         }
+
+        private fun addressedWords(phrase: String?): String? =
+            phrase.orEmpty().lowercase(Locale.ROOT).replace(separators, " ").trim()
+                .takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX)
+
+        private fun parseSeconds(words: String): Int? =
+            duration.matchEntire(words)?.groupValues?.get(1)?.let { it.toIntOrNull() ?: spokenSeconds[it] }
     }
 }
 
-/** One command per foreground session. Never falls back to a network recognizer. */
+/** One utterance per foreground session. Always uses the on-device recognizer. */
 internal class VoiceCommandListener(private val context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var timeout: Runnable? = null
 
-    fun listen(onResult: (VoiceCommand) -> Unit, onFailure: (String) -> Unit) {
+    fun listen(
+        onResult: (VoiceCommand?) -> Unit,
+        onTimeout: () -> Unit,
+        onFailure: (String) -> Unit
+    ) {
         cancel()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !isAvailable(context)) {
             onFailure("On-device voice commands are unavailable on this phone.")
@@ -59,28 +84,24 @@ internal class VoiceCommandListener(private val context: Context) {
                 override fun onResults(results: Bundle?) {
                     if (recognizer !== active) return
                     val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    val command = VoiceCommand.parse(phrase)
                     finish()
-                    if (command == null) {
-                        onFailure("Command not recognized. Try saying “Record a note.”")
-                    } else {
-                        onResult(command)
-                    }
+                    onResult(VoiceCommand.parse(phrase))
                 }
 
                 override fun onError(error: Int) {
                     if (recognizer !== active) return
                     finish()
-                    onFailure(when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                            "No voice command heard. Try again."
+                    when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH -> onResult(null)
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> onTimeout()
                         SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-                            "On-device English recognition is unavailable. Check your Android speech settings."
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow microphone access to use voice commands."
+                            onFailure("On-device English recognition is unavailable. Check your Android speech settings.")
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                            onFailure("Allow microphone access to use voice commands.")
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_AUDIO ->
-                            "Microphone is busy. Wait for the assistant to finish, then try again."
-                        else -> "On-device voice commands could not start."
-                    })
+                            onFailure("Microphone is busy. Wait for the assistant to finish, then try again.")
+                        else -> onFailure("On-device voice commands could not start.")
+                    }
                 }
 
                 override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -101,7 +122,7 @@ internal class VoiceCommandListener(private val context: Context) {
                 timeout = Runnable {
                     if (recognizer === active) {
                         finish()
-                        onFailure("No voice command heard. Try again.")
+                        onTimeout()
                     }
                 }.also { handler.postDelayed(it, LISTEN_MS) }
             }

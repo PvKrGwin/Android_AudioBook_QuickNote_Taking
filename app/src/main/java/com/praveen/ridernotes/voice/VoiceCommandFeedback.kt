@@ -1,0 +1,22 @@
+package com.praveen.ridernotes.voice
+
+import android.content.Context
+import androidx.annotation.RawRes
+import com.praveen.ridernotes.R
+import com.praveen.ridernotes.recording.RecordingAnnouncement
+
+internal class VoiceCommandFeedback(context: Context) {
+    enum class Cue(@RawRes val resourceId: Int) {
+        UNCLEAR(R.raw.cue_voice_command_unclear),
+        NO_MEDIA(R.raw.cue_voice_no_media),
+        NO_RECORDING(R.raw.cue_voice_no_recording),
+        MEDIA_ACTION_UNAVAILABLE(R.raw.cue_voice_media_action_unavailable)
+    }
+
+    private val announcement = RecordingAnnouncement(context)
+
+    fun play(cue: Cue, onComplete: () -> Unit = {}) =
+        announcement.playResource(cue.resourceId, onComplete)
+
+    fun cancel() = announcement.cancel()
+}

@@ -7,7 +7,7 @@ import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 
-/** Recognizes the stop phrase in the PCM already being written to the note. */
+/** Recognizes the full Rider Notes stop command in the PCM already being written to the note. */
 internal class VoiceStopDetector(context: Context) : AutoCloseable {
     private val spotter = KeywordSpotter(
         context.assets,
@@ -72,7 +72,7 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
         private const val JOINER = "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
         private const val TOKENS = "tokens.txt"
         private const val KEYWORDS = "keywords.txt"
-        private const val STOP_KEYWORD = "stop_recording_notes"
+        private const val STOP_KEYWORD = "rider_notes_stop"
 
         fun isSupported(context: Context): Boolean = runCatching {
             val assets = context.assets.list(MODEL).orEmpty().toSet()

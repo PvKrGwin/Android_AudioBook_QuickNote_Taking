@@ -1,0 +1,14 @@
+Rider Notes voice command feedback
+
+The feedback clips were synthesized with Piper en_GB-alba-medium, then trimmed and level-adjusted.
+Model card: https://huggingface.co/rhasspy/piper-voices/raw/main/en/en_GB/alba/medium/MODEL_CARD
+
+Alba speech corpus: Cassia Valentini-Botinhao and Junichi Yamagishi (2019), University of Edinburgh.
+https://doi.org/10.7488/ds/2506
+
+Hi-Fi Multi-Speaker English TTS Dataset: Evelina Bakhturina, Vitaly Lavrukhin, Boris Ginsburg,
+and Yang Zhang. Base voice: Cori Samuel (reader 92).
+https://www.openslr.org/109/
+
+The datasets are licensed under Creative Commons Attribution 4.0 International.
+https://creativecommons.org/licenses/by/4.0/

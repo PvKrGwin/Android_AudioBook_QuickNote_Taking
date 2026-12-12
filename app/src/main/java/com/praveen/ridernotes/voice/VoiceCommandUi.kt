@@ -32,9 +32,10 @@ internal fun VoiceCommandSettings(
             Text("Voice commands", fontWeight = FontWeight.Bold)
             if (available) {
                 ToggleChoice("Listen briefly when Rider Notes opens", onOpenEnabled, onOpenChange)
-                Text("With the phone unlocked, say “Hey Google, open Rider Notes” and then “Record a note.”")
-                Text("Other commands: “Record a standalone note,” “Pause playback,” “Resume playback,” or “Rewind ten seconds.”")
-                Text("When recording, say “Stop Recording Notes” to save. A warning sounds at 36 seconds.")
+                Text("With the phone unlocked, say “Hey Google, open Rider Notes” to start listening.")
+                Text("Say “Rider Notes” before “Pause,” “Play,” “Record,” or “Stop.”")
+                Text("“Rider Notes, Rewind” goes back 10 seconds. Say “Rider Notes, Rewind 20 seconds” to choose a time from 10 to 60 seconds in steps of ten.")
+                Text("During a recording, say “Rider Notes, Stop” directly. A warning sounds at 36 seconds.")
                 if (microphoneEnabled) {
                     TactileButton(onClick = onListen, enabled = canListen) { Text("Listen for a command") }
                 } else {
@@ -61,8 +62,8 @@ internal fun VoiceCommandStatus(
 ) {
     if (!listening && !recording && message == null) return
     val label = when {
-        recording -> "Voice mode · say “Stop Recording Notes”"
-        listening -> "Listening · say “Record a note”"
+        recording -> "Voice mode · say “Rider Notes, Stop”"
+        listening -> "Listening · say “Rider Notes, Record”"
         else -> message.orEmpty()
     }
     Row(

@@ -6,21 +6,37 @@ import org.junit.Test
 
 class VoiceCommandTest {
     @Test
-    fun recognizesCompleteRecordingAndPlaybackCommands() {
-        assertEquals(VoiceCommand.RECORD, VoiceCommand.parse("Record a note."))
-        assertEquals(VoiceCommand.RECORD_STANDALONE, VoiceCommand.parse("Record a stand-alone note"))
-        assertEquals(VoiceCommand.PAUSE, VoiceCommand.parse("Pause playback"))
-        assertEquals(VoiceCommand.RESUME, VoiceCommand.parse(" Resume "))
-        assertEquals(VoiceCommand.REWIND, VoiceCommand.parse("REWIND 10 SECONDS"))
-        assertEquals(VoiceCommand.REWIND, VoiceCommand.parse("Rewind ten seconds"))
+    fun recognizesShortCommandsAddressedToRiderNotes() {
+        assertEquals(VoiceCommand.Record, VoiceCommand.parse("Rider Notes, Record."))
+        assertEquals(VoiceCommand.RecordStandalone, VoiceCommand.parse("Rider Notes, record a stand-alone note"))
+        assertEquals(VoiceCommand.Pause, VoiceCommand.parse("Rider Notes: Pause"))
+        assertEquals(VoiceCommand.Play, VoiceCommand.parse(" RIDER NOTES PLAY "))
+        assertEquals(VoiceCommand.Stop, VoiceCommand.parse("Rider Notes stop"))
     }
 
     @Test
-    fun surroundingSpeechDoesNotStartAnUntimedRecording() {
-        assertNull(VoiceCommand.parse("Don't record a note"))
-        assertNull(VoiceCommand.parse("I need to record a note tomorrow"))
-        assertNull(VoiceCommand.parse("Record a note for two minutes"))
-        assertNull(VoiceCommand.parse("Stop Recording Notes"))
+    fun rewindDefaultsToTenAndAcceptsAmountsInTheSameUtterance() {
+        assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parse("Rider Notes rewind"))
+        for (seconds in 10..60 step 10) {
+            assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("Rider Notes, rewind ${seconds}sec"))
+        }
+        assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parse("Rider Notes, rewind 20 sec"))
+        assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parse("Rider Notes, rewind twenty seconds"))
+        assertEquals(VoiceCommand.Rewind(60), VoiceCommand.parse("Rider Notes rewind 60 seconds"))
+        assertNull(VoiceCommand.parse("Rider Notes rewind 15 seconds"))
+        assertNull(VoiceCommand.parse("Rider Notes rewind 70 seconds"))
+        assertNull(VoiceCommand.parse("Rider Notes rewind 0 seconds"))
+        assertNull(VoiceCommand.parse("Rider Notes 20 seconds"))
+    }
+
+    @Test
+    fun commandsRequireTheCompleteRiderNotesPrefixAndNoUnrelatedSpeech() {
+        listOf(
+            "Pause", "Play", "Record", "Stop", "Rewind 20sec",
+            "Record a note", "Stop Recording Notes", "Rider Notes",
+            "Rider Notes don't record", "I need Rider Notes to record tomorrow",
+            "Rider Notes record a note for two minutes", "Rider Notes please play"
+        ).forEach { phrase -> assertNull(phrase, VoiceCommand.parse(phrase)) }
         assertNull(VoiceCommand.parse(null))
     }
 }
