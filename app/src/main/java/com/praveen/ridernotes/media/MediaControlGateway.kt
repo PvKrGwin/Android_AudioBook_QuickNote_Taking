@@ -28,7 +28,7 @@ object MediaControlGateway {
     private const val SEEK_STEP_MS = 10_000L
     private const val LINK_GRACE_MS = 12_000L
     private val lastKnownPlayingAt = ConcurrentHashMap<String, Long>()
-    private val observedPlayingPackages = ConcurrentHashMap.newKeySet<String>()
+    private val linkedPlaybackBySession = ConcurrentHashMap<MediaSession.Token, LinkedPlaybackObservation>()
 
     fun isSupportedPackage(packageName: String?): Boolean =
         packageName != null && androidMediaSourceNames.containsKey(packageName)
@@ -48,8 +48,7 @@ object MediaControlGateway {
 
     internal sealed interface VoicePlaybackTarget {
         data class Available(
-            val session: MediaSession.Token,
-            val item: VoiceCommandMedia?,
+            val media: VoiceCommandMedia,
             val wasPlaying: Boolean
         ) : VoicePlaybackTarget
 
@@ -82,11 +81,38 @@ object MediaControlGateway {
 
     internal data class VoiceCommandMedia(
         val session: MediaSession.Token,
+        val item: VoiceMediaItem?
+    ) {
+        fun matches(current: VoiceCommandMedia): Boolean =
+            session == current.session && (item == null || hasSameItem(current))
+
+        fun hasSameItem(current: VoiceCommandMedia): Boolean =
+            session == current.session && item != null && current.item != null && item.matches(current.item)
+    }
+
+    internal data class VoiceMediaItem(
         val itemId: String?,
         val queueId: Long?,
         val title: String?,
         val subtitle: String?
-    )
+    ) {
+        fun matches(current: VoiceMediaItem): Boolean = when {
+            itemId != null && current.itemId != null ->
+                itemId == current.itemId && (queueId == null || current.queueId == null || queueId == current.queueId)
+            queueId != null && current.queueId != null -> queueId == current.queueId
+            else -> title != null && title == current.title && subtitle == current.subtitle
+        }
+    }
+
+    internal data class LinkedPlaybackObservation(val lastPlayingAt: Long, val pausedAt: Long? = null) {
+        fun observePause(positionUpdatedAt: Long, now: Long): LinkedPlaybackObservation =
+            if (pausedAt != null) this else copy(
+                pausedAt = positionUpdatedAt.takeIf { it in lastPlayingAt..now } ?: lastPlayingAt
+            )
+
+        fun isWithinPauseGrace(now: Long): Boolean =
+            pausedAt?.let { now - it in 0L..LINK_GRACE_MS } == true
+    }
 
     @Volatile
     private var voiceNoteContext: VoiceNoteMediaContext? = null
@@ -109,29 +135,35 @@ object MediaControlGateway {
             .filter { isMediaApp(context, it.packageName) && isPlayingState(it.playbackState) }
             .maxByOrNull(::priority)
             ?.let { controller ->
-                rememberPlaying(controller.packageName, SystemClock.elapsedRealtime())
-                snapshotMediaItem(controller)
+                observeLinkedPlayback(controller, controller.playbackState)
+                snapshotVoiceMedia(controller)
             }
     }.getOrNull()
 
     internal fun prepareForVoiceNote(
         context: Context,
         forceStandalone: Boolean = false,
-        voiceCommandMedia: VoiceCommandMedia? = null
+        voiceCommandMedia: VoiceCommandMedia? = null,
+        voiceControlled: Boolean = false
     ): VoiceNoteMediaContext {
         voiceNoteCommandMedia = null
         val controller = if (forceStandalone) null else try {
             // A paused or stale session must not turn a spontaneous thought
             // into a media-linked recording.
             val controllers = findControllers(context).filter { isMediaApp(context, it.packageName) }
-            val commandController = voiceCommandMedia?.let { anchor ->
-                controllers.firstOrNull {
-                    snapshotMediaItem(it) == anchor &&
-                        (isPlayingState(it.playbackState) || isEligibleForLinkedRecording(it))
-                }
+            val voiceController = if (voiceControlled) {
+                controllers.asSequence().filter { isPlayingState(it.playbackState) }.maxByOrNull(::priority)
+                    ?: voiceCommandMedia?.let { anchor ->
+                        controllers.firstOrNull {
+                            it.sessionToken == anchor.session && anchor.hasSameItem(snapshotVoiceMedia(it)) &&
+                                isEligibleForLinkedRecording(it, voiceControlled = true)
+                        }
+                    }
+            } else {
+                null
             }
-            commandController ?: controllers.asSequence()
-                .filter { session -> isEligibleForLinkedRecording(session) }
+            voiceController ?: controllers.asSequence()
+                .filter { session -> isEligibleForLinkedRecording(session, voiceControlled) }
                 .maxByOrNull(::priority)
         } catch (_: Exception) {
             // Standalone recording must work without notification access too.
@@ -155,9 +187,11 @@ object MediaControlGateway {
 
         val state = controller.playbackState
         val currentlyPlaying = isPlayingState(state)
-        val commandMedia = voiceCommandMedia?.takeIf { it == snapshotMediaItem(controller) }
+        val commandMedia = if (voiceControlled) snapshotVoiceMedia(controller) else null
         // The command recognizer or assistant can briefly pause the same item before capture.
-        val wasPlaying = currentlyPlaying || (commandMedia != null && state?.state == PlaybackState.STATE_PAUSED)
+        val pausedAtHandoff = state?.state == PlaybackState.STATE_PAUSED && commandMedia != null &&
+            voiceCommandMedia?.hasSameItem(commandMedia) == true
+        val wasPlaying = currentlyPlaying || pausedAtHandoff
         val metadata = controller.metadata
         val (mediaTitle, mediaModule, mediaChapter, mediaAuthor) = mediaFields(
             controller.packageName,
@@ -303,21 +337,26 @@ object MediaControlGateway {
             if (supports(controller, PlaybackState.ACTION_PAUSE)) {
                 controller.transportControls.pause()
             } else {
-                dispatchMediaKey(controller, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                val keyCode = if (voiceControlled && state?.state != PlaybackState.STATE_PLAYING) {
+                    KeyEvent.KEYCODE_MEDIA_PAUSE
+                } else {
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                }
+                dispatchMediaKey(controller, keyCode)
             }
         }
         return noteContext
     }
 
-    private fun snapshotMediaItem(controller: MediaController): VoiceCommandMedia? {
+    private fun snapshotVoiceMedia(controller: MediaController): VoiceCommandMedia {
         val description = controller.metadata?.description
         val itemId = description?.mediaId?.takeIf(String::isNotBlank)
         val title = description?.title?.toString()?.takeIf(String::isNotBlank)
         val queueId = controller.playbackState?.activeQueueItemId?.takeIf { it >= 0L }
-        if (itemId == null && title == null && queueId == null) return null
-        return VoiceCommandMedia(
-            controller.sessionToken, itemId, queueId, title, description?.subtitle?.toString()
+        val item = if (itemId == null && title == null && queueId == null) null else VoiceMediaItem(
+            itemId, queueId, title, description?.subtitle?.toString()
         )
+        return VoiceCommandMedia(controller.sessionToken, item)
     }
 
     fun currentVoiceNoteContext(): VoiceNoteMediaContext? = voiceNoteContext
@@ -352,31 +391,30 @@ object MediaControlGateway {
 
     fun ensureVoiceNoteMediaPaused(context: Context): Boolean {
         val savedContext = voiceNoteContext ?: return true
-        if (!savedContext.wasPlaying || savedContext.packageName == null) return true
-
         val commandMedia = voiceNoteCommandMedia
+        if (savedContext.packageName == null || (!savedContext.wasPlaying && commandMedia == null)) return true
+
         val controller = try {
             findControllers(context)
                 .firstOrNull {
                     it.packageName == savedContext.packageName &&
-                        (commandMedia == null || snapshotMediaItem(it) == commandMedia)
+                        (commandMedia == null || commandMedia.matches(snapshotVoiceMedia(it)))
                 }
         } catch (_: Exception) {
             null
         } ?: return false
 
-        val stillPlaying = when (controller.playbackState?.state) {
-            PlaybackState.STATE_PLAYING,
-            PlaybackState.STATE_BUFFERING,
-            PlaybackState.STATE_CONNECTING -> true
-            else -> false
-        }
-        if (!stillPlaying) return true
+        val state = controller.playbackState
+        if (commandMedia != null && !isVoicePlaybackState(state)) return false
+        if (!isPlayingState(state)) return true
 
         if (supports(controller, PlaybackState.ACTION_PAUSE)) {
             controller.transportControls.pause()
         } else {
             dispatchMediaKey(controller, KeyEvent.KEYCODE_MEDIA_PAUSE)
+        }
+        if (commandMedia != null && !savedContext.wasPlaying) {
+            voiceNoteContext = savedContext.copy(wasPlaying = true)
         }
         return false
     }
@@ -386,10 +424,7 @@ object MediaControlGateway {
             findControllers(context)
                 .filter { isMediaApp(context, it.packageName) }
                 .forEach { controller ->
-                    val state = controller.playbackState
-                    if (isPlayingState(state)) {
-                        rememberPlaying(controller.packageName, SystemClock.elapsedRealtime())
-                    }
+                    observeLinkedPlayback(controller, controller.playbackState)
                     if (controller.packageName == YouTubeSourceLink.YOUTUBE_PACKAGE ||
                         controller.packageName == YouTubeSourceLink.YOUTUBE_MUSIC_PACKAGE
                     ) {
@@ -521,7 +556,9 @@ object MediaControlGateway {
         val commandMedia = voiceNoteCommandMedia
         voiceNoteContext = null
         voiceNoteCommandMedia = null
-        if (savedContext?.wasPlaying == true && savedContext.packageName != null) {
+        if (savedContext?.wasPlaying == true && savedContext.packageName != null &&
+            (commandMedia == null || commandMedia.item != null)
+        ) {
             pendingVoiceNoteResume?.scheduled?.let { resumeHandler.removeCallbacks(it) }
             pendingVoiceNoteResume = VoiceNoteResume(savedContext, delayMs, commandMedia)
         }
@@ -539,8 +576,8 @@ object MediaControlGateway {
             if (recordingBlocksMediaResume() || CallControlGateway.hasOngoingCall(appContext)) return@Runnable
             val attempt = resume.nextAttempt
             val finalAttempt = attempt == 3
-            attemptVoiceNoteResume(appContext, resume, attempt, finalAttempt)
-            if (finalAttempt) {
+            val alreadyPlaying = attemptVoiceNoteResume(appContext, resume, attempt, finalAttempt)
+            if (finalAttempt || (resume.commandMedia != null && alreadyPlaying)) {
                 pendingVoiceNoteResume = null
             } else {
                 resume.nextAttempt++
@@ -561,14 +598,14 @@ object MediaControlGateway {
         resume: VoiceNoteResume,
         attempt: Int,
         finalAttempt: Boolean
-    ) {
+    ): Boolean {
         val savedContext = resume.media
         val commandMedia = resume.commandMedia
         try {
             val controller = findControllers(context)
                 .firstOrNull {
                     it.packageName == savedContext.packageName &&
-                        (commandMedia == null || snapshotMediaItem(it) == commandMedia)
+                        (commandMedia == null || commandMedia.hasSameItem(snapshotVoiceMedia(it)))
                 }
             if (controller == null) {
                 ButtonEventStore.record(
@@ -578,7 +615,7 @@ object MediaControlGateway {
                         false
                     )
                 )
-                return
+                return false
             }
 
             val alreadyPlaying = when (controller.playbackState?.state) {
@@ -594,7 +631,7 @@ object MediaControlGateway {
                         true
                     )
                 )
-                return
+                return true
             }
 
             if (supports(controller, PlaybackState.ACTION_PLAY)) {
@@ -620,6 +657,7 @@ object MediaControlGateway {
                 )
             )
         }
+        return false
     }
 
     fun resumeDeferredAfterCall(context: Context) {
@@ -668,8 +706,7 @@ object MediaControlGateway {
             .maxByOrNull(::priority)
         if (controller != null) {
             VoicePlaybackTarget.Available(
-                controller.sessionToken,
-                snapshotMediaItem(controller),
+                snapshotVoiceMedia(controller),
                 isPlayingState(controller.playbackState)
             )
         } else {
@@ -698,21 +735,42 @@ object MediaControlGateway {
                 return@withVoicePlayback VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "$label is already playing")
             }
             if (!playing && !isPlayingState(state)) {
-                return@withVoicePlayback if (selected.wasPlaying) {
+                return@withVoicePlayback if (cancelPendingVoiceResume(selected.media) || selected.wasPlaying) {
                     VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Paused $label")
                 } else noVoiceMedia()
             }
             val action = if (playing) PlaybackState.ACTION_PLAY else PlaybackState.ACTION_PAUSE
-            if (state.actions and action == 0L) {
+            if (state.actions and action != 0L) {
+                if (playing) controller.transportControls.play() else controller.transportControls.pause()
+            } else if (canToggleVoicePlayback(state.state, state.actions, playing)) {
+                if (!dispatchMediaKey(controller, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) {
+                    return@withVoicePlayback VoicePlaybackResult(
+                        VoicePlaybackStatus.FAILED, "Could not send media command to $label"
+                    )
+                }
+            } else {
                 val labelAction = if (playing) "resume" else "pause"
                 return@withVoicePlayback VoicePlaybackResult(
                     VoicePlaybackStatus.UNSUPPORTED, "$label does not expose $labelAction control"
                 )
             }
 
-            if (playing) controller.transportControls.play() else controller.transportControls.pause()
+            if (!playing) cancelPendingVoiceResume(selected.media)
             VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, if (playing) "Resumed $label" else "Paused $label")
         }
+
+    private fun cancelPendingVoiceResume(media: VoiceCommandMedia): Boolean {
+        val resume = pendingVoiceNoteResume ?: return false
+        if (resume.commandMedia?.hasSameItem(media) != true) return false
+        pendingVoiceNoteResume = null
+        resume.scheduled?.let(resumeHandler::removeCallbacks)
+        return true
+    }
+
+    internal fun canToggleVoicePlayback(state: Int, actions: Long, playing: Boolean): Boolean {
+        val requiredState = if (playing) PlaybackState.STATE_PAUSED else PlaybackState.STATE_PLAYING
+        return state == requiredState && actions and PlaybackState.ACTION_PLAY_PAUSE != 0L
+    }
 
     internal fun rewindPlayback(
         context: Context,
@@ -721,6 +779,7 @@ object MediaControlGateway {
     ): VoicePlaybackResult {
         require(seconds in 10..60 && seconds % 10 == 0)
         return withVoicePlayback(context, target) { controller, state, _ ->
+            rememberPauseBeforeSeek(controller, state)
             val label = appLabel(context, controller.packageName)
             when (voiceRewindAction(state.position, state.actions)) {
                 VoiceRewindAction.SEEK -> {
@@ -763,11 +822,11 @@ object MediaControlGateway {
         is VoicePlaybackTarget.Unavailable -> target.result
         is VoicePlaybackTarget.Available -> try {
             val controller = findControllers(context).firstOrNull {
-                it.sessionToken == target.session && isMediaApp(context, it.packageName)
+                it.sessionToken == target.media.session && isMediaApp(context, it.packageName)
             }
             val state = controller?.playbackState
             if (controller == null || state == null || !isVoicePlaybackState(state) ||
-                (target.item != null && snapshotMediaItem(controller) != target.item)
+                !target.media.matches(snapshotVoiceMedia(controller))
             ) {
                 noVoiceMedia()
             } else {
@@ -801,6 +860,7 @@ object MediaControlGateway {
         val state = mediaController.playbackState
             ?: return Result(false, "$packageLabel has no playback position")
         return try {
+            rememberPauseBeforeSeek(mediaController, state)
             when {
                 supports(mediaController, PlaybackState.ACTION_SEEK_TO) -> {
                     val currentPosition = estimatedPosition(state)
@@ -828,6 +888,7 @@ object MediaControlGateway {
             ?: return Result(false, "$packageLabel has no playback position")
 
         return try {
+            rememberPauseBeforeSeek(mediaController, state)
             when {
                 supports(mediaController, PlaybackState.ACTION_SEEK_TO) -> {
                     val targetPosition = estimatedPosition(state) + SEEK_STEP_MS
@@ -870,36 +931,59 @@ object MediaControlGateway {
     private fun findControllers(context: Context): List<MediaController> {
         val manager = context.getSystemService(MediaSessionManager::class.java)
         val listener = ComponentName(context, RiderNotificationListenerService::class.java)
-        return manager.getActiveSessions(listener)
+        return manager.getActiveSessions(listener).also { controllers ->
+            if (linkedPlaybackBySession.isNotEmpty()) {
+                linkedPlaybackBySession.keys.retainAll(controllers.mapTo(mutableSetOf()) { it.sessionToken })
+            }
+        }
     }
 
     /**
-     * A paused media session is linked only when this process observed it playing
-     * within the previous 12 seconds. A stale paused session at app launch is not
-     * proof that playback happened during Rider Notes' lifetime.
+     * Voice commands use the original pause of the same session. Standard
+     * recordings retain their existing app-level playback lookup.
      */
-    private fun isEligibleForLinkedRecording(controller: MediaController): Boolean {
-        val pkg = controller.packageName
+    private fun isEligibleForLinkedRecording(controller: MediaController, voiceControlled: Boolean): Boolean {
         val state = controller.playbackState ?: return false
         val now = SystemClock.elapsedRealtime()
         if (state.state == PlaybackState.STATE_PLAYING) {
-            rememberPlaying(pkg, now)
+            observeLinkedPlayback(controller, state, now)
             return true
         }
-        if (state.state != PlaybackState.STATE_PAUSED ||
-            !observedPlayingPackages.contains(pkg)) return false
-        val observedAt = lastKnownPlayingAt[pkg] ?: return false
-        return isWithinLinkedRecordingGrace(observedAt, state.lastPositionUpdateTime, now)
+        if (state.state != PlaybackState.STATE_PAUSED) return false
+        val observation = if (voiceControlled) {
+            observeLinkedPlayback(controller, state, now)
+        } else {
+            lastKnownPlayingAt[controller.packageName]?.let { lastPlayingAt ->
+                LinkedPlaybackObservation(lastPlayingAt).observePause(state.lastPositionUpdateTime, now)
+            }
+        }
+        return observation?.isWithinPauseGrace(now) == true
     }
 
-    private fun rememberPlaying(packageName: String, now: Long) {
-        lastKnownPlayingAt[packageName] = now
-        observedPlayingPackages.add(packageName)
+    private fun observeLinkedPlayback(
+        controller: MediaController,
+        state: PlaybackState?,
+        now: Long = SystemClock.elapsedRealtime()
+    ): LinkedPlaybackObservation? {
+        val session = controller.sessionToken
+        return when {
+            isPlayingState(state) -> {
+                lastKnownPlayingAt[controller.packageName] = now
+                LinkedPlaybackObservation(now).also { linkedPlaybackBySession[session] = it }
+            }
+            state?.state == PlaybackState.STATE_PAUSED -> linkedPlaybackBySession.computeIfPresent(session) { _, prior ->
+                prior.observePause(state.lastPositionUpdateTime, now)
+            }
+            else -> {
+                linkedPlaybackBySession.remove(session)
+                null
+            }
+        }
     }
 
-    internal fun isWithinLinkedRecordingGrace(observedAt: Long, positionUpdatedAt: Long, now: Long): Boolean {
-        val pausedAt = positionUpdatedAt.takeIf { it in observedAt..now } ?: observedAt
-        return now - pausedAt in 0L..LINK_GRACE_MS
+    private fun rememberPauseBeforeSeek(controller: MediaController, state: PlaybackState) {
+        // A seek can update PlaybackState.lastPositionUpdateTime without restarting playback.
+        if (state.state == PlaybackState.STATE_PAUSED) observeLinkedPlayback(controller, state)
     }
 
     private fun priority(controller: MediaController): Int =
@@ -932,14 +1016,15 @@ object MediaControlGateway {
         return actions and action != 0L
     }
 
-    private fun dispatchMediaKey(controller: MediaController, keyCode: Int) {
+    private fun dispatchMediaKey(controller: MediaController, keyCode: Int): Boolean {
         val now = SystemClock.uptimeMillis()
-        controller.dispatchMediaButtonEvent(
+        val dispatched = controller.dispatchMediaButtonEvent(
             KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
         )
         controller.dispatchMediaButtonEvent(
             KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0)
         )
+        return dispatched
     }
 
     private fun metadataTextValues(metadata: MediaMetadata?): List<String> {

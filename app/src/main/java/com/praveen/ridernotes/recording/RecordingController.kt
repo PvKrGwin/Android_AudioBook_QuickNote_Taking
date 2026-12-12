@@ -95,7 +95,8 @@ object RecordingController {
         val mediaContext = MediaControlGateway.prepareForVoiceNote(
             context,
             forceStandalone = noteStart.standalone,
-            voiceCommandMedia = voiceCommandMedia
+            voiceCommandMedia = voiceCommandMedia,
+            voiceControlled = noteStart.voiceControlled
         )
         pendingCloudRevision(context)?.let { revision ->
             deferredNoteStart = noteStart

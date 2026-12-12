@@ -145,6 +145,7 @@ import com.praveen.ridernotes.input.RemotePressPatternDetector
 import com.praveen.ridernotes.media.MediaControlGateway
 import com.praveen.ridernotes.media.SharedMediaLinkStore
 import com.praveen.ridernotes.media.YouTubeSourceLink
+import com.praveen.ridernotes.recording.NoteBackupRestore
 import com.praveen.ridernotes.recording.SavedVoiceNote
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import com.praveen.ridernotes.recording.RecordingController
@@ -167,13 +168,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.ByteArrayOutputStream
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 class MainActivity : ComponentActivity() {
@@ -196,8 +196,9 @@ class MainActivity : ComponentActivity() {
         val launch = voiceLaunchPending ?: return@Runnable
         if (voiceCommandScreenReady()) {
             voiceLaunchPending = null
-            if (voiceCommandsOnOpen.value && hasMicrophonePermission()) {
-                listenForVoiceCommand(assistantOpened = launch == VoiceLaunch.ASSISTANT)
+            val assistantOpened = launch == VoiceLaunch.ASSISTANT
+            if (voiceCommandsOnOpen.value && (assistantOpened || hasMicrophonePermission())) {
+                listenForVoiceCommand(assistantOpened)
             }
         }
     }
@@ -290,6 +291,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private var pendingExportNotes: List<SavedVoiceNote> = emptyList()
+    private var importingNotesBackup = false
 
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
@@ -969,13 +971,19 @@ class MainActivity : ComponentActivity() {
 
     private fun listenForVoiceCommand(assistantOpened: Boolean = false) {
         voiceLaunchPending = null
-        if (!voiceCommandScreenReady() || recordingBlocksCloudReview() || listeningForVoiceCommand.value) return
-        if (!hasMicrophonePermission()) {
-            requestRecordingPermissions()
-            return
-        }
+        if (!voiceCommandScreenReady() || recordingBlocksCloudReview()) return
+        // An identified assistant launch can replace a passive or manual listener.
+        if (voiceCommandSession?.assistantId != null || (listeningForVoiceCommand.value && !assistantOpened)) return
         if (assistantOpened && !voiceCommandsAvailable.value) {
             voiceCommandMessage.value = "On-device voice commands are unavailable on this phone."
+            return
+        }
+        if (!hasMicrophonePermission()) {
+            if (assistantOpened) {
+                voiceCommandMessage.value = "In Home, tap Enable microphone to use voice commands."
+            } else {
+                requestRecordingPermissions()
+            }
             return
         }
         cancelVoiceCommand()
@@ -1732,61 +1740,52 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestImport() {
-        if (blockWriteForPendingCloud("importing a backup")) return
+        if (importingNotesBackup || blockWriteForPendingCloud("importing a backup")) return
         importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
     }
 
     private fun importBackup(source: android.net.Uri) {
-        if (blockWriteForPendingCloud("importing a backup")) return
-        var importedFiles = 0
-        var importedNotes = 0
-        try {
-            val folder = File(filesDir, "voice_notes").apply { mkdirs() }
-            val allowedExtensions = SavedVoiceNoteRepository.audioExtensions + setOf("json", "txt", "vtt", "srt")
-            val entries = linkedMapOf<String, ByteArray>()
-            contentResolver.openInputStream(source)?.use { stream ->
-                ZipInputStream(stream).use { zip ->
-                    var entry = zip.nextEntry
-                    while (entry != null) {
-                        val safeName = entry.name.substringAfterLast('/')
-                        val extension = safeName.substringAfterLast('.', "").lowercase()
-                        if (!entry.isDirectory &&
-                            safeName.isNotBlank() &&
-                            extension in allowedExtensions
-                        ) {
-                            val output = ByteArrayOutputStream()
-                            zip.copyTo(output)
-                            entries[safeName] = output.toByteArray()
+        if (importingNotesBackup || blockWriteForPendingCloud("importing a backup")) return
+        importingNotesBackup = true
+        backupStatus.value = "Restoring Notes backup…"
+        Thread {
+            val result = runCatching {
+                val staged = Files.createTempDirectory(filesDir.toPath(), "rider-note-import-").toFile()
+                try {
+                    contentResolver.openInputStream(source)?.use { NoteBackupRestore.stageZip(it, staged) }
+                        ?: error("Backup could not be opened")
+                    synchronized(TopicLibraryRepository) {
+                        if (SyncRevisionStore.pendingRemote(this) != null) return@synchronized null
+                        val folder = File(filesDir, "voice_notes").apply { mkdirs() }
+                        val evictedNotes = PhoneMediaStorage.evictedRecordings(this)
+                            .mapTo(hashSetOf()) { it.nameWithoutExtension }
+                        NoteBackupRestore.install(staged, folder, evictedNotes).also {
+                            if (it.notes > 0) SyncRevisionStore.markLocalModified(this)
                         }
-                        zip.closeEntry()
-                        entry = zip.nextEntry
                     }
+                } finally {
+                    staged.deleteRecursively()
                 }
-            } ?: error("Backup could not be opened")
-            entries.keys.map { it.substringBeforeLast('.') }.distinct().forEach { base ->
-                if (entries["$base.m4a"] == null) return@forEach
-                var restoredBase = base
-                var copy = 2
-                while (File(folder, "$restoredBase.m4a").exists()) {
-                    restoredBase = "${base}_imported_$copy"
-                    copy += 1
-                }
-                allowedExtensions.forEach { extension ->
-                    entries["$base.$extension"]?.let { bytes ->
-                        File(folder, "$restoredBase.$extension").writeBytes(bytes)
-                        importedFiles += 1
-                    }
-                }
-                importedNotes += 1
             }
-            refreshSavedNotes()
-            SyncRevisionStore.markLocalModified(this)
-            backupStatus.value =
-                "Backup restored: $importedNotes note(s), $importedFiles file(s). " +
-                    "Expand its source heading to view it."
-        } catch (error: Exception) {
-            backupStatus.value = "Import failed: ${error.javaClass.simpleName}"
-        }
+            runOnUiThread {
+                importingNotesBackup = false
+                result.onSuccess { restored ->
+                    if (restored == null) {
+                        if (!blockWriteForPendingCloud("importing a backup")) {
+                            backupStatus.value = "Cloud version changed. Import the backup again."
+                        }
+                    } else {
+                        refreshSavedNotes()
+                        backupStatus.value =
+                            "Backup restored: ${restored.notes} note(s), ${restored.files} file(s). " +
+                                "Expand its source heading to view it."
+                    }
+                }.onFailure { error ->
+                    PhoneStorageFeedback.report(this, error)
+                    backupStatus.value = "Import failed: ${error.javaClass.simpleName}"
+                }
+            }
+        }.start()
     }
 
     private fun exportText(note: SavedVoiceNote): String = buildString {

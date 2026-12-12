@@ -169,22 +169,24 @@ internal class VoicePcmRecorder(
         fun finish(): Result<Unit> {
             completed?.let { return it }
             return runCatching<Unit> {
-                writer.use {
+                try {
+                    writer.use {
+                        if (size > 0) {
+                            // Preserve the last complete chunk if a storage error cut a write short.
+                            it.setLength(WAVE_HEADER_BYTES + size)
+                            it.seek(0)
+                            it.write(waveHeader(size))
+                        }
+                    }
                     if (size > 0) {
-                        // Preserve the last complete chunk if a storage error cut a write short.
-                        it.setLength(WAVE_HEADER_BYTES + size)
-                        it.seek(0)
-                        it.write(waveHeader(size))
+                        try {
+                            Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                        } catch (_: AtomicMoveNotSupportedException) {
+                            Files.move(staged.toPath(), target.toPath())
+                        }
                     }
-                }
-                if (size == 0L) {
+                } finally {
                     staged.delete()
-                } else {
-                    try {
-                        Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-                    } catch (_: AtomicMoveNotSupportedException) {
-                        Files.move(staged.toPath(), target.toPath())
-                    }
                 }
             }.also { completed = it }
         }

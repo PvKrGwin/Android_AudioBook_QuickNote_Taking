@@ -233,7 +233,7 @@ class VoiceRecordingService : Service() {
                 )
             }
             updateNotification(
-                if (voiceControlled) "Recording voice note · say “Stop recording notes” to save"
+                if (voiceControlled) "Recording voice note · say “Rider Notes, Stop” to save"
                 else "Recording voice note…"
             )
             ButtonEventStore.record(
