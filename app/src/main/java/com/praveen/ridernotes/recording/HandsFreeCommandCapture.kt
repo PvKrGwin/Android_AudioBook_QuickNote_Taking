@@ -3,6 +3,9 @@ package com.praveen.ridernotes.recording
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import kotlin.math.sqrt
+import kotlin.math.log10
 import com.praveen.ridernotes.voice.LockScreenVoiceCommandDetector
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -12,13 +15,18 @@ internal class HandsFreeCommandCapture(
     private val onResult: (LockScreenVoiceCommandDetector.Result) -> Unit,
     private val onReady: () -> Unit,
     private val onFailure: (String) -> Unit,
-    private val onClosed: () -> Unit
+    private val onClosed: () -> Unit,
+    private val onDiagnostics: (String) -> Unit = {}
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
     private val resetRequested = AtomicBoolean(false)
     // The microphone reader also owns the detector, including its release.
+    private var lastDiagnosticAt = 0L
+    private var energy = 0.0
+    private var sampleCount = 0L
+    private var peak = 0
     private var detector: LockScreenVoiceCommandDetector? = null
     private val microphone = HandsFreeMicrophone(
         context,
@@ -50,7 +58,29 @@ internal class HandsFreeCommandCapture(
     private fun accept(samples: ShortArray, count: Int) {
         if (closed.get() || paused.get()) return
         val active = detector ?: return
-        if (resetRequested.getAndSet(false)) active.reset()
+        if (resetRequested.getAndSet(false)) {
+            active.reset()
+            energy = 0.0
+            sampleCount = 0L
+            peak = 0
+        }
+        for (i in 0 until count) {
+            val value = samples[i].toInt()
+            energy += value.toDouble() * value
+            peak = maxOf(peak, kotlin.math.abs(value))
+        }
+        sampleCount += count
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDiagnosticAt >= 500L && sampleCount > 0) {
+            val rms = sqrt(energy / sampleCount.toDouble()) / 32768.0
+            val db = (20 * log10(rms.coerceAtLeast(0.000001))).toInt()
+            val info = "Phone mic · RMS $db dBFS · peak $peak · offline detector running"
+            postIfOpen { if (!paused.get()) onDiagnostics(info) }
+            lastDiagnosticAt = now
+            energy = 0.0
+            sampleCount = 0L
+            peak = 0
+        }
         val result = active.accept(samples, count) ?: return
         if (paused.compareAndSet(false, true)) postIfOpen { onResult(result) }
     }
