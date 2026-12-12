@@ -19,7 +19,8 @@ internal class HandsFreeMicrophone(
     private val onReady: () -> Unit,
     private val onFailure: (String) -> Unit,
     private val onClosed: () -> Unit,
-    private val onRoute: (String) -> Unit = {}
+    private val onRoute: (String) -> Unit = {},
+    private val echoCancelled: Boolean = true
 ) : AutoCloseable {
     private val lock = Any()
 
@@ -67,7 +68,7 @@ internal class HandsFreeMicrophone(
             )
             check(minimumBuffer > 0) { "The phone microphone does not support hands-free audio." }
             val audio = AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setAudioSource(if (echoCancelled) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setSampleRate(SAMPLE_RATE)
@@ -81,13 +82,16 @@ internal class HandsFreeMicrophone(
             check(audio.state == AudioRecord.STATE_INITIALIZED) { "The phone microphone could not initialize." }
             selectInput(manager, audio, phoneMic)
             // Some devices provide speaker echo cancellation for this capture session.
-            echoCanceler = runCatching {
-                if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(audio.audioSessionId) else null
-            }.getOrNull()
-            runCatching { echoCanceler?.setEnabled(true) }
-            noiseSuppressor = runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(audio.audioSessionId) else null }.getOrNull()
-            runCatching { noiseSuppressor?.setEnabled(true) }
-            val effects = " · communication source · AEC " + (runCatching { echoCanceler?.enabled == true }.getOrDefault(false)) + " · NS " + (runCatching { noiseSuppressor?.enabled == true }.getOrDefault(false))
+            if (echoCancelled) {
+                echoCanceler = runCatching {
+                    if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(audio.audioSessionId) else null
+                }.getOrNull()
+                runCatching { echoCanceler?.setEnabled(true) }
+                noiseSuppressor = runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(audio.audioSessionId) else null }.getOrNull()
+                runCatching { noiseSuppressor?.setEnabled(true) }
+            }
+            val source = if (echoCancelled) "communication" else "recognition"
+            val effects = " · $source source · AEC " + (runCatching { echoCanceler?.enabled == true }.getOrDefault(false)) + " · NS " + (runCatching { noiseSuppressor?.enabled == true }.getOrDefault(false))
             synchronized(lock) {
                 if (closing) return
                 input = audio

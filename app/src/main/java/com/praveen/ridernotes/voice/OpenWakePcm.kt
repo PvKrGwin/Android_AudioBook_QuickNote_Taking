@@ -12,7 +12,7 @@ import ai.onnxruntime.OrtSession
 import android.util.Log
 import java.nio.FloatBuffer
 
-internal class OpenWakePcm(context: Context) : AutoCloseable {
+internal class OpenWakePcm(context: Context, val threshold: Float = 0.5f) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment()
     private val opts = OrtSession.SessionOptions().apply { setIntraOpNumThreads(1); setInterOpNumThreads(1) }
     private val ortEnv = env
@@ -29,14 +29,17 @@ internal class OpenWakePcm(context: Context) : AutoCloseable {
     private var filled = 0
     var score = 0f
         private set
-    private var predictionCount = 0
+    var peakScore = 0f
+        private set
+    var predictionCount = 0
+        private set
     init { reset() }
     fun reset() {
         rawBuffer.fill(0f); rawWritePos = 0; rawTotalWritten = 0L; filled = 0
         melBuffer.clear(); featureBuffer.clear()
         repeat(MEL_WINDOW_FRAMES) { melBuffer.add(FloatArray(MEL_BINS) { 1f }) }
         repeat(FEATURE_WINDOW) { featureBuffer.add(FloatArray(EMBEDDING_DIM)) }
-        score = 0f; predictionCount = 0
+        score = 0f; peakScore = 0f; predictionCount = 0
     }
     fun accept(samples: ShortArray, count: Int): Boolean {
         var detected = false
@@ -53,7 +56,11 @@ internal class OpenWakePcm(context: Context) : AutoCloseable {
             featureBuffer.add(embedding)
             while (featureBuffer.size > FEATURE_WINDOW) featureBuffer.removeAt(0)
             score = runWakeWordModel(featureBuffer)
-            if (++predictionCount > 5 && score >= 0.5f) detected = true
+            check(score.isFinite() && score in 0f..1f) { "Wake classifier returned invalid score: $score" }
+            if (++predictionCount > 5) {
+                peakScore = maxOf(peakScore, score)
+                if (score >= threshold) detected = true
+            }
         }
         return detected
     }
@@ -80,7 +87,7 @@ internal class OpenWakePcm(context: Context) : AutoCloseable {
 
     private fun getLastNSamples(n: Int): FloatArray {
         val result = FloatArray(n)
-        val available = minOf(n, rawBuffer.size, rawTotalWritten.toInt())
+        val available = minOf(n.toLong(), rawBuffer.size.toLong(), rawTotalWritten).toInt()
         var readPos = (rawWritePos - available + rawBuffer.size) % rawBuffer.size
         for (i in 0 until available) {
             result[n - available + i] = rawBuffer[readPos]
@@ -146,9 +153,9 @@ internal class OpenWakePcm(context: Context) : AutoCloseable {
     }
 
     private fun runWakeWordModel(features: List<FloatArray>): Float {
-        val env = ortEnv ?: return 0f
-        val session = wakeWordSession ?: return 0f
-        val inputName = wakeWordInputName ?: return 0f
+        val env = ortEnv
+        val session = wakeWordSession
+        val inputName = wakeWordInputName
         return try {
             val flatData = FloatArray(FEATURE_WINDOW * EMBEDDING_DIM)
             for (i in 0 until FEATURE_WINDOW) {
@@ -163,8 +170,7 @@ internal class OpenWakePcm(context: Context) : AutoCloseable {
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Wake word model error", e)
-            0f
+            throw IllegalStateException("Wake classifier inference failed: ${e.message}", e)
         }
     }
 

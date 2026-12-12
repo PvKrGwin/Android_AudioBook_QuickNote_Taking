@@ -10,6 +10,7 @@ import android.media.AudioFocusRequest
 import android.media.ToneGenerator
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.OpenWakePcm
+import com.praveen.ridernotes.voice.WakeListeningPreferences
 import com.praveen.ridernotes.voice.RecentVoiceSamples
 import kotlin.math.sqrt
 import kotlin.math.log10
@@ -35,6 +36,8 @@ internal class HandsFreeCommandCapture(
     private var energy = 0.0
     private var sampleCount = 0L
     private var peak = 0
+    private var sessionPeak = 0
+    private val wakeOptions = WakeListeningPreferences.read(context)
     private var microphoneLabel = "Microphone route pending"
     @Volatile private var scribText = "No Scrib result yet"
     private val manager = context.getSystemService(AudioManager::class.java)
@@ -107,13 +110,14 @@ internal class HandsFreeCommandCapture(
     private val microphone = HandsFreeMicrophone(
         context,
         onPcm = ::accept,
+        echoCancelled = wakeOptions.echoCancelled,
         onRoute = { label ->
             microphoneLabel = label
             resetRequested.set(true)
             postIfOpen { onDiagnostics(label + " · route changed") }
         },
         onReady = {
-            detector = OpenWakePcm(context)
+            detector = OpenWakePcm(context, wakeOptions.threshold)
             postIfOpen(onReady)
         },
         onFailure = { message -> postIfOpen { onFailure(message) } },
@@ -153,6 +157,7 @@ internal class HandsFreeCommandCapture(
             energy = 0.0
             sampleCount = 0L
             peak = 0
+            sessionPeak = 0
         }
         for (i in 0 until count) {
             val value = samples[i].toInt()
@@ -160,19 +165,24 @@ internal class HandsFreeCommandCapture(
             peak = maxOf(peak, kotlin.math.abs(value))
         }
         sampleCount += count
+        sessionPeak = maxOf(sessionPeak, peak)
+        // Report the scores after inference, not before the latest audio chunk.
+        if (commandUntil != 0L) captureCommand(samples, count)
+        else if (active.accept(samples, count)) wake()
         val now = SystemClock.elapsedRealtime()
         if (now - lastDiagnosticAt >= 500L && sampleCount > 0) {
             val rms = sqrt(energy / sampleCount.toDouble()) / 32768.0
             val db = (20 * log10(rms.coerceAtLeast(0.000001))).toInt()
-            val info = "$microphoneLabel · RMS $db dBFS · peak $peak · openWakeWord score ${active.score}\nMode: ${if (commandUntil == 0L) "Waiting for Hey Jarvis" else "Command window"}\nScrib: $scribText"
+            fun formatScore(value: Float) = String.format(java.util.Locale.US, "%.4f", value)
+            val info = "$microphoneLabel\nRMS $db dBFS · PCM peak $peak / 32768 · session peak $sessionPeak\n" +
+                "Hey Jarvis score: ${formatScore(active.score)} · best: ${formatScore(active.peakScore)} · threshold: ${formatScore(active.threshold)}\n" +
+                "Model predictions: ${active.predictionCount} · Mode: ${if (commandUntil == 0L) "Waiting for Hey Jarvis" else "Command window"}\nScrib: $scribText"
             postIfOpen { if (!paused.get()) onDiagnostics(info) }
             lastDiagnosticAt = now
             energy = 0.0
             sampleCount = 0L
             peak = 0
         }
-        if (commandUntil != 0L) captureCommand(samples, count)
-        else if (active.accept(samples, count)) wake()
     }
 
     private fun postIfOpen(action: () -> Unit) {

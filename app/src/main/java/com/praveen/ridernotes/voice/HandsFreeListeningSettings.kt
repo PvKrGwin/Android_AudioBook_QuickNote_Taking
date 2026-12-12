@@ -17,6 +17,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.praveen.ridernotes.appearance.ToggleChoice
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +38,8 @@ internal fun HandsFreeListeningSettings(
 ) {
     var startError by remember { mutableStateOf<String?>(null) }
     if (state.isActive) return
+    val context = LocalContext.current
+    var options by remember { mutableStateOf(WakeListeningPreferences.read(context)) }
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -48,6 +52,15 @@ internal fun HandsFreeListeningSettings(
                 "Listening ends when you stop the session or the battery drops below 15%. " +
                     "One reminder plays after 30 minutes, once any active command or recording finishes."
             )
+            ToggleChoice("Echo-cancelled microphone (speaker playback)", options.echoCancelled) {
+                options = options.copy(echoCancelled = it)
+                WakeListeningPreferences.write(context, options)
+            }
+            ToggleChoice("Higher wake sensitivity (more false wakes possible)", options.highSensitivity) {
+                options = options.copy(highSensitivity = it)
+                WakeListeningPreferences.write(context, options)
+            }
+            Text("For a quiet-room test, leave echo cancellation off. Turn it on before starting when testing against speaker playback. Standard threshold: 0.50; high sensitivity: 0.30.", style = MaterialTheme.typography.bodySmall)
             if (microphoneEnabled) {
                 TactileButton(onClick = { startError = onStart() }, enabled = canStart) {
                     Text("Start hands-free listening")
@@ -66,7 +79,7 @@ internal fun HandsFreeListeningSettings(
 internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -> Unit) {
     if (!state.isActive) return
 
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(true) }
     val contentColor = adaptiveStatusColor(Color(0xFF07564B), Color(0xFFC1F4E9))
     Card(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -108,7 +121,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
             if (expanded) {
                 Text(state.diagnostics ?: "Waiting for microphone samples…")
                 Text("Last command: " + (state.lastCommand ?: "None detected"))
-                Text("Recognition: local keyword model (no internet required)")
+                Text("Recognition: openWakeWord, on device (no internet required)")
                 Text("Status: " + (state.message ?: "Starting"))
             }
         }

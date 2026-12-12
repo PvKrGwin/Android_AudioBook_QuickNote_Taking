@@ -271,8 +271,8 @@ class VoiceRecordingService : Service() {
             },
             onReady = {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
-                    HandsFreeSession.updateMessage("Listening for Rider Notes commands.")
-                    updateNotification("Hands-free listening · say “Rider Notes, Record”")
+                    HandsFreeSession.updateMessage("Waiting for “Hey Jarvis”.")
+                    updateNotification("Hands-free listening · say “Hey Jarvis”")
                     if (handsFreeReminderPending && capture.pauseForAnnouncement()) announceHandsFreeReminder(capture)
                 }
             },
