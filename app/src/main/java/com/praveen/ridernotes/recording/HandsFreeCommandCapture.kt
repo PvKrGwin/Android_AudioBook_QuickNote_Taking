@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.ToneGenerator
+import com.praveen.ridernotes.R
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.OpenWakePcm
 import com.praveen.ridernotes.voice.WakeListeningPreferences
@@ -25,7 +26,8 @@ internal class HandsFreeCommandCapture(
     private val onReady: () -> Unit,
     private val onFailure: (String) -> Unit,
     private val onClosed: () -> Unit,
-    private val onDiagnostics: (String) -> Unit = {}
+    private val onDiagnostics: (String) -> Unit = {},
+    private val onWakeStatus: (String) -> Unit = {}
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
@@ -46,13 +48,18 @@ internal class HandsFreeCommandCapture(
         .setOnAudioFocusChangeListener { }.build()
     private var focusHeld = false
     private var tone: ToneGenerator? = null
+    private val wakePrompt = RecordingAnnouncement(context)
+    @Volatile private var wakeCueStatus = "Not triggered yet"
     @Volatile private var commandUntil = 0L
     @Volatile private var commandAfter = 0L
     @Volatile private var submitted = false
     private val commandAudio = RecentVoiceSamples(16000 * 4)
     private var speechStart = -1L
     private var quiet = 0
-    private val expiry = Runnable { endWindow() }
+    private val expiry = Runnable {
+        endWindow()
+        if (!paused.get() && !closed.get()) onWakeStatus("Waiting for “Hey Jarvis”.")
+    }
     private val scribProbe = ScribCommandProbe(context) { text ->
         scribText = text
         if (!closed.get() && !paused.get() && submitted && SystemClock.elapsedRealtime() <= commandUntil) {
@@ -67,22 +74,47 @@ internal class HandsFreeCommandCapture(
     private fun wake() {
         postIfOpen {
             if (paused.get() || commandUntil != 0L) return@postIfOpen
-            focusHeld = runCatching { manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
-            runCatching {
-                tone = ToneGenerator(AudioManager.STREAM_MUSIC, 55)
-                tone?.startTone(ToneGenerator.TONE_PROP_ACK, 160)
-            }
-            commandAfter = SystemClock.elapsedRealtime() + 350L
-            commandUntil = commandAfter + 15000L
+            // Do not feed the acknowledgement sound into command recognition.
+            commandAfter = Long.MAX_VALUE
+            commandUntil = SystemClock.elapsedRealtime() + 20000L
             submitted = false
             resetRequested.set(true)
-            scribText = "Wake detected · say command after beep"
-            main.postDelayed(expiry, 15350L)
+            focusHeld = runCatching { manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
+            wakeCueStatus = "Playing wake cue"
+            onWakeStatus("Wake detected · playing acknowledgement")
+            wakePrompt.playResource(
+                R.raw.cue_hands_free_wake_beep,
+                onFinished = { openCommandWindow("Wake cue playback completed", 80L) },
+                onFailure = {
+                    val started = runCatching {
+                        tone = ToneGenerator(AudioManager.STREAM_MUSIC, 100)
+                        tone?.startTone(ToneGenerator.TONE_PROP_ACK, 300) == true
+                    }.getOrDefault(false)
+                    openCommandWindow(
+                        if (started) "Fallback tone started" else "Wake cue unavailable",
+                        if (started) 350L else 0L
+                    )
+                }
+            )
         }
+    }
+
+    private fun openCommandWindow(cue: String, delayMs: Long) {
+        if (closed.get() || paused.get() || commandUntil == 0L) return
+        wakeCueStatus = cue
+        commandAfter = SystemClock.elapsedRealtime() + delayMs
+        commandUntil = commandAfter + 15000L
+        resetRequested.set(true)
+        scribText = "Wake detected · say command"
+        onWakeStatus("Wake detected · say “Record” or another command.")
+        main.removeCallbacks(expiry)
+        main.postDelayed(expiry, delayMs + 15000L)
     }
 
     private fun endWindow() {
         commandUntil = 0L
+        commandAfter = 0L
+        wakePrompt.cancel()
         submitted = false
         resetRequested.set(true)
         main.removeCallbacks(expiry)
@@ -176,7 +208,7 @@ internal class HandsFreeCommandCapture(
             fun formatScore(value: Float) = String.format(java.util.Locale.US, "%.4f", value)
             val info = "$microphoneLabel\nRMS $db dBFS · PCM peak $peak / 32768 · session peak $sessionPeak\n" +
                 "Hey Jarvis score: ${formatScore(active.score)} · best: ${formatScore(active.peakScore)} · threshold: ${formatScore(active.threshold)}\n" +
-                "Model predictions: ${active.predictionCount} · Mode: ${if (commandUntil == 0L) "Waiting for Hey Jarvis" else "Command window"}\nScrib: $scribText"
+                "Model predictions: ${active.predictionCount} · Mode: ${if (commandUntil == 0L) "Waiting for Hey Jarvis" else "Command window"}\nWake cue: $wakeCueStatus\nScrib: $scribText"
             postIfOpen { if (!paused.get()) onDiagnostics(info) }
             lastDiagnosticAt = now
             energy = 0.0

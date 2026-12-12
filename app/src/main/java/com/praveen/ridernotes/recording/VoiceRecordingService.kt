@@ -50,6 +50,7 @@ class VoiceRecordingService : Service() {
     private var recorder: MediaRecorder? = null
     private var voiceRecorder: VoicePcmRecorder? = null
     private var voiceStopDetector: VoiceStopDetector? = null
+    private var handsFreeStopFallback: RecordingStopFallback? = null
     private var outputFile: File? = null
     private var recordingStarted = false
     private var pauseRetryDeadlineElapsedMs = 0L
@@ -274,6 +275,12 @@ class VoiceRecordingService : Service() {
                     HandsFreeSession.updateMessage("Waiting for “Hey Jarvis”.")
                     updateNotification("Hands-free listening · say “Hey Jarvis”")
                     if (handsFreeReminderPending && capture.pauseForAnnouncement()) announceHandsFreeReminder(capture)
+                }
+            },
+            onWakeStatus = { message ->
+                if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
+                    HandsFreeSession.updateMessage(message)
+                    updateNotification(message)
                 }
             },
             onDiagnostics = { details ->
@@ -614,6 +621,27 @@ class VoiceRecordingService : Service() {
         val preferredInput = prepareBluetoothInput()
         val detector = checkNotNull(voiceStopDetector)
         val detectorFinished = AtomicBoolean(false)
+        val stopRequested = AtomicBoolean(false)
+        fun requestVoiceStop(source: String) {
+            if (!stopRequested.compareAndSet(false, true)) return
+            handler.post {
+                if (voiceStopDetector === detector && recordingStarted && !stopping) {
+                    if (handsFreeRecording) HandsFreeSession.updateDiagnostics("Stop recognized by $source", "Rider Notes Stop")
+                    stopAndSave("voice command")
+                }
+            }
+        }
+        val fallback = if (handsFreeRecording) RecordingStopFallback(
+            this,
+            onMatch = { requestVoiceStop("Scrib") },
+            onDiagnostic = { details ->
+                if (voiceStopDetector === detector && recordingStarted && !stopping) {
+                    HandsFreeSession.updateDiagnostics(details)
+                }
+            }
+        ) else null
+        handsFreeStopFallback = fallback
+        if (fallback != null) HandsFreeSession.updateDiagnostics("Recording · stop recognizer ready (Sherpa + short-utterance Scrib fallback)")
         val pcmRecorder = VoicePcmRecorder(
             file = file,
             preferredDevice = preferredInput,
@@ -622,22 +650,26 @@ class VoiceRecordingService : Service() {
                     runCatching { detector.accept(samples, count) }
                         .onSuccess { matched ->
                             if (matched && detectorFinished.compareAndSet(false, true)) {
-                                handler.post {
-                                    if (recordingStarted && !stopping) stopAndSave("voice command")
-                                }
+                                requestVoiceStop("Sherpa")
                             }
                         }.onFailure {
                             if (detectorFinished.compareAndSet(false, true)) {
                                 runCatching { detector.close() }
                                 handler.post {
                                     if (recordingStarted && !stopping) {
-                                        reportVoiceStopUnavailable()
-                                        updateNotification("Recording voice note · tap Stop and save")
+                                        if (fallback != null) {
+                                            HandsFreeSession.updateDiagnostics("Sherpa stop failed · Scrib fallback active; manual Stop also available")
+                                            updateNotification("Recording · say Rider Notes Stop or tap Stop and save")
+                                        } else {
+                                            reportVoiceStopUnavailable()
+                                            updateNotification("Recording voice note · tap Stop and save")
+                                        }
                                     }
                                 }
                             }
                         }
                 }
+                if (!stopRequested.get()) fallback?.accept(samples, count)
             },
             onFailure = { message ->
                 handler.post {
@@ -683,6 +715,8 @@ class VoiceRecordingService : Service() {
     }
 
     private fun releaseCapture() {
+        handsFreeStopFallback?.close()
+        handsFreeStopFallback = null
         runCatching { voiceRecorder?.release() }
         voiceRecorder = null
         runCatching { voiceStopDetector?.close() }
