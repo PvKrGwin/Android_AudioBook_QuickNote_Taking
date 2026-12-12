@@ -4,6 +4,12 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.media.AudioManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.ToneGenerator
+import com.praveen.ridernotes.voice.VoiceCommand
+import com.praveen.ridernotes.voice.RecentVoiceSamples
 import kotlin.math.sqrt
 import kotlin.math.log10
 import com.praveen.ridernotes.voice.LockScreenVoiceCommandDetector
@@ -30,7 +36,72 @@ internal class HandsFreeCommandCapture(
     private var peak = 0
     private var microphoneLabel = "Microphone route pending"
     @Volatile private var scribText = "No Scrib result yet"
-    private val scribProbe = ScribCommandProbe(context) { scribText = it }
+    private val manager = context.getSystemService(AudioManager::class.java)
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).build())
+        .setOnAudioFocusChangeListener { }.build()
+    private var focusHeld = false
+    private var tone: ToneGenerator? = null
+    @Volatile private var commandUntil = 0L
+    @Volatile private var commandAfter = 0L
+    @Volatile private var submitted = false
+    private val commandAudio = RecentVoiceSamples(16000 * 4)
+    private var speechStart = -1L
+    private var quiet = 0
+    private val expiry = Runnable { endWindow() }
+    private val scribProbe = ScribCommandProbe(context) { text ->
+        scribText = text
+        if (!closed.get() && !paused.get() && submitted && SystemClock.elapsedRealtime() <= commandUntil) {
+            val command = VoiceCommand.parse("Rider Notes " + text.trim())
+            if (command != null) {
+                endWindow()
+                if (paused.compareAndSet(false, true)) onResult(LockScreenVoiceCommandDetector.Result.Command(command))
+            }
+        }
+    }
+
+    private fun wake() {
+        postIfOpen {
+            if (paused.get() || commandUntil != 0L) return@postIfOpen
+            focusHeld = runCatching { manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
+            runCatching {
+                tone = ToneGenerator(AudioManager.STREAM_MUSIC, 55)
+                tone?.startTone(ToneGenerator.TONE_PROP_ACK, 160)
+            }
+            commandAfter = SystemClock.elapsedRealtime() + 350L
+            commandUntil = commandAfter + 15000L
+            submitted = false
+            resetRequested.set(true)
+            scribText = "Wake detected · say command after beep"
+            main.postDelayed(expiry, 15350L)
+        }
+    }
+
+    private fun endWindow() {
+        commandUntil = 0L
+        submitted = false
+        resetRequested.set(true)
+        main.removeCallbacks(expiry)
+        runCatching { tone?.release() }
+        tone = null
+        if (focusHeld) runCatching { manager.abandonAudioFocusRequest(focus) }
+        focusHeld = false
+    }
+
+    private fun captureCommand(samples: ShortArray, count: Int) {
+        if (submitted || SystemClock.elapsedRealtime() < commandAfter) return
+        val wave = FloatArray(count) { samples[it] / 32768f }
+        commandAudio.append(wave)
+        val rms = sqrt(wave.sumOf { (it * it).toDouble() } / count)
+        if (rms >= 0.006) {
+            if (speechStart < 0) speechStart = (commandAudio.sampleCount - count - 3200).coerceAtLeast(0)
+            quiet = 0
+        } else if (speechStart >= 0) quiet += count
+        if (speechStart >= 0 && (quiet >= 8000 || commandAudio.sampleCount - speechStart >= 48000)) {
+            submitted = true
+            scribProbe.submit(commandAudio.since(speechStart))
+        }
+    }
     private var detector: LockScreenVoiceCommandDetector? = null
     private val microphone = HandsFreeMicrophone(
         context,
@@ -41,11 +112,12 @@ internal class HandsFreeCommandCapture(
             postIfOpen { onDiagnostics(label + " · route changed") }
         },
         onReady = {
-            detector = LockScreenVoiceCommandDetector(context, scribProbe::submit)
+            detector = LockScreenVoiceCommandDetector(context, wakeOnly = true, onWake = ::wake)
             postIfOpen(onReady)
         },
         onFailure = { message -> postIfOpen { onFailure(message) } },
         onClosed = {
+            main.post { endWindow() }
             scribProbe.close()
             runCatching { detector?.close() }
             main.post(onClosed)
@@ -54,7 +126,11 @@ internal class HandsFreeCommandCapture(
 
     fun start() = microphone.start()
 
-    fun pauseForAnnouncement(): Boolean = paused.compareAndSet(false, true)
+    fun pauseForAnnouncement(): Boolean {
+        val changed = paused.compareAndSet(false, true)
+        if (changed) main.post { endWindow() }
+        return changed
+    }
 
     fun continueListening() {
         resetRequested.set(true)
@@ -70,6 +146,9 @@ internal class HandsFreeCommandCapture(
         val active = detector ?: return
         if (resetRequested.getAndSet(false)) {
             active.reset()
+            commandAudio.clear()
+            speechStart = -1L
+            quiet = 0
             energy = 0.0
             sampleCount = 0L
             peak = 0
@@ -84,15 +163,15 @@ internal class HandsFreeCommandCapture(
         if (now - lastDiagnosticAt >= 500L && sampleCount > 0) {
             val rms = sqrt(energy / sampleCount.toDouble()) / 32768.0
             val db = (20 * log10(rms.coerceAtLeast(0.000001))).toInt()
-            val info = "$microphoneLabel · RMS $db dBFS · peak $peak · offline detector running\nLast speech: ${active.lastTranscript}\nScrib: $scribText"
+            val info = "$microphoneLabel · RMS $db dBFS · peak $peak · offline detector running\nMode: ${if (commandUntil == 0L) "Waiting for Ganesha Notes" else "Command window"}\nScrib: $scribText"
             postIfOpen { if (!paused.get()) onDiagnostics(info) }
             lastDiagnosticAt = now
             energy = 0.0
             sampleCount = 0L
             peak = 0
         }
-        val result = active.accept(samples, count) ?: return
-        if (paused.compareAndSet(false, true)) postIfOpen { onResult(result) }
+        if (commandUntil != 0L) captureCommand(samples, count)
+        else active.accept(samples, count)
     }
 
     private fun postIfOpen(action: () -> Unit) {
