@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.voice
 
+import com.praveen.ridernotes.voice.LockScreenVoiceCommandDetector.Result
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -8,16 +9,36 @@ import org.junit.Test
 class LockScreenVoiceCommandDetectorTest {
     @Test
     fun onlyConfiguredCommandMatchesAreConverted() {
-        assertEquals(VoiceCommand.Record, commandForHandsFreeKeyword("record"))
-        assertEquals(VoiceCommand.Stop, commandForHandsFreeKeyword("stop"))
-        assertEquals(VoiceCommand.Pause, commandForHandsFreeKeyword("pause"))
-        assertEquals(VoiceCommand.Play, commandForHandsFreeKeyword("play"))
-        for (seconds in 10..60 step 10) {
-            assertEquals(VoiceCommand.Rewind(seconds), commandForHandsFreeKeyword("rewind_$seconds"))
+        val commands = mapOf(
+            "record" to VoiceCommand.Record,
+            "stop" to VoiceCommand.Stop,
+            "pause" to VoiceCommand.Pause,
+            "play" to VoiceCommand.Play
+        )
+        for ((keyword, command) in commands) {
+            assertEquals(Result.Command(command), resultForHandsFreeKeyword(keyword) { error("No rewind to verify") })
         }
-        assertNull(commandForHandsFreeKeyword("rewind"))
-        assertNull(commandForHandsFreeKeyword("rewind_15"))
-        assertNull(commandForHandsFreeKeyword("reject"))
+        for (seconds in 10..60 step 10) {
+            val result = resultForHandsFreeKeyword("rewind_$seconds") { verified ->
+                assertEquals(seconds, verified)
+                VoiceCommand.Rewind(seconds)
+            }
+            assertEquals(Result.Command(VoiceCommand.Rewind(seconds)), result)
+        }
+        assertNull(resultForHandsFreeKeyword("") { error("No rewind to verify") })
+        assertNull(resultForHandsFreeKeyword("rewind_15") { error("No rewind to verify") })
+    }
+
+    @Test
+    fun rejectedAddressedCommandsOrUnconfirmedRewindsRequestFeedback() {
+        assertEquals(Result.Unclear, resultForHandsFreeKeyword("reject") { error("No rewind to verify") })
+        assertEquals(Result.Unclear, resultForHandsFreeKeyword("rewind_20") { null })
+        assertEquals(Result.Unclear, resultForHandsFreeKeyword("rewind") { null })
+        val bareRewind = resultForHandsFreeKeyword("rewind") { seconds ->
+            assertNull(seconds)
+            VoiceCommand.Rewind(10)
+        }
+        assertEquals(Result.Command(VoiceCommand.Rewind(10)), bareRewind)
     }
 
     @Test

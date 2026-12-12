@@ -14,6 +14,11 @@ import java.util.Locale
 
 /** Local, streaming command recognition for an explicitly started hands-free session. */
 internal class LockScreenVoiceCommandDetector(context: Context) : AutoCloseable {
+    sealed interface Result {
+        data class Command(val command: VoiceCommand) : Result
+        data object Unclear : Result
+    }
+
     private val assets = context.assets
     private val features = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80)
     private val model = OnlineModelConfig(
@@ -62,7 +67,7 @@ internal class LockScreenVoiceCommandDetector(context: Context) : AutoCloseable 
     private var closed = false
 
     @Synchronized
-    fun accept(samples: ShortArray, count: Int): VoiceCommand? {
+    fun accept(samples: ShortArray, count: Int): Result? {
         if (closed || count <= 0) return null
         require(count <= samples.size)
         val waveform = FloatArray(count) { samples[it] / 32768f }
@@ -82,20 +87,19 @@ internal class LockScreenVoiceCommandDetector(context: Context) : AutoCloseable 
             found = decodeKeyword()
         }
 
-        if (found != null) {
-            val detected = commandForHandsFreeKeyword(found.keyword)
-            val command = if (detected is VoiceCommand.Rewind) {
-                verifyRewind(detected.seconds, rewindPhraseStart ?: phraseStart(found))
-            } else {
-                detected
+        found?.let { match ->
+            val result = resultForHandsFreeKeyword(match.keyword) { seconds ->
+                verifyRewind(seconds, rewindPhraseStart ?: phraseStart(match))
             }
             reset()
-            return command
+            return result
         }
         if (rewindDeadline?.let { history.sampleCount >= it } == true) {
-            val command = rewindPhraseStart?.let { verifyRewind(null, it) }
+            val result = rewindPhraseStart?.let { start ->
+                resultForHandsFreeKeyword(BARE_REWIND) { seconds -> verifyRewind(seconds, start) }
+            }
             reset()
-            return command
+            return result
         }
         return null
     }
@@ -208,18 +212,27 @@ internal fun confirmedHandsFreeRewind(seconds: Int?, transcript: String): VoiceC
     return if (last == expected && previous !in rewindNumberWords) VoiceCommand.Rewind(seconds) else null
 }
 
-internal fun commandForHandsFreeKeyword(keyword: String): VoiceCommand? = when (keyword) {
-    "record" -> VoiceCommand.Record
-    "stop" -> VoiceCommand.Stop
-    "pause" -> VoiceCommand.Pause
-    "play" -> VoiceCommand.Play
-    "rewind_10" -> VoiceCommand.Rewind(10)
-    "rewind_20" -> VoiceCommand.Rewind(20)
-    "rewind_30" -> VoiceCommand.Rewind(30)
-    "rewind_40" -> VoiceCommand.Rewind(40)
-    "rewind_50" -> VoiceCommand.Rewind(50)
-    "rewind_60" -> VoiceCommand.Rewind(60)
-    else -> null
+internal fun resultForHandsFreeKeyword(
+    keyword: String,
+    verifyRewind: (Int?) -> VoiceCommand.Rewind?
+): LockScreenVoiceCommandDetector.Result? {
+    val command = when (keyword) {
+        "record" -> VoiceCommand.Record
+        "stop" -> VoiceCommand.Stop
+        "pause" -> VoiceCommand.Pause
+        "play" -> VoiceCommand.Play
+        "rewind" -> verifyRewind(null)
+        "rewind_10" -> verifyRewind(10)
+        "rewind_20" -> verifyRewind(20)
+        "rewind_30" -> verifyRewind(30)
+        "rewind_40" -> verifyRewind(40)
+        "rewind_50" -> verifyRewind(50)
+        "rewind_60" -> verifyRewind(60)
+        "reject" -> return LockScreenVoiceCommandDetector.Result.Unclear
+        else -> return null
+    }
+    return if (command != null) LockScreenVoiceCommandDetector.Result.Command(command)
+    else LockScreenVoiceCommandDetector.Result.Unclear
 }
 
 /** Bounded PCM history used only to replay the current rewind phrase through the longer grammar. */

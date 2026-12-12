@@ -4,13 +4,12 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import com.praveen.ridernotes.voice.LockScreenVoiceCommandDetector
-import com.praveen.ridernotes.voice.VoiceCommand
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Waits for a command without writing microphone samples to a file. */
 internal class HandsFreeCommandCapture(
     context: Context,
-    private val onCommand: (VoiceCommand) -> Unit,
+    private val onResult: (LockScreenVoiceCommandDetector.Result) -> Unit,
     private val onReady: () -> Unit,
     private val onFailure: (String) -> Unit,
     private val onClosed: () -> Unit
@@ -52,8 +51,8 @@ internal class HandsFreeCommandCapture(
         if (closed.get() || paused.get()) return
         val active = detector ?: return
         if (resetRequested.getAndSet(false)) active.reset()
-        val command = active.accept(samples, count) ?: return
-        if (paused.compareAndSet(false, true)) postIfOpen { onCommand(command) }
+        val result = active.accept(samples, count) ?: return
+        if (paused.compareAndSet(false, true)) postIfOpen { onResult(result) }
     }
 
     private fun postIfOpen(action: () -> Unit) {

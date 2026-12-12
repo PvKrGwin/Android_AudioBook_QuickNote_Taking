@@ -247,8 +247,16 @@ class VoiceRecordingService : Service() {
         lateinit var capture: HandsFreeCommandCapture
         capture = HandsFreeCommandCapture(
             this,
-            onCommand = { command ->
-                if (handsFreeCapture === capture && handsFreeStartedAt != 0L) handleHandsFreeCommand(command)
+            onResult = { result ->
+                if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
+                    when (result) {
+                        is LockScreenVoiceCommandDetector.Result.Command -> handleHandsFreeCommand(result.command)
+                        LockScreenVoiceCommandDetector.Result.Unclear -> {
+                            HandsFreeSession.updateMessage("Command not clear. Please repeat the command again.")
+                            handsFreeFeedback.play(VoiceCommandFeedback.Cue.UNCLEAR, ::resumeHandsFreeCommands)
+                        }
+                    }
+                }
             },
             onReady = {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
