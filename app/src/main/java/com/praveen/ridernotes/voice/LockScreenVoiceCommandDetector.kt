@@ -65,6 +65,43 @@ internal class LockScreenVoiceCommandDetector(context: Context) : AutoCloseable 
     private var rewindDeadline: Long? = null
     private var rewindPhraseStart: Long? = null
     private var closed = false
+    private var diagnosticSpeech = false
+    private var diagnosticQuietSamples = 0
+    private var diagnosticSpeechStart = 0L
+    var lastTranscript: String = "No speech decoded yet"
+        private set
+
+    // Decode a bounded speech segment only after a short silence. Diagnostic
+    // text never triggers actions; the existing keyword grammar remains authoritative.
+    private fun inspectSpeech(waveform: FloatArray) {
+        val rms = kotlin.math.sqrt(waveform.sumOf { (it * it).toDouble() } / waveform.size)
+        if (rms >= 0.006) {
+            if (!diagnosticSpeech) {
+                diagnosticSpeech = true
+                diagnosticSpeechStart = (history.sampleCount - waveform.size - SAMPLE_RATE / 5).coerceAtLeast(0L)
+            }
+            diagnosticQuietSamples = 0
+        } else if (diagnosticSpeech) {
+            diagnosticQuietSamples += waveform.size
+        }
+        if (!diagnosticSpeech || (diagnosticQuietSamples < SAMPLE_RATE / 2 &&
+                history.sampleCount - diagnosticSpeechStart < SAMPLE_RATE * 3L)) return
+        diagnosticSpeech = false
+        diagnosticQuietSamples = 0
+        lastTranscript = runCatching {
+            val recognizer = rewindRecognizer.value
+            val audio = recognizer.createStream()
+            try {
+                audio.acceptWaveform(history.since(diagnosticSpeechStart), SAMPLE_RATE)
+                audio.acceptWaveform(FloatArray(SAMPLE_RATE * 3 / 10), SAMPLE_RATE)
+                audio.inputFinished()
+                while (recognizer.isReady(audio)) recognizer.decode(audio)
+                recognizer.getResult(audio).text.ifBlank { "(No text decoded)" }
+            } finally {
+                audio.release()
+            }
+        }.getOrElse { "Diagnostic decode failed: " + (it.message ?: it.javaClass.simpleName) }
+    }
 
     @Synchronized
     fun accept(samples: ShortArray, count: Int): Result? {
@@ -72,6 +109,7 @@ internal class LockScreenVoiceCommandDetector(context: Context) : AutoCloseable 
         require(count <= samples.size)
         val waveform = FloatArray(count) { samples[it] / 32768f }
         history.append(waveform)
+        inspectSpeech(waveform)
         stream.acceptWaveform(waveform, SAMPLE_RATE)
 
         var found = decodeKeyword()
@@ -111,6 +149,8 @@ internal class LockScreenVoiceCommandDetector(context: Context) : AutoCloseable 
         history.clear()
         rewindDeadline = null
         rewindPhraseStart = null
+        diagnosticSpeech = false
+        diagnosticQuietSamples = 0
     }
 
     @Synchronized
