@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.recording
 
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.DeviceStorageAlerts
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -42,6 +43,8 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 class VoiceRecordingService : Service() {
+    private enum class MetadataSave { SAVED, STORAGE_FULL, FAILED }
+
     private val handler = Handler(Looper.getMainLooper())
     private val stopHandler = Handler(Looper.getMainLooper())
     private var recorder: MediaRecorder? = null
@@ -318,7 +321,13 @@ class VoiceRecordingService : Service() {
                 }.getOrElse { "Hands-free recording could not start." }
                 if (refusal != null) {
                     HandsFreeSession.updateMessage(refusal)
-                    handsFreePlayback.announce(VoiceCommandFeedback.Cue.RECORD_UNAVAILABLE, ::resumeHandsFreeCommands)
+                    val cue = if (refusal == DeviceStorage.retry) {
+                        DeviceStorageAlerts.show(refusal)
+                        VoiceCommandFeedback.Cue.STORAGE_FULL
+                    } else {
+                        VoiceCommandFeedback.Cue.RECORD_UNAVAILABLE
+                    }
+                    handsFreePlayback.announce(cue, ::resumeHandsFreeCommands)
                     return
                 }
                 handsFreeRecording = true
@@ -442,7 +451,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun playRecordingStartAnnouncement() {
-        if (stopping || !canStartHandsFreeNote()) return
+        if (stopping || !canStartHandsFreeNote() || !hasSpaceToStartRecording()) return
         val cue = when {
             topicOnly -> RecordingAnnouncement.Cue.TOPIC
             MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false ->
@@ -471,10 +480,11 @@ class VoiceRecordingService : Service() {
 
     private fun beginRecording() {
         if (!canStartHandsFreeNote()) return
-        if (PhoneBattery.rejectRecording(this) || PhoneStorageFeedback.rejectRecording(this)) {
+        if (PhoneBattery.rejectRecording(this)) {
             failRecordingStart()
             return
         }
+        if (!hasSpaceToStartRecording()) return
         if (!topicOnly && !awaitRecordingMediaPause(beginAfterBeep)) return
 
         try {
@@ -522,14 +532,18 @@ class VoiceRecordingService : Service() {
             }
             handler.post(callSafetyCheck)
         } catch (error: Exception) {
-            if (DeviceStorage.isFull(error) || DeviceStorage.recordingMustStop(filesDir)) {
-                PhoneStorageFeedback.show(this, recording = true)
-            }
             failRecordingStart(
                 "Recording failed at $recorderStage: ${error.javaClass.simpleName}: ${error.message?.take(160)}",
-                mediaResumeDelayMs = RESUME_DELAY_MS
+                mediaResumeDelayMs = RESUME_DELAY_MS,
+                lowStorage = DeviceStorage.isFull(error) || DeviceStorage.recordingMustStop(filesDir)
             )
         }
+    }
+
+    private fun hasSpaceToStartRecording(): Boolean {
+        if (PhoneStorageFeedback.hasRecordingSpace(this)) return true
+        failRecordingStart(DeviceStorage.retry, lowStorage = true)
+        return false
     }
 
     private fun canStartHandsFreeNote(): Boolean {
@@ -672,11 +686,15 @@ class VoiceRecordingService : Service() {
         voiceRecorder = null
         runCatching { voiceStopDetector?.close() }
         voiceStopDetector = null
-        recorder?.release()
+        runCatching { recorder?.release() }
         recorder = null
     }
 
-    private fun failRecordingStart(message: String? = null, mediaResumeDelayMs: Long = 0L) {
+    private fun failRecordingStart(
+        message: String? = null,
+        mediaResumeDelayMs: Long = 0L,
+        lowStorage: Boolean = false
+    ) {
         stopping = true
         handler.removeCallbacks(announceHandsFreeRecordingStart)
         RecordingController.markFinishing(this)
@@ -688,12 +706,28 @@ class VoiceRecordingService : Service() {
             TopicLibraryRepository.clearPendingRecordingGroup(this)
             RecordingController.topicRecordingStartedAtElapsedMs = null
             sendBroadcast(Intent(ACTION_TOPIC_RECORDING_FINISHED).setPackage(packageName))
-        } else {
+        } else if (!lowStorage) {
             MediaControlGateway.finishVoiceNote(this, delayMs = mediaResumeDelayMs)
         }
         message?.let { ButtonEventStore.record(ButtonEvent.recordingResult(it, false)) }
         releaseBluetoothRoute()
-        completeStop()
+        if (lowStorage) {
+            val status = "Recording did not start because phone storage is low. Free up space and try again."
+            playStorageWarning(status, RecordingAnnouncement.Cue.STORAGE_FULL) {
+                if (!topicOnly) MediaControlGateway.finishVoiceNote(this, delayMs = mediaResumeDelayMs)
+                completeStop()
+            }
+        } else {
+            completeStop()
+        }
+    }
+
+    private fun playStorageWarning(message: String, cue: RecordingAnnouncement.Cue, onFinished: () -> Unit) {
+        DeviceStorageAlerts.show(message)
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        if (handsFreeRecording) HandsFreeSession.updateMessage(message)
+        if (!topicOnly) updateNotification(message)
+        announcement.play(cue, onFinished)
     }
 
     private fun stopAndSave(reason: String, deferMediaResume: Boolean = false) {
@@ -710,13 +744,15 @@ class VoiceRecordingService : Service() {
         val file = outputFile
         var saved = false
         var size = 0L
+        var storageStopped = reason == "low device storage"
 
         if (recordingStarted) {
             try {
                 if (voiceControlled) voiceRecorder?.stop() else recorder?.stop()
                 saved = file?.exists() == true && file.length() > (if (voiceControlled) WAV_HEADER_BYTES else 0L)
                 size = file?.length() ?: 0L
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                storageStopped = storageStopped || DeviceStorage.isFull(error)
                 file?.delete()
             }
         }
@@ -725,12 +761,15 @@ class VoiceRecordingService : Service() {
         if (voiceControlled && !saved) file?.delete()
         recordingStarted = false
         outputFile = null
-        val storageStopped = reason == "low device storage" || DeviceStorage.recordingMustStop(filesDir)
+        storageStopped = storageStopped || DeviceStorage.recordingMustStop(filesDir)
         val mediaContext = if (topicOnly) null else MediaControlGateway.currentVoiceNoteContext()
         var metadataSaved = false
+        var detailsBlockedByStorage = false
         if (saved && file != null) {
             try {
-                metadataSaved = saveMetadata(file, mediaContext)
+                val metadata = saveMetadata(file, mediaContext)
+                metadataSaved = metadata == MetadataSave.SAVED
+                detailsBlockedByStorage = metadata == MetadataSave.STORAGE_FULL
                 TopicLibraryRepository.attachPendingRecording(
                     this,
                     file.name,
@@ -743,10 +782,11 @@ class VoiceRecordingService : Service() {
                 )
                 if (!topicOnly) ScribTranscriber.enqueue(this, file)
             } catch (error: java.io.IOException) {
-                if (!storageStopped && !DeviceStorage.isFull(error)) throw error
+                val storageError = DeviceStorage.isFull(error)
+                if (!storageStopped && !storageError) throw error
                 metadataSaved = false
+                detailsBlockedByStorage = detailsBlockedByStorage || storageError
                 TopicLibraryRepository.clearPendingRecordingGroup(this)
-                PhoneStorageFeedback.show(this, DeviceStorage.retry, recording = true)
             }
         } else {
             TopicLibraryRepository.clearPendingRecordingGroup(this)
@@ -772,9 +812,17 @@ class VoiceRecordingService : Service() {
         // Release the microphone route first, but resume media only after the
         // spoken completion announcement.
         releaseBluetoothRoute()
-        if (storageStopped) {
-            PhoneStorageFeedback.show(this, if (saved) DeviceStorage.recordingStopped else DeviceStorage.retry, recording = true)
-            finishStopAfterAnnouncement()
+        if (detailsBlockedByStorage) {
+            playStorageWarning(
+                RecordingFeedback.audioSavedStorageWarning,
+                RecordingAnnouncement.Cue.METADATA_STORAGE,
+                ::finishStopAfterAnnouncement
+            )
+        } else if (storageStopped) {
+            val status = if (saved) "${DeviceStorage.recordingStopped} The audio recorded so far was saved."
+                else "Recording stopped because phone storage is low. No audio could be saved."
+            val cue = if (saved) RecordingAnnouncement.Cue.STORAGE_STOPPED else RecordingAnnouncement.Cue.STORAGE_FULL
+            playStorageWarning(status, cue, ::finishStopAfterAnnouncement)
         } else if (handsFreeRecording && !saved && reason == "voice capture error") {
             announcement.playResource(R.raw.cue_hands_free_record_unavailable, ::finishStopAfterAnnouncement)
         } else if (handsFreeRecording && reason == "voice command") {
@@ -1012,7 +1060,7 @@ class VoiceRecordingService : Service() {
     private fun saveMetadata(
         audioFile: File,
         mediaContext: MediaControlGateway.VoiceNoteMediaContext?
-    ): Boolean =
+    ): MetadataSave =
         try {
             val recordedAt = System.currentTimeMillis()
             val standaloneTitle = SimpleDateFormat(
@@ -1062,18 +1110,15 @@ class VoiceRecordingService : Service() {
                 "recordings/${metadataFile.name}"
             )
             SyncRevisionStore.markLocalModified(this)
-            true
+            MetadataSave.SAVED
         } catch (error: Exception) {
-            if (DeviceStorage.isFull(error)) {
-                PhoneStorageFeedback.show(this, RecordingFeedback.audioSavedStorageWarning, recording = true)
-            }
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "Audio saved, but metadata failed: ${error.javaClass.simpleName}",
                     false
                 )
             )
-            false
+            if (DeviceStorage.isFull(error)) MetadataSave.STORAGE_FULL else MetadataSave.FAILED
         }
 
     @Suppress("DEPRECATION")
@@ -1235,12 +1280,13 @@ class VoiceRecordingService : Service() {
         releaseCapture()
         releaseBluetoothRoute()
         releaseRecordingWakeLock()
-        if (!stopping && recordingFlowRequestedAtElapsedMs != 0L) {
-            if (topicOnly) {
+        if (recordingFlowRequestedAtElapsedMs != 0L) {
+            if (topicOnly && !stopping) {
                 TopicLibraryRepository.clearPendingRecordingGroup(this)
                 sendBroadcast(Intent(ACTION_TOPIC_RECORDING_FINISHED).setPackage(packageName))
-            } else {
-                MediaControlGateway.finishVoiceNote(this)
+            } else if (!topicOnly && MediaControlGateway.currentVoiceNoteContext() != null) {
+                // A service teardown can interrupt a spoken storage warning before it releases the old player.
+                MediaControlGateway.finishVoiceNote(this, deferForCall = deferResumeUntilCallEnds)
             }
         }
         RecordingController.markStopped(this)

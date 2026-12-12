@@ -11,6 +11,7 @@ internal class VoiceCommandFeedback(context: Context) {
         NO_MEDIA(R.raw.cue_voice_no_media),
         NO_RECORDING(R.raw.cue_voice_no_recording),
         RECORD_UNAVAILABLE(R.raw.cue_hands_free_record_unavailable),
+        STORAGE_FULL(R.raw.cue_recording_storage_full),
         MEDIA_ACTION_UNAVAILABLE(R.raw.cue_voice_media_action_unavailable),
         SESSION_OPEN(R.raw.cue_voice_session_open),
         SESSION_CLOSE(R.raw.cue_voice_session_close)

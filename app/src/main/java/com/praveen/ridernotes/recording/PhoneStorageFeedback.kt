@@ -7,14 +7,17 @@ import com.praveen.ridernotes.common.DeviceStorage
 import com.praveen.ridernotes.common.DeviceStorageAlerts
 
 object PhoneStorageFeedback {
+    internal fun hasRecordingSpace(context: Context): Boolean = try {
+        DeviceStorage.requireSpace(context.filesDir, DeviceStorage.recordingMinimum)
+        true
+    } catch (_: DeviceStorage.Full) {
+        false
+    }
+
     fun rejectRecording(context: Context): Boolean {
-        try {
-            DeviceStorage.requireSpace(context.filesDir, DeviceStorage.recordingMinimum)
-        } catch (_: DeviceStorage.Full) {
-            show(context, recording = true)
-            return true
-        }
-        return false
+        if (hasRecordingSpace(context)) return false
+        show(context, recording = true)
+        return true
     }
 
     fun report(context: Context, error: Throwable) {
