@@ -108,7 +108,10 @@ object MediaControlGateway {
         findControllers(context)
             .filter { isMediaApp(context, it.packageName) && isPlayingState(it.playbackState) }
             .maxByOrNull(::priority)
-            ?.let(::snapshotMediaItem)
+            ?.let { controller ->
+                rememberPlaying(controller.packageName, SystemClock.elapsedRealtime())
+                snapshotMediaItem(controller)
+            }
     }.getOrNull()
 
     internal fun prepareForVoiceNote(
@@ -123,8 +126,8 @@ object MediaControlGateway {
             val controllers = findControllers(context).filter { isMediaApp(context, it.packageName) }
             val commandController = voiceCommandMedia?.let { anchor ->
                 controllers.firstOrNull {
-                    (isPlayingState(it.playbackState) || it.playbackState?.state == PlaybackState.STATE_PAUSED) &&
-                        snapshotMediaItem(it) == anchor
+                    snapshotMediaItem(it) == anchor &&
+                        (isPlayingState(it.playbackState) || isEligibleForLinkedRecording(it))
                 }
             }
             commandController ?: controllers.asSequence()
@@ -385,8 +388,7 @@ object MediaControlGateway {
                 .forEach { controller ->
                     val state = controller.playbackState
                     if (isPlayingState(state)) {
-                        observedPlayingPackages.add(controller.packageName)
-                        lastKnownPlayingAt[controller.packageName] = SystemClock.elapsedRealtime()
+                        rememberPlaying(controller.packageName, SystemClock.elapsedRealtime())
                     }
                     if (controller.packageName == YouTubeSourceLink.YOUTUBE_PACKAGE ||
                         controller.packageName == YouTubeSourceLink.YOUTUBE_MUSIC_PACKAGE
@@ -881,15 +883,22 @@ object MediaControlGateway {
         val state = controller.playbackState ?: return false
         val now = SystemClock.elapsedRealtime()
         if (state.state == PlaybackState.STATE_PLAYING) {
-            lastKnownPlayingAt[pkg] = now
-            observedPlayingPackages.add(pkg)
+            rememberPlaying(pkg, now)
             return true
         }
         if (state.state != PlaybackState.STATE_PAUSED ||
             !observedPlayingPackages.contains(pkg)) return false
         val observedAt = lastKnownPlayingAt[pkg] ?: return false
-        val pausedAt = state.lastPositionUpdateTime
-            .takeIf { it in observedAt..now } ?: observedAt
+        return isWithinLinkedRecordingGrace(observedAt, state.lastPositionUpdateTime, now)
+    }
+
+    private fun rememberPlaying(packageName: String, now: Long) {
+        lastKnownPlayingAt[packageName] = now
+        observedPlayingPackages.add(packageName)
+    }
+
+    internal fun isWithinLinkedRecordingGrace(observedAt: Long, positionUpdatedAt: Long, now: Long): Boolean {
+        val pausedAt = positionUpdatedAt.takeIf { it in observedAt..now } ?: observedAt
         return now - pausedAt in 0L..LINK_GRACE_MS
     }
 
