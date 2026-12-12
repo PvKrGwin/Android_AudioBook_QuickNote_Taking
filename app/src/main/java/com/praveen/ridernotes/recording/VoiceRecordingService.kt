@@ -611,12 +611,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun startVoiceRecorder(file: File) {
-        val preferredInput = if (handsFreeRecording) {
-            getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_INPUTS)
-                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-        } else {
-            prepareBluetoothInput()
-        }
+        val preferredInput = prepareBluetoothInput()
         val detector = checkNotNull(voiceStopDetector)
         val detectorFinished = AtomicBoolean(false)
         val pcmRecorder = VoicePcmRecorder(
@@ -652,7 +647,7 @@ class VoiceRecordingService : Service() {
                     }
                 }
             },
-            requireBuiltInMic = handsFreeRecording
+            requireBuiltInMic = false
         )
         voiceRecorder = pcmRecorder
         recorderStage = "start voice PCM capture"
