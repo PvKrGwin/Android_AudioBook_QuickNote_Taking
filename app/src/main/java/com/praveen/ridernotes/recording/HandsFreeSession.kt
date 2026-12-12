@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal object HandsFreeSession {
-    data class State(val startedAtElapsedMs: Long = 0L, val message: String? = null) {
+    data class State(val startedAtElapsedMs: Long = 0L, val message: String? = null, val diagnostics: String? = null, val lastCommand: String? = null) {
         val isActive: Boolean get() = startedAtElapsedMs != 0L
         val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
     }
@@ -79,6 +79,14 @@ internal object HandsFreeSession {
     fun updateMessage(message: String?) {
         val session = state.value
         if (session.isActive) current.value = session.copy(message = message)
+    }
+
+    @MainThread
+    fun updateDiagnostics(details: String, command: String? = null) {
+        val session = state.value
+        if (session.isActive) current.value = session.copy(
+            diagnostics = details, lastCommand = command ?: session.lastCommand
+        )
     }
 
     @MainThread
