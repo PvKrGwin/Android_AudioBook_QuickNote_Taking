@@ -96,10 +96,12 @@ abstract class ExtractKeywordAssets : DefaultTask() {
     }
 }
 
+// Use Sherpa's official static-ORT AAR: the existing keyword/stop engine keeps its
+// own ONNX Runtime, while openWakeWord keeps the matching Java/JNI/shared ORT pair.
 val fetchKeywordLibrary = tasks.register<FetchKeywordArchive>("fetchKeywordLibrary") {
-    downloadUrl.set("https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar")
-    sha256.set("1a0408dd0b315e20c2f7a340476c56e5581e923f44e0dc38e9f7750640905efc")
-    archive.set(layout.buildDirectory.file("voice-keyword/sherpa-onnx-2.0.4.aar"))
+    downloadUrl.set("https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar")
+    sha256.set("0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087")
+    archive.set(layout.buildDirectory.file("voice-keyword/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
 }
 
 val fetchKeywordModel = tasks.register<FetchKeywordArchive>("fetchKeywordModel") {
@@ -148,7 +150,9 @@ android {
         "**/libsherpa-onnx-cxx-api.so",
     )
 
-    packaging.jniLibs.pickFirsts += setOf("**/libonnxruntime.so", "**/libc++_shared.so")
+    // Do not pickFirst libonnxruntime.so: mismatched JNI and native symbol versions
+    // can build successfully but fail on-device with OrtGetApiBase. Fail on duplicates.
+    packaging.jniLibs.pickFirsts += "**/libc++_shared.so"
 
     buildTypes {
         release {
