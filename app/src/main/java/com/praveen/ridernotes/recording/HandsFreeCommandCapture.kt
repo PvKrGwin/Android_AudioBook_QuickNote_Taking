@@ -9,6 +9,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.ToneGenerator
 import com.praveen.ridernotes.voice.VoiceCommand
+import com.praveen.ridernotes.voice.OpenWakePcm
 import com.praveen.ridernotes.voice.RecentVoiceSamples
 import kotlin.math.sqrt
 import kotlin.math.log10
@@ -102,7 +103,7 @@ internal class HandsFreeCommandCapture(
             scribProbe.submit(commandAudio.since(speechStart))
         }
     }
-    private var detector: LockScreenVoiceCommandDetector? = null
+    private var detector: OpenWakePcm? = null
     private val microphone = HandsFreeMicrophone(
         context,
         onPcm = ::accept,
@@ -112,7 +113,7 @@ internal class HandsFreeCommandCapture(
             postIfOpen { onDiagnostics(label + " · route changed") }
         },
         onReady = {
-            detector = LockScreenVoiceCommandDetector(context, wakeOnly = true, onWake = ::wake)
+            detector = OpenWakePcm(context)
             postIfOpen(onReady)
         },
         onFailure = { message -> postIfOpen { onFailure(message) } },
@@ -163,7 +164,7 @@ internal class HandsFreeCommandCapture(
         if (now - lastDiagnosticAt >= 500L && sampleCount > 0) {
             val rms = sqrt(energy / sampleCount.toDouble()) / 32768.0
             val db = (20 * log10(rms.coerceAtLeast(0.000001))).toInt()
-            val info = "$microphoneLabel · RMS $db dBFS · peak $peak · offline detector running\nMode: ${if (commandUntil == 0L) "Waiting for Ganesha Notes" else "Command window"}\nScrib: $scribText"
+            val info = "$microphoneLabel · RMS $db dBFS · peak $peak · openWakeWord score ${active.score}\nMode: ${if (commandUntil == 0L) "Waiting for Hey Jarvis" else "Command window"}\nScrib: $scribText"
             postIfOpen { if (!paused.get()) onDiagnostics(info) }
             lastDiagnosticAt = now
             energy = 0.0
@@ -171,7 +172,7 @@ internal class HandsFreeCommandCapture(
             peak = 0
         }
         if (commandUntil != 0L) captureCommand(samples, count)
-        else active.accept(samples, count)
+        else if (active.accept(samples, count)) wake()
     }
 
     private fun postIfOpen(action: () -> Unit) {
