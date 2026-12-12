@@ -259,6 +259,7 @@ class VoiceRecordingService : Service() {
             this,
             onResult = { result ->
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L && canHandleHandsFreeCommand()) {
+                    HandsFreeSession.updateDiagnostics("Command detected · processing", result.toString())
                     when (result) {
                         is LockScreenVoiceCommandDetector.Result.Command -> handleHandsFreeCommand(result.command)
                         LockScreenVoiceCommandDetector.Result.Unclear -> {
@@ -273,6 +274,11 @@ class VoiceRecordingService : Service() {
                     HandsFreeSession.updateMessage("Listening for Rider Notes commands.")
                     updateNotification("Hands-free listening · say “Rider Notes, Record”")
                     if (handsFreeReminderPending && capture.pauseForAnnouncement()) announceHandsFreeReminder(capture)
+                }
+            },
+            onDiagnostics = { details ->
+                if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
+                    HandsFreeSession.updateDiagnostics(details)
                 }
             },
             onFailure = { message ->
