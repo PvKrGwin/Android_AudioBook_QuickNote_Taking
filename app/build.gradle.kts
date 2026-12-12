@@ -202,7 +202,7 @@ fun prepareKeywordLibrary(cache: java.io.File, offline: Boolean): java.io.File {
     val expected = "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087"
     val sourceName = "sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
     val source = cache.resolve(sourceName)
-    val prepared = cache.resolve("sherpa-onnx-2.0.4-isolated-ort-v1.aar")
+    val prepared = cache.resolve("sherpa-onnx-2.0.4-isolated-ort-v2.aar")
     val stamp = cache.resolve("${prepared.name}.sha256")
     Files.createDirectories(cache.toPath())
     FileChannel.open(cache.resolve("prepare.lock").toPath(),
@@ -219,20 +219,30 @@ fun prepareKeywordLibrary(cache: java.io.File, offline: Boolean): java.io.File {
             try {
                 ZipFile(source).use { input ->
                     val entries = input.entries().asSequence().toList()
-                    val abis = setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
-                    for (abi in abis) {
-                        val jni = checkNotNull(input.getEntry("jni/$abi/libsherpa-onnx-jni.so")) {
-                            "Sherpa static AAR missing JNI for $abi"
-                        }
+                    // The upstream x86 (32-bit Intel) build is still dynamically linked even
+                    // in the static AAR. Keep only ABIs with independently linked Sherpa JNI.
+                    // ARM64 is mandatory; ARMv7 and x86_64 remain available when verified.
+                    val abis = linkedSetOf<String>()
+                    for (abi in listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")) {
+                        val jni = input.getEntry("jni/$abi/libsherpa-onnx-jni.so") ?: continue
                         val libraries = input.getInputStream(jni).use { neededNativeLibraries(it.readBytes()) }
-                        check(libraries.none { it.startsWith("libonnxruntime.so") }) {
-                            "Sherpa $abi is dynamically linked to ONNX Runtime; refusing to remove its dependency: $libraries"
+                        if (libraries.any { it.startsWith("libonnxruntime.so") }) {
+                            println("Rider Notes: excluding $abi; Sherpa requires shared ONNX Runtime")
+                        } else {
+                            abis.add(abi)
+                            println("Rider Notes: verified independent Sherpa JNI for $abi")
                         }
+                    }
+                    check("arm64-v8a" in abis) {
+                        "Sherpa ARM64 must be statically linked to coexist with openWakeWord"
                     }
                     ZipOutputStream(Files.newOutputStream(temporary).buffered()).use { output ->
                         for (entry in entries) {
-                            if (entry.name.startsWith("jni/") &&
-                                entry.name.substringAfterLast('/') in setOf("libonnxruntime.so", "libonnxruntime4j_jni.so")) continue
+                            if (entry.name.startsWith("jni/")) {
+                                val abi = entry.name.split('/').getOrNull(1).orEmpty()
+                                if (abi.isNotEmpty() && abi !in abis) continue
+                                if (entry.name.substringAfterLast('/') in setOf("libonnxruntime.so", "libonnxruntime4j_jni.so")) continue
+                            }
                             output.putNextEntry(ZipEntry(entry.name))
                             if (!entry.isDirectory) input.getInputStream(entry).use { it.copyTo(output) }
                             output.closeEntry()
@@ -253,6 +263,16 @@ val keywordLibrary = prepareKeywordLibrary(
     gradle.gradleUserHomeDir.resolve("caches/rider-notes/voice-keyword/2.0.4-0a8a733a"),
     gradle.startParameter.isOffline
 )
+
+// Match the entire APK's native architectures to the verified Sherpa AAR,
+// not just the Sherpa libraries (otherwise an unsupported ABI could install).
+val supportedVoiceAbis = ZipFile(keywordLibrary).use { aar ->
+    aar.entries().asSequence()
+        .filter { it.name.startsWith("jni/") && it.name.endsWith("/libsherpa-onnx-jni.so") }
+        .map { it.name.split('/')[1] }
+        .toSet()
+}
+check("arm64-v8a" in supportedVoiceAbis) { "Prepared Sherpa AAR missing ARM64 JNI" }
 
 val fetchKeywordModel = tasks.register<FetchKeywordArchive>("fetchKeywordModel") {
     val model = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
@@ -280,6 +300,9 @@ android {
         targetSdk = 37
         versionCode = 5
         versionName = "0.2.1-milestone17.1"
+        ndk {
+            abiFilters.addAll(supportedVoiceAbis)
+        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
