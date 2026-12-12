@@ -1,0 +1,253 @@
+package com.praveen.ridernotes.appearance
+
+import android.animation.ValueAnimator
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.praveen.ridernotes.R
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
+
+/**
+ * One finite clock per entrance. The caller owns its saveable played flag outside lazy items.
+ * Claim before animating so rotation, scrolling and returning from permissions cannot replay it.
+ * A paused or disposed entrance settles immediately; no media, microphone or ongoing frame loop.
+ */
+@Composable
+internal fun rememberBrandEntrance(
+    alreadyPlayed: Boolean,
+    onStarted: () -> Unit,
+    durationMillis: Int = 3_000
+): State<Float> {
+    val owner = LocalLifecycleOwner.current
+    val progress = remember {
+        Animatable(if (alreadyPlayed || !ValueAnimator.areAnimatorsEnabled()) 1f else 0f)
+    }
+    val onStart by rememberUpdatedState(onStarted)
+    // Deliberately not keyed by alreadyPlayed: claiming the entrance must not cancel its tween.
+    LaunchedEffect(owner, progress) {
+        var claimed = alreadyPlayed
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (!claimed) {
+                claimed = true
+                onStart()
+                try {
+                    if (ValueAnimator.areAnimatorsEnabled()) {
+                        progress.animateTo(1f, tween(durationMillis, easing = LinearEasing))
+                    }
+                } finally {
+                    withContext(NonCancellable) { progress.snapTo(1f) }
+                }
+            }
+        }
+    }
+    return progress.asState()
+}
+
+/** The moving foreground blends into the exact existing logo, which is the final still. */
+@Composable
+internal fun RiderArrivalLogo(
+    alreadyPlayed: Boolean,
+    onStarted: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val progress = rememberBrandEntrance(alreadyPlayed, onStarted, durationMillis = 2_800)
+    val moving by remember { derivedStateOf { progress.value < 1f } }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(170.dp)
+                .semantics(mergeDescendants = true) { contentDescription = "Rider Notes logo" }
+                .clip(RoundedCornerShape(34.dp))
+        ) {
+            if (moving) {
+                Canvas(Modifier.fillMaxSize()) { drawArrivalStage(progress.value) }
+                Image(
+                    painterResource(R.drawable.rider_notes_mascot_motion),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        val t = progress.value
+                        val arrival = easeOutCubic(phase(t, .04f, .52f))
+                        val settling = phase(t, .48f, .70f)
+                        val bounce = sin(settling * PI * 2).toFloat() *
+                            exp(-4f * settling) * (1f - settling)
+                        translationX = size.width * (-.60f * (1f - arrival))
+                        translationY = size.height * (.035f * (1f - arrival) - .022f * bounce)
+                        rotationZ = -5f * (1f - arrival) + 2.4f * bounce
+                        scaleX = .96f + .04f * arrival
+                        scaleY = scaleX
+                        alpha = phase(t, .03f, .15f) * (1f - phase(t, .71f, .86f))
+                    }
+                )
+                Canvas(Modifier.fillMaxSize()) { drawWheelGlints(progress.value) }
+            }
+            Image(
+                painterResource(R.drawable.rider_notes_logo),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    alpha = smoothPhase(progress.value, .71f, .86f)
+                }
+            )
+            if (moving) {
+                Canvas(Modifier.fillMaxSize()) { drawArrivalFinish(progress.value) }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawArrivalStage(t: Float) {
+    val u = size.minDimension
+    val visibility = 1f - smoothPhase(t, .72f, .87f)
+    drawRoundRect(
+        Brush.linearGradient(listOf(Color(0xFF075C60), Color(0xFF003B42), Color(0xFF012A32))),
+        cornerRadius = CornerRadius(u * .20f), alpha = visibility
+    )
+    // A restrained halo makes the entrance read like the original teal-and-gold artwork.
+    drawCircle(
+        Brush.radialGradient(
+            listOf(Color(0xFFFFD56D).copy(alpha = .30f * visibility), Color.Transparent),
+            center = Offset(u * .58f, u * .32f), radius = u * .53f
+        ),
+        radius = u * .53f, center = Offset(u * .58f, u * .32f)
+    )
+    drawRoundRect(
+        color = Color(0xFFE7BA64).copy(alpha = .30f * visibility),
+        topLeft = Offset(u * .018f, u * .018f),
+        size = Size(u * .964f, u * .964f),
+        cornerRadius = CornerRadius(u * .19f), style = Stroke(u * .004f)
+    )
+    val arrival = easeOutCubic(phase(t, .04f, .52f))
+    val travelling = phase(t, .04f, .14f) * (1f - phase(t, .45f, .68f))
+    val rearX = u * (.38f - .60f * (1f - arrival))
+    val groundY = u * .77f
+    // Warm speed ribbons taper behind the scooter; all geometry stays inside the logo bounds.
+    repeat(3) { index ->
+        val y = groundY - u * (.038f + index * .035f)
+        val path = Path().apply {
+            moveTo(rearX - u * .35f, y + u * .04f)
+            cubicTo(rearX - u * .25f, y - u * .025f,
+                rearX - u * .08f, y + u * .025f, rearX, y)
+        }
+        drawPath(path, Color(0xFFFFCE68).copy(alpha = travelling * (.38f - .08f * index)),
+            style = Stroke(u * (.008f - index * .0015f), cap = StrokeCap.Round))
+    }
+    repeat(16) { i ->
+        val birth = .08f + i * .019f
+        val age = phase(t, birth, birth + .26f)
+        if (t >= birth && age < 1f) {
+            val bornX = .38f - .60f * (1f - easeOutCubic(phase(birth, .04f, .52f)))
+            val x = u * (bornX - .12f * age)
+            val y = u * (.74f - (i % 3) * .026f - .16f * age)
+            val radius = u * (.005f + .032f * age)
+            val alpha = sin(age * PI).toFloat() * .28f * visibility
+            drawCircle(
+                Brush.radialGradient(listOf(Color(0xFFFFD998).copy(alpha = alpha), Color.Transparent),
+                    center = Offset(x, y), radius = radius),
+                radius, Offset(x, y)
+            )
+        }
+    }
+    // Contact shadow lands with the rider, then disappears into the original snapshot.
+    drawOval(
+        Color.Black.copy(alpha = .22f * arrival * visibility),
+        topLeft = Offset(u * (.29f - .60f * (1f - arrival)), u * .755f),
+        size = Size(u * .56f, u * .065f)
+    )
+}
+
+private fun DrawScope.drawWheelGlints(t: Float) {
+    val travel = easeOutCubic(phase(t, .04f, .52f))
+    val alpha = phase(t, .12f, .22f) * (1f - phase(t, .46f, .65f)) * .42f
+    if (alpha <= 0f) return
+    val u = size.minDimension
+    // A single short highlight on each rim suggests rotation without distorting the illustration.
+    for ((x, y, radius) in listOf(Triple(.44f, .685f, .040f), Triple(.77f, .713f, .062f))) {
+        val cx = u * (x - .60f * (1f - travel))
+        val cy = u * y
+        drawArc(
+            Color(0xFFFFE6A2).copy(alpha = alpha),
+            startAngle = t * 1_800f, sweepAngle = 95f, useCenter = false,
+            topLeft = Offset(cx - radius * u, cy - radius * u),
+            size = Size(radius * u * 2, radius * u * 2),
+            style = Stroke(u * .006f, cap = StrokeCap.Round)
+        )
+    }
+}
+
+private fun DrawScope.drawArrivalFinish(t: Float) {
+    val u = size.minDimension
+    val reveal = phase(t, .79f, 1f)
+    val envelope = sin(reveal * PI).toFloat().coerceAtLeast(0f)
+    if (envelope <= 0f) return
+    // One diagonal light pass and a few small glints, then an exact stationary logo.
+    val x = u * (-.5f + 2f * reveal)
+    drawRect(
+        Brush.linearGradient(
+            listOf(Color.Transparent, Color(0xFFFFF3CC).copy(alpha = .17f * envelope), Color.Transparent),
+            start = Offset(x - u * .18f, 0f), end = Offset(x + u * .18f, u)
+        )
+    )
+    for ((index, point) in listOf(Offset(.23f, .16f), Offset(.85f, .43f), Offset(.20f, .83f)).withIndex()) {
+        val twinkle = sin((reveal * 1.1f - index * .12f).coerceIn(0f, 1f) * PI)
+            .toFloat().coerceAtLeast(0f) * envelope
+        val center = Offset(u * point.x, u * point.y)
+        val r = u * .023f * twinkle
+        val color = Color(0xFFFFF1C4).copy(alpha = twinkle * .85f)
+        drawLine(color, center - Offset(r, 0f), center + Offset(r, 0f), u * .003f,
+            cap = StrokeCap.Round)
+        drawLine(color, center - Offset(0f, r), center + Offset(0f, r), u * .003f,
+            cap = StrokeCap.Round)
+        drawCircle(color, u * .004f * twinkle, center)
+    }
+}
+
+private fun phase(t: Float, start: Float, end: Float): Float =
+    ((t - start) / (end - start)).coerceIn(0f, 1f)
+
+private fun smoothPhase(t: Float, start: Float, end: Float): Float {
+    val p = phase(t, start, end)
+    return p * p * (3f - 2f * p)
+}
+
+private fun easeOutCubic(p: Float): Float {
+    val inverse = 1f - p
+    return 1f - inverse * inverse * inverse
+}

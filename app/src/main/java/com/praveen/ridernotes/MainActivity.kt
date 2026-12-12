@@ -46,7 +46,6 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
@@ -54,6 +53,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
@@ -93,6 +93,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -108,9 +109,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -2105,6 +2104,10 @@ private fun DetectorScreen(
     val readingPreferences = LocalReadingPreferences.current
     val readingSettings = readingPreferences.settings
     val selectedTab = remember { mutableStateOf(readingSettings.startTab) }
+    // Keep these outside the Home lazy item so scrolling/tab changes cannot replay an entrance.
+    var headerEntrancePlayed by rememberSaveable { mutableStateOf(false) }
+    var logoEntrancePlayed by rememberSaveable { mutableStateOf(false) }
+    val headerEntrance = rememberBrandEntrance(headerEntrancePlayed, { headerEntrancePlayed = true })
     val expandedSources = remember { mutableStateOf(readingPreferences.expandedNoteSources()) }
     val expandedTitles = remember { mutableStateOf(readingPreferences.expandedNoteTitles()) }
     var showAppearance by remember { mutableStateOf(false) }
@@ -2681,20 +2684,30 @@ private fun DetectorScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Rider Notes", style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold)
-                    Text("Designed by Praveen Kumar V",
-                        fontSize = 10.sp, lineHeight = 12.sp,
-                        color = MaterialTheme.colorScheme.onBackground)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val actionCount = 1 + (if (otherDeviceStatuses.isNotEmpty()) 1 else 0) +
+                    (if (selectedTab.value == 0) 1 else 0)
+                val fontScale = LocalDensity.current.fontScale
+                val actions: @Composable () -> Unit = {
+                    if (otherDeviceStatuses.isNotEmpty()) ReadingAction("Devices", onClick = { showDeviceStatuses = true })
+                    ReadingAction("Themes", onClick = { showAppearance = true })
+                    if (selectedTab.value == 0) ReadingAction("Demo", onClick = {
+                        setupGuideIsDemo.value = true
+                        setupGuideStep.intValue = 0
+                    })
                 }
-                if (otherDeviceStatuses.isNotEmpty()) ReadingAction("Devices", onClick = { showDeviceStatuses = true })
-                ReadingAction("Themes", onClick = { showAppearance = true })
-                if (selectedTab.value == 0) ReadingAction("Demo", onClick = {
-                    setupGuideIsDemo.value = true
-                    setupGuideStep.intValue = 0
-                })
+                if (maxWidth < ((148f + 64f * actionCount) * fontScale).dp) {
+                    // Give the brand and enlarged system text room instead of squeezing the title.
+                    Column {
+                        RiderBrandHeader(headerEntrance, Modifier.fillMaxWidth())
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { actions() }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        RiderBrandHeader(headerEntrance, Modifier.weight(1f))
+                        actions()
+                    }
+                }
             }
 
             handsFreeStatus()
@@ -2925,13 +2938,12 @@ private fun DetectorScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         item {
-                            Image(
-                                painter = painterResource(R.drawable.rider_notes_logo),
-                                contentDescription = "Rider Notes logo",
+                            RiderArrivalLogo(
+                                alreadyPlayed = logoEntrancePlayed,
+                                onStarted = { logoEntrancePlayed = true },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(170.dp),
-                                contentScale = ContentScale.Fit
+                                    .height(170.dp)
                             )
                         }
                         item {
@@ -4406,3 +4418,4 @@ private fun EventCard(event: ButtonEvent) {
 private fun RiderNotesTheme(content: @Composable () -> Unit) {
     MobileAppearance(content)
 }
+
