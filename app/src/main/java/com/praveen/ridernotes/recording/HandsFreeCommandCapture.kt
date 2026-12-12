@@ -27,10 +27,16 @@ internal class HandsFreeCommandCapture(
     private var energy = 0.0
     private var sampleCount = 0L
     private var peak = 0
+    private var microphoneLabel = "Microphone route pending"
     private var detector: LockScreenVoiceCommandDetector? = null
     private val microphone = HandsFreeMicrophone(
         context,
         onPcm = ::accept,
+        onRoute = { label ->
+            microphoneLabel = label
+            resetRequested.set(true)
+            postIfOpen { onDiagnostics(label + " · route changed") }
+        },
         onReady = {
             detector = LockScreenVoiceCommandDetector(context)
             postIfOpen(onReady)
@@ -74,7 +80,7 @@ internal class HandsFreeCommandCapture(
         if (now - lastDiagnosticAt >= 500L && sampleCount > 0) {
             val rms = sqrt(energy / sampleCount.toDouble()) / 32768.0
             val db = (20 * log10(rms.coerceAtLeast(0.000001))).toInt()
-            val info = "Phone mic · RMS $db dBFS · peak $peak · offline detector running\nLast speech: ${active.lastTranscript}"
+            val info = "$microphoneLabel · RMS $db dBFS · peak $peak · offline detector running\nLast speech: ${active.lastTranscript}"
             postIfOpen { if (!paused.get()) onDiagnostics(info) }
             lastDiagnosticAt = now
             energy = 0.0
