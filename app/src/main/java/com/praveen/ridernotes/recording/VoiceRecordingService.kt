@@ -11,6 +11,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.media.ToneGenerator
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -205,7 +206,12 @@ class VoiceRecordingService : Service() {
                 }
             }
             ACTION_ARM_HANDS_FREE -> startHandsFreeListening()
-            ACTION_END_HANDS_FREE -> endHandsFreeListening("Hands-free listening ended.")
+            ACTION_END_HANDS_FREE -> {
+                val expectedStartedAt = intent.getLongExtra(EXTRA_HANDS_FREE_STARTED_AT, 0L)
+                if (expectedStartedAt == handsFreeStartedAt) {
+                    endHandsFreeListening("Hands-free listening ended.")
+                }
+            }
             ACTION_EXTEND -> extendRecording()
             ACTION_HOLD_AUTO_STOP -> holdAutoStopForGesture()
         }
@@ -383,7 +389,16 @@ class VoiceRecordingService : Service() {
     private fun endHandsFreeListening(message: String, lowBattery: Boolean = false) {
         if (handsFreeStartedAt == 0L) return
         finishHandsFreeSession(message)
-        if (handsFreeRecording || recordingFlowRequestedAtElapsedMs != 0L) return
+        if (handsFreeRecording || recordingFlowRequestedAtElapsedMs != 0L) {
+            updateNotification(
+                when {
+                    stopping -> "Saving voice note…"
+                    recordingStarted -> VOICE_RECORDING_NOTIFICATION
+                    else -> "Preparing microphone…"
+                }
+            )
+            return
+        }
         closeHandsFreeCapture {
             if (lowBattery) {
                 announcement.playResource(R.raw.cue_hands_free_low_battery, ::stopIdleHandsFreeService)
@@ -502,7 +517,7 @@ class VoiceRecordingService : Service() {
                 )
             }
             updateNotification(
-                if (voiceControlled) "Recording voice note · say “Rider Notes, Stop” to save"
+                if (voiceControlled) VOICE_RECORDING_NOTIFICATION
                 else "Recording voice note…"
             )
             if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · say “Rider Notes, Stop” to save.")
@@ -1116,20 +1131,35 @@ class VoiceRecordingService : Service() {
             .setOngoing(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .addAction(
-                android.R.drawable.ic_media_pause,
-                if (handsFreeStartedAt != 0L && recordingFlowRequestedAtElapsedMs == 0L) "End listening" else "Stop and save",
-                PendingIntent.getService(
-                    this,
-                    2002,
-                    Intent(this, VoiceRecordingService::class.java).setAction(
-                        if (handsFreeStartedAt != 0L && recordingFlowRequestedAtElapsedMs == 0L) ACTION_END_HANDS_FREE
-                        else ACTION_STOP
-                    ),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
             .apply {
+                val listeningStartedAt = handsFreeStartedAt
+                if (listeningStartedAt == 0L || recordingFlowRequestedAtElapsedMs != 0L) {
+                    addAction(
+                        android.R.drawable.ic_media_pause,
+                        "Stop and save",
+                        PendingIntent.getService(
+                            this@VoiceRecordingService,
+                            2002,
+                            Intent(this@VoiceRecordingService, VoiceRecordingService::class.java).setAction(ACTION_STOP),
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                    )
+                }
+                if (listeningStartedAt != 0L) {
+                    addAction(
+                        android.R.drawable.ic_media_pause,
+                        "End listening",
+                        PendingIntent.getService(
+                            this@VoiceRecordingService,
+                            2004,
+                            Intent(this@VoiceRecordingService, VoiceRecordingService::class.java)
+                                .setAction(ACTION_END_HANDS_FREE)
+                                .setData(Uri.fromParts("ridernotes", "end-hands-free", listeningStartedAt.toString()))
+                                .putExtra(EXTRA_HANDS_FREE_STARTED_AT, listeningStartedAt),
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                    )
+                }
                 if (RecordingController.isExtensionWindowOpen) {
                     addAction(
                         android.R.drawable.ic_input_add,
@@ -1201,6 +1231,7 @@ class VoiceRecordingService : Service() {
         const val ACTION_START = "com.praveen.ridernotes.action.START_RECORDING"
         internal const val ACTION_ARM_HANDS_FREE = "com.praveen.ridernotes.action.ARM_HANDS_FREE"
         internal const val ACTION_END_HANDS_FREE = "com.praveen.ridernotes.action.END_HANDS_FREE"
+        internal const val EXTRA_HANDS_FREE_STARTED_AT = "com.praveen.ridernotes.extra.HANDS_FREE_STARTED_AT"
         const val EXTRA_TOPIC_ONLY = "com.praveen.ridernotes.extra.TOPIC_ONLY"
         internal const val EXTRA_VOICE_CONTROLLED = "com.praveen.ridernotes.extra.VOICE_CONTROLLED"
         internal const val EXTRA_ASSISTANT_VOICE_SESSION_ID =
@@ -1221,6 +1252,7 @@ class VoiceRecordingService : Service() {
 
         private const val CHANNEL_ID = "rider_notes_recording"
         private const val NOTIFICATION_ID = 2001
+        private const val VOICE_RECORDING_NOTIFICATION = "Recording voice note · say “Rider Notes, Stop” to save"
         private const val WAV_HEADER_BYTES = 44L
         private const val MAX_RECORDING_MS = 40_000L
         private const val CALL_SAFETY_CHECK_MS = 500L

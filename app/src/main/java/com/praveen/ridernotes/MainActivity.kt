@@ -160,6 +160,7 @@ import com.praveen.ridernotes.topics.TopicLibraryScreen
 import com.praveen.ridernotes.topics.TopicLibrary
 import com.praveen.ridernotes.topics.TopicGroup
 import com.praveen.ridernotes.voice.AssistantVoiceLaunch
+import com.praveen.ridernotes.voice.HandsFreeListeningBanner
 import com.praveen.ridernotes.voice.HandsFreeListeningSettings
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.VoiceCommandFeedback
@@ -423,6 +424,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             RiderNotesTheme {
                 val sound = LocalTapFeedbackOutput.current
+                val handsFree by HandsFreeSession.state.collectAsState()
                 LaunchedEffect(sound) {
                     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                         CloudSyncManager.completedUploads.collect { sound.playSyncCompletion() }
@@ -495,15 +497,16 @@ class MainActivity : ComponentActivity() {
                     topicRecordingStartedAtElapsedMs = topicRecordingStartedAtElapsedMs,
                     quickTileSetupStatus = quickTileSetupStatus,
                     onAddQuickTile = ::addQuickSettingsTile,
+                    handsFreeStatus = {
+                        HandsFreeListeningBanner(handsFree) { HandsFreeSession.end(this@MainActivity) }
+                    },
                     voiceModeSettings = {
-                        val handsFree by HandsFreeSession.state.collectAsState()
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             HandsFreeListeningSettings(
                                 state = handsFree,
                                 microphoneEnabled = microphoneEnabled.value,
                                 canStart = !recordingBusy.value,
                                 onStart = ::startHandsFreeListening,
-                                onEnd = { HandsFreeSession.end(this@MainActivity) },
                                 onRequestMicrophone = ::requestRecordingPermissions
                             )
                             VoiceCommandSettings(
@@ -2093,6 +2096,7 @@ private fun DetectorScreen(
     topicRecordingStartedAtElapsedMs: State<Long?>,
     quickTileSetupStatus: State<String>,
     onAddQuickTile: () -> Unit,
+    handsFreeStatus: @Composable () -> Unit,
     voiceModeSettings: @Composable () -> Unit,
     voiceModeStatus: @Composable () -> Unit
 ) {
@@ -2691,6 +2695,8 @@ private fun DetectorScreen(
                     setupGuideStep.intValue = 0
                 })
             }
+
+            handsFreeStatus()
 
             lowBattery?.let { percent ->
                 Card(

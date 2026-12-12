@@ -60,9 +60,11 @@ internal object HandsFreeSession {
 
     @MainThread
     fun end(context: Context) {
-        if (!state.value.isActive) return
+        val session = state.value
+        if (!session.isActive) return
         val intent = Intent(context, VoiceRecordingService::class.java)
             .setAction(VoiceRecordingService.ACTION_END_HANDS_FREE)
+            .putExtra(VoiceRecordingService.EXTRA_HANDS_FREE_STARTED_AT, session.startedAtElapsedMs)
         val launched = try {
             context.startService(intent)
         } catch (_: RuntimeException) {
