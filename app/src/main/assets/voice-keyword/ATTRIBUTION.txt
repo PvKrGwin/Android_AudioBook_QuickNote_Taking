@@ -1,0 +1,15 @@
+Rider Notes voice keyword detection
+
+Sherpa-ONNX 2.0.4, Next-gen Kaldi project, Apache License 2.0
+https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4
+See sherpa-onnx-LICENSE.txt.
+
+English keyword model: sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
+Published by the Sherpa-ONNX project. The upstream model README.md declares
+Apache License 2.0 and identifies GigaSpeech XL as its training dataset.
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models
+Rider Notes supplies a keyword list tokenized with the model's BPE vocabulary.
+
+ONNX Runtime 1.28.2, Microsoft Corporation, MIT License
+https://github.com/microsoft/onnxruntime/tree/v1.28.2
+See onnxruntime-LICENSE.txt and onnxruntime-ThirdPartyNotices.txt.

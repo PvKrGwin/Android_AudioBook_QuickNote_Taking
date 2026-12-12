@@ -33,11 +33,14 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class VoiceRecordingService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val stopHandler = Handler(Looper.getMainLooper())
     private var recorder: MediaRecorder? = null
+    private var voiceRecorder: VoicePcmRecorder? = null
+    private var voiceStopDetector: VoiceStopDetector? = null
     private var outputFile: File? = null
     private var recordingStarted = false
     private var pauseRetryDeadlineElapsedMs = 0L
@@ -49,11 +52,13 @@ class VoiceRecordingService : Service() {
     private lateinit var announcement: RecordingAnnouncement
     private var startTone: ToneGenerator? = null
     private var stopTone: ToneGenerator? = null
+    private var voiceWarningTone: ToneGenerator? = null
     private var warningBeepCount = 0
     private var autoStopAtElapsedMs = 0L
     private var deferResumeUntilCallEnds = false
     private var stopCompletionStarted = false
     private var topicOnly = false
+    private var voiceControlled = false
     private var recordingFlowRequestedAtElapsedMs = 0L
 
     private val beginAfterBeep = Runnable {
@@ -61,6 +66,8 @@ class VoiceRecordingService : Service() {
         beginRecording()
     }
     private val warningBeep = Runnable { playNextWarningBeep() }
+    private val voiceWarning = Runnable { playVoiceRecordingWarning() }
+    private val releaseVoiceWarning = Runnable { releaseVoiceWarningTone() }
     private val deadlineWatchdog = object : Runnable {
         override fun run() {
             if (!recordingStarted || stopping || autoStopAtElapsedMs <= 0L) return
@@ -123,16 +130,20 @@ class VoiceRecordingService : Service() {
             }
             ACTION_STOP_FOR_CALL ->
                 stopAndSave("incoming app call", deferMediaResume = true)
-            ACTION_START -> startRecordingFlow(intent.getBooleanExtra(EXTRA_TOPIC_ONLY, false))
+            ACTION_START -> startRecordingFlow(
+                topic = intent.getBooleanExtra(EXTRA_TOPIC_ONLY, false),
+                useVoiceControl = intent.getBooleanExtra(EXTRA_VOICE_CONTROLLED, false)
+            )
             ACTION_EXTEND -> extendRecording()
             ACTION_HOLD_AUTO_STOP -> holdAutoStopForGesture()
         }
         return START_NOT_STICKY
     }
 
-    private fun startRecordingFlow(topic: Boolean) {
+    private fun startRecordingFlow(topic: Boolean, useVoiceControl: Boolean) {
         if (recordingFlowRequestedAtElapsedMs != 0L || stopping) return
         topicOnly = topic
+        voiceControlled = useVoiceControl && !topic
         recordingFlowRequestedAtElapsedMs = SystemClock.elapsedRealtime()
         acquireRecordingWakeLock()
         try {
@@ -140,6 +151,14 @@ class VoiceRecordingService : Service() {
         } catch (error: RuntimeException) {
             failRecordingStart("Recording could not start: ${error.javaClass.simpleName}")
             return
+        }
+        if (voiceControlled) {
+            voiceStopDetector = runCatching { VoiceStopDetector(this) }.getOrElse { error ->
+                val message = "Offline voice stop could not start. Use Rider Record for a standard note."
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                failRecordingStart("$message ${error.javaClass.simpleName}")
+                return
+            }
         }
         val cue = when {
             topicOnly -> RecordingAnnouncement.Cue.TOPIC
@@ -160,7 +179,6 @@ class VoiceRecordingService : Service() {
         failRecordingStart(message)
     }
 
-    @Suppress("DEPRECATION")
     private fun beginRecording() {
         if (PhoneBattery.rejectRecording(this) || PhoneStorageFeedback.rejectRecording(this)) {
             failRecordingStart()
@@ -185,75 +203,19 @@ class VoiceRecordingService : Service() {
         try {
             recorderStage = "create output file"
             val folder = File(filesDir, "voice_notes").apply { mkdirs() }
-            val timestamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+            val timestampPattern = if (voiceControlled) "yyyy-MM-dd_HH-mm-ss-SSS" else "yyyy-MM-dd_HH-mm-ss"
+            val timestamp = SimpleDateFormat(timestampPattern, Locale.US).format(Date())
             val mediaContext = if (topicOnly) null else MediaControlGateway.currentVoiceNoteContext()
             val sourceName = if (mediaContext?.isStandalone == false) {
                 safeFilePart(mediaContext.appName ?: "Media")
             } else {
                 "Standalone"
             }
-            val file = File(folder, "RiderNote_${sourceName}_${timestamp}.m4a")
+            val extension = if (voiceControlled) "wav" else "m4a"
+            val file = File(folder, "RiderNote_${sourceName}_${timestamp}.$extension")
             outputFile = file
 
-            val mediaRecorder = MediaRecorder().apply {
-                recorder = this
-                // Speech-optimized capture lets the phone apply its built-in
-                // voice processing/noise suppression where the device supports it.
-                recorderStage = "setAudioSource"
-                setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                val bluetoothInput = findBluetoothMicrophone()
-                val audioManager = getSystemService(AudioManager::class.java)
-                // On Android 12+, request the Bluetooth communication route
-                // before choosing the recorder input. A preferred device alone
-                // does not establish a headset microphone connection.
-                recorderStage = "setCommunicationDevice"
-                val routeReady = if (bluetoothInput != null &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    // setCommunicationDevice accepts communication OUTPUT devices,
-                    // not microphone input port IDs (which cause invalid portID).
-                    val communicationOutput = audioManager.availableCommunicationDevices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                    }
-                    if (communicationOutput != null) {
-                        runCatching { audioManager.setCommunicationDevice(communicationOutput) }
-                            .getOrDefault(false)
-                    } else false
-                } else false
-                communicationRouteRequested = routeReady
-                // Do not call setPreferredDevice(null): some Android recorder
-                // implementations reject a null device with IllegalArgumentException.
-                recorderStage = "setPreferredDevice"
-                val preferred = routeReady && bluetoothInput != null &&
-                    runCatching { setPreferredDevice(bluetoothInput) }.getOrDefault(false)
-                recordingInputLabel = if (preferred) {
-                    "Bluetooth communication route requested"
-                } else {
-                    "Phone microphone fallback (Bluetooth route unavailable)"
-                }
-                recorderStage = "configure MediaRecorder output"
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioSamplingRate(44_100)
-                setAudioEncodingBitRate(128_000)
-                setOutputFile(file.absolutePath)
-                recorderStage = "prepare"
-                prepare()
-                recorderStage = "start"
-                start()
-                val routed = routedDevice
-                val bluetoothRouted = routed?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                        routed?.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
-                recordingInputLabel = when {
-                    bluetoothRouted -> "Bluetooth routed (audio not yet validated): ${routed?.productName}"
-                    routed == null -> "Microphone route unknown (Bluetooth not confirmed)"
-                    else -> "Non-Bluetooth microphone: ${routed.productName}"
-                }
-            }
-
-            outputFile = file
-            recorder = mediaRecorder
+            if (voiceControlled) startVoiceRecorder(file) else startMediaRecorder(file)
             recordingStarted = true
             RecordingController.markMicrophoneStarted()
             if (topicOnly) {
@@ -265,7 +227,10 @@ class VoiceRecordingService : Service() {
                         .putExtra(EXTRA_STARTED_AT_ELAPSED_MS, startedAt)
                 )
             }
-            updateNotification("Recording voice note…")
+            updateNotification(
+                if (voiceControlled) "Recording voice note · say “Stop recording notes” to save"
+                else "Recording voice note…"
+            )
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "Recording started using $recordingInputLabel " +
@@ -273,7 +238,10 @@ class VoiceRecordingService : Service() {
                     true
                 )
             )
-            if (!topicOnly) scheduleRecordingDeadline()
+            when {
+                voiceControlled -> handler.postDelayed(voiceWarning, MAX_RECORDING_MS - WARNING_WINDOW_MS)
+                !topicOnly -> scheduleRecordingDeadline()
+            }
             handler.post(callSafetyCheck)
         } catch (error: Exception) {
             if (DeviceStorage.isFull(error) || DeviceStorage.recordingMustStop(filesDir)) {
@@ -286,11 +254,114 @@ class VoiceRecordingService : Service() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun startMediaRecorder(file: File) {
+        MediaRecorder().apply {
+            recorder = this
+            // Use the platform's speech-optimized microphone processing where available.
+            recorderStage = "setAudioSource"
+            setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            val bluetoothInput = prepareBluetoothInput()
+            recorderStage = "setPreferredDevice"
+            if (bluetoothInput != null) runCatching { setPreferredDevice(bluetoothInput) }
+            recorderStage = "configure MediaRecorder output"
+            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            setAudioSamplingRate(44_100)
+            setAudioEncodingBitRate(128_000)
+            setOutputFile(file.absolutePath)
+            recorderStage = "prepare"
+            prepare()
+            recorderStage = "start"
+            start()
+            recordingInputLabel = describeRecordingInput(routedDevice)
+        }
+    }
+
+    private fun startVoiceRecorder(file: File) {
+        val bluetoothInput = prepareBluetoothInput()
+        val detector = checkNotNull(voiceStopDetector)
+        val detectorFinished = AtomicBoolean(false)
+        val pcmRecorder = VoicePcmRecorder(
+            file = file,
+            preferredDevice = bluetoothInput,
+            onPcm = { samples, count ->
+                if (!detectorFinished.get()) {
+                    runCatching { detector.accept(samples, count) }
+                        .onSuccess { matched ->
+                            if (matched && detectorFinished.compareAndSet(false, true)) {
+                                handler.post {
+                                    if (recordingStarted && !stopping) stopAndSave("voice command")
+                                }
+                            }
+                        }.onFailure {
+                            if (detectorFinished.compareAndSet(false, true)) {
+                                runCatching { detector.close() }
+                                handler.post {
+                                    if (recordingStarted && !stopping) {
+                                        reportVoiceStopUnavailable()
+                                        updateNotification("Recording voice note · tap Stop and save")
+                                    }
+                                }
+                            }
+                        }
+                }
+            },
+            onFailure = { message ->
+                handler.post {
+                    if (recordingStarted && !stopping) {
+                        ButtonEventStore.record(ButtonEvent.recordingResult(message, false))
+                        stopAndSave(if (message == "low device storage") message else "voice capture error")
+                    }
+                }
+            }
+        )
+        voiceRecorder = pcmRecorder
+        recorderStage = "start voice PCM capture"
+        pcmRecorder.start()
+        recordingInputLabel = describeRecordingInput(pcmRecorder.routedDevice)
+    }
+
+    private fun reportVoiceStopUnavailable() {
+        val message = "Offline voice stop unavailable. Use Stop and save."
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        ButtonEventStore.record(ButtonEvent.recordingResult(message, false))
+    }
+
+    private fun prepareBluetoothInput(): AudioDeviceInfo? {
+        val input = findBluetoothMicrophone()
+        recorderStage = "setCommunicationDevice"
+        if (input == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        val manager = getSystemService(AudioManager::class.java)
+        // A communication output establishes the route. A preferred input alone does not.
+        val output = manager.availableCommunicationDevices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+        } ?: return null
+        communicationRouteRequested = runCatching { manager.setCommunicationDevice(output) }.getOrDefault(false)
+        return input.takeIf { communicationRouteRequested }
+    }
+
+    private fun describeRecordingInput(routed: AudioDeviceInfo?): String = when {
+        routed == null -> "Microphone route unknown (Bluetooth not confirmed)"
+        routed.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && routed.type == AudioDeviceInfo.TYPE_BLE_HEADSET) ->
+            "Bluetooth routed (audio not yet validated): ${routed.productName}"
+        else -> "Non-Bluetooth microphone: ${routed.productName}"
+    }
+
+    private fun releaseCapture() {
+        runCatching { voiceRecorder?.release() }
+        voiceRecorder = null
+        runCatching { voiceStopDetector?.close() }
+        voiceStopDetector = null
+        recorder?.release()
+        recorder = null
+    }
+
     private fun failRecordingStart(message: String? = null, mediaResumeDelayMs: Long = 0L) {
         stopping = true
         RecordingController.markFinishing(this)
-        recorder?.release()
-        recorder = null
+        releaseCapture()
         outputFile?.delete()
         outputFile = null
         recordingStarted = false
@@ -322,16 +393,16 @@ class VoiceRecordingService : Service() {
 
         if (recordingStarted) {
             try {
-                recorder?.stop()
-                saved = file?.exists() == true && file.length() > 0L
+                if (voiceControlled) voiceRecorder?.stop() else recorder?.stop()
+                saved = file?.exists() == true && file.length() > (if (voiceControlled) WAV_HEADER_BYTES else 0L)
                 size = file?.length() ?: 0L
-            } catch (_: RuntimeException) {
+            } catch (_: Exception) {
                 file?.delete()
             }
         }
 
-        recorder?.release()
-        recorder = null
+        releaseCapture()
+        if (voiceControlled && !saved) file?.delete()
         recordingStarted = false
         outputFile = null
         val storageStopped = reason == "low device storage" || DeviceStorage.recordingMustStop(filesDir)
@@ -386,7 +457,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun playStartBeepAndSchedule() {
-        if (stopping || recorder != null || recordingStarted) return
+        if (stopping || recorder != null || voiceRecorder != null || recordingStarted) return
         val tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }.getOrNull()
         val started = tone != null && runCatching {
             tone.startTone(ToneGenerator.TONE_PROP_BEEP, START_BEEP_MS)
@@ -428,9 +499,28 @@ class VoiceRecordingService : Service() {
         playNextWarningBeep()
     }
 
+    private fun playVoiceRecordingWarning() {
+        if (!voiceControlled || !recordingStarted || stopping) return
+        val tone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
+        if (tone != null) {
+            voiceWarningTone = tone
+            runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP, WARNING_BEEP_MS) }
+            handler.postDelayed(releaseVoiceWarning, WARNING_BEEP_MS + 50L)
+        }
+        ButtonEventStore.record(ButtonEvent.recordingResult("Voice note continues until stopped", true))
+    }
+
+    private fun releaseVoiceWarningTone() {
+        voiceWarningTone?.release()
+        voiceWarningTone = null
+    }
+
     private fun cancelRecordingDeadline() {
         handler.removeCallbacks(deadlineWatchdog)
         handler.removeCallbacks(warningBeep)
+        handler.removeCallbacks(voiceWarning)
+        handler.removeCallbacks(releaseVoiceWarning)
+        releaseVoiceWarningTone()
         warningBeepCount = 0
         autoStopAtElapsedMs = 0L
         RecordingController.isExtensionWindowOpen = false
@@ -460,7 +550,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun extendRecording() {
-        if (!recordingStarted || stopping) {
+        if (voiceControlled || !recordingStarted || stopping) {
             ButtonEventStore.record(
                 ButtonEvent.recordingResult("Recording extension ignored outside warning window", false)
             )
@@ -613,7 +703,7 @@ class VoiceRecordingService : Service() {
     @Suppress("DEPRECATION")
     private fun acquireRecordingWakeLock() {
         if (recordingWakeLock?.isHeld == true) return
-        val wakeFlags = if (topicOnly) {
+        val wakeFlags = if (topicOnly || voiceControlled) {
             PowerManager.PARTIAL_WAKE_LOCK
         } else {
             PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP
@@ -625,7 +715,11 @@ class VoiceRecordingService : Service() {
             )
             .apply {
                 setReferenceCounted(false)
-                acquire(if (topicOnly) TOPIC_RECORDING_MAX_WAKE_MS else MAX_RECORDING_MS + WAKE_LOCK_SAFETY_MS)
+                when {
+                    voiceControlled -> acquire()
+                    topicOnly -> acquire(TOPIC_RECORDING_MAX_WAKE_MS)
+                    else -> acquire(MAX_RECORDING_MS + WAKE_LOCK_SAFETY_MS)
+                }
             }
     }
 
@@ -731,6 +825,7 @@ class VoiceRecordingService : Service() {
     }
 
     override fun onDestroy() {
+        recordingStarted = false
         handler.removeCallbacks(beginAfterBeep)
         releaseStartTone()
         handler.removeCallbacks(callSafetyCheck)
@@ -738,8 +833,7 @@ class VoiceRecordingService : Service() {
         stopHandler.removeCallbacksAndMessages(null)
         releaseStopTone()
         announcement.cancel()
-        recorder?.release()
-        recorder = null
+        releaseCapture()
         releaseBluetoothRoute()
         releaseRecordingWakeLock()
         if (!stopping && recordingFlowRequestedAtElapsedMs != 0L) {
@@ -759,6 +853,7 @@ class VoiceRecordingService : Service() {
     companion object {
         const val ACTION_START = "com.praveen.ridernotes.action.START_RECORDING"
         const val EXTRA_TOPIC_ONLY = "com.praveen.ridernotes.extra.TOPIC_ONLY"
+        internal const val EXTRA_VOICE_CONTROLLED = "com.praveen.ridernotes.extra.VOICE_CONTROLLED"
         const val EXTRA_STARTED_AT_ELAPSED_MS = "com.praveen.ridernotes.extra.STARTED_AT_ELAPSED_MS"
         const val ACTION_TOPIC_RECORDING_STARTED =
             "com.praveen.ridernotes.action.TOPIC_RECORDING_STARTED"
@@ -773,6 +868,7 @@ class VoiceRecordingService : Service() {
 
         private const val CHANNEL_ID = "rider_notes_recording"
         private const val NOTIFICATION_ID = 2001
+        private const val WAV_HEADER_BYTES = 44L
         private const val MAX_RECORDING_MS = 40_000L
         private const val CALL_SAFETY_CHECK_MS = 500L
         private const val WARNING_WINDOW_MS = 4_000L

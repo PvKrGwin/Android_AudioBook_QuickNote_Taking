@@ -1,0 +1,80 @@
+package com.praveen.ridernotes.voice
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.praveen.ridernotes.appearance.TactileButton
+import com.praveen.ridernotes.appearance.TactileTextButton
+import com.praveen.ridernotes.appearance.ToggleChoice
+
+@Composable
+internal fun VoiceCommandSettings(
+    available: Boolean,
+    onOpenEnabled: Boolean,
+    microphoneEnabled: Boolean,
+    canListen: Boolean,
+    onOpenChange: (Boolean) -> Unit,
+    onListen: () -> Unit,
+    onRequestMicrophone: () -> Unit
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Voice commands", fontWeight = FontWeight.Bold)
+            if (available) {
+                ToggleChoice("Listen briefly when Rider Notes opens", onOpenEnabled, onOpenChange)
+                Text("With the phone unlocked, say “Hey Google, open Rider Notes” and then “Record a note.”")
+                Text("Other commands: “Record a standalone note,” “Pause playback,” “Resume playback,” or “Rewind ten seconds.”")
+                Text("When recording, say “Stop Recording Notes” to save. A warning sounds at 36 seconds.")
+                if (microphoneEnabled) {
+                    TactileButton(onClick = onListen, enabled = canListen) { Text("Listen for a command") }
+                } else {
+                    TactileButton(onClick = onRequestMicrophone) { Text("Enable microphone") }
+                }
+            } else {
+                Text("This phone has no on-device speech recognizer available. You can still record with the Rider Record tile.")
+                if (onOpenEnabled) {
+                    ToggleChoice("Listen briefly when Rider Notes opens", true, onOpenChange)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun VoiceCommandStatus(
+    listening: Boolean,
+    recording: Boolean,
+    message: String?,
+    onCancel: () -> Unit,
+    onStop: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (!listening && !recording && message == null) return
+    val label = when {
+        recording -> "Voice mode · say “Stop Recording Notes”"
+        listening -> "Listening · say “Record a note”"
+        else -> message.orEmpty()
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        when {
+            recording -> TactileTextButton(onClick = onStop, playTapSound = false) { Text("Stop and save") }
+            listening -> TactileTextButton(onClick = onCancel, playTapSound = false) { Text("Cancel") }
+            else -> TactileTextButton(onClick = onDismiss) { Text("Dismiss") }
+        }
+    }
+}

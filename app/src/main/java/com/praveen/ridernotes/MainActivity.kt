@@ -10,6 +10,7 @@ import com.praveen.ridernotes.recording.PhoneBattery
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.KeyguardManager
 import android.app.StatusBarManager
 import android.content.ClipData
 import android.content.BroadcastReceiver
@@ -156,6 +157,10 @@ import com.praveen.ridernotes.topics.TopicLibraryRepository
 import com.praveen.ridernotes.topics.TopicLibraryScreen
 import com.praveen.ridernotes.topics.TopicLibrary
 import com.praveen.ridernotes.topics.TopicGroup
+import com.praveen.ridernotes.voice.VoiceCommand
+import com.praveen.ridernotes.voice.VoiceCommandListener
+import com.praveen.ridernotes.voice.VoiceCommandSettings
+import com.praveen.ridernotes.voice.VoiceCommandStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -171,6 +176,21 @@ import java.util.zip.ZipOutputStream
 class MainActivity : ComponentActivity() {
     private val detectorEnabled = mutableStateOf(false)
     private val microphoneEnabled = mutableStateOf(false)
+    private val voiceCommandPreferences by lazy { getSharedPreferences("rider_voice_commands", MODE_PRIVATE) }
+    private val voiceCommandsAvailable = mutableStateOf(false)
+    private val voiceCommandsOnOpen = mutableStateOf(false)
+    private val listeningForVoiceCommand = mutableStateOf(false)
+    private val voiceRecordingActive = mutableStateOf(false)
+    private val voiceCommandMessage = mutableStateOf<String?>(null)
+    private val voiceCommandListener by lazy { VoiceCommandListener(this) }
+    private val voiceCommandHandler = Handler(Looper.getMainLooper())
+    private var voiceLaunchPending = false
+    private val startLaunchVoiceCommand = Runnable {
+        if (voiceLaunchPending && voiceCommandScreenReady()) {
+            voiceLaunchPending = false
+            if (voiceCommandsOnOpen.value && hasMicrophonePermission()) listenForVoiceCommand()
+        }
+    }
     private val scribStatus = mutableStateOf("")
     private val transcriptionLanguage =
         mutableStateOf(ScribTranscriber.LANGUAGE_ENGLISH)
@@ -310,8 +330,11 @@ class MainActivity : ComponentActivity() {
     private val recordingReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                RiderRecordTileService.ACTION_RECORDING_STATE_CHANGED ->
+                RiderRecordTileService.ACTION_RECORDING_STATE_CHANGED -> {
                     recordingBusy.value = recordingBlocksCloudReview()
+                    voiceRecordingActive.value = RecordingController.isVoiceRecordingActive
+                    if (recordingBusy.value && listeningForVoiceCommand.value) cancelVoiceCommand()
+                }
                 VoiceRecordingService.ACTION_TOPIC_RECORDING_STARTED -> {
                     topicRecordingActive.value = true
                     topicRecordingStartedAtElapsedMs.value = intent.getLongExtra(
@@ -349,6 +372,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        voiceCommandsOnOpen.value = voiceCommandPreferences.getBoolean(VOICE_ON_OPEN, false)
         CloudSyncManager.registerStatusListener(this, cloudStatusPreferenceListener)
         ScribTranscriber.registerStatusListener(scribStatusListener)
         runCatching {
@@ -445,7 +469,34 @@ class MainActivity : ComponentActivity() {
                     topicRecordingActive = topicRecordingActive,
                     topicRecordingStartedAtElapsedMs = topicRecordingStartedAtElapsedMs,
                     quickTileSetupStatus = quickTileSetupStatus,
-                    onAddQuickTile = ::addQuickSettingsTile
+                    onAddQuickTile = ::addQuickSettingsTile,
+                    voiceModeSettings = {
+                        VoiceCommandSettings(
+                            available = voiceCommandsAvailable.value,
+                            onOpenEnabled = voiceCommandsOnOpen.value,
+                            microphoneEnabled = microphoneEnabled.value,
+                            canListen = !recordingBusy.value && !listeningForVoiceCommand.value,
+                            onOpenChange = ::setVoiceCommandsOnOpen,
+                            onListen = ::listenForVoiceCommand,
+                            onRequestMicrophone = ::requestRecordingPermissions
+                        )
+                    },
+                    voiceModeStatus = {
+                        VoiceCommandStatus(
+                            listening = listeningForVoiceCommand.value,
+                            recording = voiceRecordingActive.value,
+                            message = voiceCommandMessage.value,
+                            onCancel = ::cancelVoiceCommand,
+                            onStop = {
+                                if (RecordingController.isVoiceRecordingActive) {
+                                    val result = RecordingController.stop(this)
+                                    voiceRecordingActive.value = RecordingController.isVoiceRecordingActive
+                                    voiceCommandMessage.value = result
+                                }
+                            },
+                            onDismiss = { voiceCommandMessage.value = null }
+                        )
+                    }
                 )
                 // Let an active recording finish before opening a modal cloud review.
                 cloudConflict.value?.takeUnless { recordingBusy.value }?.let { revision ->
@@ -540,6 +591,7 @@ class MainActivity : ComponentActivity() {
         }
         handleDeferredCloudWriteIntent(intent)
         handleSharedMediaIntent(intent)
+        if (savedInstanceState == null) armLaunchVoiceCommand(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -547,11 +599,13 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         handleDeferredCloudWriteIntent(intent)
         handleSharedMediaIntent(intent)
+        armLaunchVoiceCommand(intent)
     }
 
     override fun onResume() {
         super.onResume()
         recordingBusy.value = recordingBlocksCloudReview()
+        voiceRecordingActive.value = RecordingController.isVoiceRecordingActive
         PendingDeviceSignals.configure(this)
         cloudSyncCompletionHandler.removeCallbacks(pendingDevicePoll)
         cloudSyncCompletionHandler.postDelayed(pendingDevicePoll, 15_000L)
@@ -575,6 +629,17 @@ class MainActivity : ComponentActivity() {
         refreshSavedNotes()
         resumeTranscriptionQueue(savedNotes.value, pcOnly = false)
         diagnosticMediaSession.isActive = true
+        voiceCommandsAvailable.value = VoiceCommandListener.isAvailable(this)
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        scheduleLaunchVoiceCommand()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) scheduleLaunchVoiceCommand() else cancelVoiceCommand()
     }
 
     private fun checkCloudRevision(manual: Boolean = false) {
@@ -708,12 +773,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        voiceLaunchPending = false
+        cancelVoiceCommand()
         cloudSyncCompletionHandler.removeCallbacks(pendingDevicePoll)
         diagnosticMediaSession.isActive = false
         super.onPause()
     }
 
     override fun onDestroy() {
+        cancelVoiceCommand()
         stopNotePlayback()
         remoteSetupHandler.removeCallbacks(remoteTrainingTimeout)
         cloudSyncCompletionHandler.removeCallbacks(settleCloudSyncCompletion)
@@ -841,6 +909,79 @@ class MainActivity : ComponentActivity() {
     private fun hasMicrophonePermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+
+    private fun setVoiceCommandsOnOpen(enabled: Boolean) {
+        voiceCommandsOnOpen.value = enabled
+        voiceCommandPreferences.edit().putBoolean(VOICE_ON_OPEN, enabled).apply()
+        if (!enabled) {
+            voiceLaunchPending = false
+            cancelVoiceCommand()
+        }
+    }
+
+    private fun armLaunchVoiceCommand(openIntent: Intent?) {
+        voiceLaunchPending = voiceCommandsOnOpen.value && openIntent?.let {
+            it.action == Intent.ACTION_MAIN && it.hasCategory(Intent.CATEGORY_LAUNCHER)
+        } == true
+        scheduleLaunchVoiceCommand()
+    }
+
+    private fun scheduleLaunchVoiceCommand() {
+        voiceCommandHandler.removeCallbacks(startLaunchVoiceCommand)
+        if (voiceLaunchPending && voiceCommandScreenReady()) {
+            voiceCommandHandler.postDelayed(startLaunchVoiceCommand, VOICE_ASSISTANT_HANDOFF_MS)
+        }
+    }
+
+    private fun voiceCommandScreenReady(): Boolean =
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && hasWindowFocus() &&
+            getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+
+    private fun listenForVoiceCommand() {
+        voiceLaunchPending = false
+        if (!voiceCommandScreenReady() || recordingBlocksCloudReview() || listeningForVoiceCommand.value) return
+        if (!hasMicrophonePermission()) {
+            requestRecordingPermissions()
+            return
+        }
+        voiceCommandMessage.value = null
+        listeningForVoiceCommand.value = true
+        val playingAtEntry = MediaControlGateway.snapshotVoiceCommandMedia(this)
+        voiceCommandListener.listen(
+            onResult = { command ->
+                listeningForVoiceCommand.value = false
+                // The recognizer releases its microphone before the recorder takes over.
+                voiceCommandHandler.post {
+                    if (voiceCommandScreenReady() && !recordingBlocksCloudReview()) {
+                        executeVoiceCommand(command, playingAtEntry)
+                    }
+                }
+            },
+            onFailure = { message ->
+                listeningForVoiceCommand.value = false
+                voiceCommandMessage.value = message
+            }
+        )
+    }
+
+    private fun executeVoiceCommand(command: VoiceCommand, playingAtEntry: MediaControlGateway.VoiceCommandMedia?) {
+        val result = when (command) {
+            VoiceCommand.RECORD, VoiceCommand.RECORD_STANDALONE -> RecordingController.startVoice(
+                this, standalone = command == VoiceCommand.RECORD_STANDALONE, voiceCommandMedia = playingAtEntry
+            )
+            VoiceCommand.PAUSE -> MediaControlGateway.pausePlayback(this).message
+            VoiceCommand.RESUME -> MediaControlGateway.resumePlayback(this).message
+            VoiceCommand.REWIND -> MediaControlGateway.rewindTenSeconds(this, requireExactSeek = true).message
+        }
+        voiceRecordingActive.value = RecordingController.isVoiceRecordingActive
+        voiceCommandMessage.value = result.takeUnless { voiceRecordingActive.value }
+    }
+
+    private fun cancelVoiceCommand() {
+        voiceCommandHandler.removeCallbacksAndMessages(null)
+        if (listeningForVoiceCommand.value) voiceCommandListener.cancel()
+        listeningForVoiceCommand.value = false
+    }
 
     private fun requestRecordingPermissions() {
         val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
@@ -1728,6 +1869,8 @@ class MainActivity : ComponentActivity() {
         private var downloadedRecordingsRevision: String? = null
         private val downloadedRecordings = mutableMapOf<String, Uri>()
         private const val RECORDING_PERMISSION_REQUEST = 4102
+        private const val VOICE_ON_OPEN = "listen_on_launch"
+        private const val VOICE_ASSISTANT_HANDOFF_MS = 400L
         private const val REMOTE_TRAINING_TIMEOUT_MS = 15_000L
         private const val PLAYBACK_PROGRESS_STEP_MS = 250L
     }
@@ -1795,7 +1938,9 @@ private fun DetectorScreen(
     topicRecordingActive: State<Boolean>,
     topicRecordingStartedAtElapsedMs: State<Long?>,
     quickTileSetupStatus: State<String>,
-    onAddQuickTile: () -> Unit
+    onAddQuickTile: () -> Unit,
+    voiceModeSettings: @Composable () -> Unit,
+    voiceModeStatus: @Composable () -> Unit
 ) {
     val events = ButtonEventStore.events.collectAsState()
     val readingPreferences = LocalReadingPreferences.current
@@ -2600,6 +2745,7 @@ private fun DetectorScreen(
                 Text(message, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            voiceModeStatus()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -2639,6 +2785,7 @@ private fun DetectorScreen(
                                 }
                             }
                         }
+                        item { voiceModeSettings() }
                         item {
                             Card {
                                 Column(

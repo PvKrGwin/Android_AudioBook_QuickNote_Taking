@@ -5,6 +5,7 @@ import android.content.Context
 import android.app.Notification
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
@@ -63,23 +64,54 @@ object MediaControlGateway {
         val isStandalone: Boolean get() = packageName == null
     }
 
+    internal data class VoiceCommandMedia(
+        val session: MediaSession.Token,
+        val itemId: String?,
+        val queueId: Long?,
+        val title: String?,
+        val subtitle: String?
+    )
+
     @Volatile
     private var voiceNoteContext: VoiceNoteMediaContext? = null
+    @Volatile
+    private var voiceNoteCommandMedia: VoiceCommandMedia? = null
     private val resumeHandler by lazy { Handler(Looper.getMainLooper()) }
     private var pendingVoiceNoteResume: VoiceNoteResume? = null
 
-    private class VoiceNoteResume(val media: VoiceNoteMediaContext, val firstDelayMs: Long) {
+    private class VoiceNoteResume(
+        val media: VoiceNoteMediaContext,
+        val firstDelayMs: Long,
+        val commandMedia: VoiceCommandMedia?
+    ) {
         var nextAttempt = 1
         var scheduled: Runnable? = null
     }
 
-    fun prepareForVoiceNote(context: Context): VoiceNoteMediaContext {
-        val controller = try {
+    internal fun snapshotVoiceCommandMedia(context: Context): VoiceCommandMedia? = runCatching {
+        findControllers(context)
+            .filter { isMediaApp(context, it.packageName) && isPlayingState(it.playbackState) }
+            .maxByOrNull(::priority)
+            ?.let(::snapshotMediaItem)
+    }.getOrNull()
+
+    internal fun prepareForVoiceNote(
+        context: Context,
+        forceStandalone: Boolean = false,
+        voiceCommandMedia: VoiceCommandMedia? = null
+    ): VoiceNoteMediaContext {
+        voiceNoteCommandMedia = null
+        val controller = if (forceStandalone) null else try {
             // A paused or stale session must not turn a spontaneous thought
             // into a media-linked recording.
-            findControllers(context)
-                .asSequence()
-                .filter { isMediaApp(context, it.packageName) }
+            val controllers = findControllers(context).filter { isMediaApp(context, it.packageName) }
+            val commandController = voiceCommandMedia?.let { anchor ->
+                controllers.firstOrNull {
+                    (isPlayingState(it.playbackState) || it.playbackState?.state == PlaybackState.STATE_PAUSED) &&
+                        snapshotMediaItem(it) == anchor
+                }
+            }
+            commandController ?: controllers.asSequence()
                 .filter { session -> isEligibleForLinkedRecording(session) }
                 .maxByOrNull(::priority)
         } catch (_: Exception) {
@@ -103,12 +135,10 @@ object MediaControlGateway {
         }
 
         val state = controller.playbackState
-        val wasPlaying = when (state?.state) {
-            PlaybackState.STATE_PLAYING,
-            PlaybackState.STATE_BUFFERING,
-            PlaybackState.STATE_CONNECTING -> true
-            else -> false
-        }
+        val currentlyPlaying = isPlayingState(state)
+        val commandMedia = voiceCommandMedia?.takeIf { it == snapshotMediaItem(controller) }
+        // The command recognizer or assistant can briefly pause the same item before capture.
+        val wasPlaying = currentlyPlaying || (commandMedia != null && state?.state == PlaybackState.STATE_PAUSED)
         val metadata = controller.metadata
         val (mediaTitle, mediaModule, mediaChapter, mediaAuthor) = mediaFields(
             controller.packageName,
@@ -248,8 +278,9 @@ object MediaControlGateway {
             wasPlaying = wasPlaying
         )
         voiceNoteContext = noteContext
+        voiceNoteCommandMedia = commandMedia
 
-        if (wasPlaying) {
+        if (currentlyPlaying) {
             if (supports(controller, PlaybackState.ACTION_PAUSE)) {
                 controller.transportControls.pause()
             } else {
@@ -257,6 +288,17 @@ object MediaControlGateway {
             }
         }
         return noteContext
+    }
+
+    private fun snapshotMediaItem(controller: MediaController): VoiceCommandMedia? {
+        val description = controller.metadata?.description
+        val itemId = description?.mediaId?.takeIf(String::isNotBlank)
+        val title = description?.title?.toString()?.takeIf(String::isNotBlank)
+        val queueId = controller.playbackState?.activeQueueItemId?.takeIf { it >= 0L }
+        if (itemId == null && title == null && queueId == null) return null
+        return VoiceCommandMedia(
+            controller.sessionToken, itemId, queueId, title, description?.subtitle?.toString()
+        )
     }
 
     fun currentVoiceNoteContext(): VoiceNoteMediaContext? = voiceNoteContext
@@ -293,9 +335,13 @@ object MediaControlGateway {
         val savedContext = voiceNoteContext ?: return true
         if (!savedContext.wasPlaying || savedContext.packageName == null) return true
 
+        val commandMedia = voiceNoteCommandMedia
         val controller = try {
             findControllers(context)
-                .firstOrNull { it.packageName == savedContext.packageName }
+                .firstOrNull {
+                    it.packageName == savedContext.packageName &&
+                        (commandMedia == null || snapshotMediaItem(it) == commandMedia)
+                }
         } catch (_: Exception) {
             null
         } ?: return false
@@ -454,10 +500,12 @@ object MediaControlGateway {
         deferForCall: Boolean = false
     ) {
         val savedContext = voiceNoteContext
+        val commandMedia = voiceNoteCommandMedia
         voiceNoteContext = null
+        voiceNoteCommandMedia = null
         if (savedContext?.wasPlaying == true && savedContext.packageName != null) {
             pendingVoiceNoteResume?.scheduled?.let { resumeHandler.removeCallbacks(it) }
-            pendingVoiceNoteResume = VoiceNoteResume(savedContext, delayMs)
+            pendingVoiceNoteResume = VoiceNoteResume(savedContext, delayMs, commandMedia)
         }
         if (!deferForCall) scheduleVoiceNoteResume(context)
     }
@@ -473,7 +521,7 @@ object MediaControlGateway {
             if (recordingBlocksMediaResume() || CallControlGateway.hasOngoingCall(appContext)) return@Runnable
             val attempt = resume.nextAttempt
             val finalAttempt = attempt == 3
-            attemptVoiceNoteResume(appContext, resume.media, attempt, finalAttempt)
+            attemptVoiceNoteResume(appContext, resume, attempt, finalAttempt)
             if (finalAttempt) {
                 pendingVoiceNoteResume = null
             } else {
@@ -492,13 +540,18 @@ object MediaControlGateway {
 
     private fun attemptVoiceNoteResume(
         context: Context,
-        savedContext: VoiceNoteMediaContext,
+        resume: VoiceNoteResume,
         attempt: Int,
         finalAttempt: Boolean
     ) {
+        val savedContext = resume.media
+        val commandMedia = resume.commandMedia
         try {
             val controller = findControllers(context)
-                .firstOrNull { it.packageName == savedContext.packageName }
+                .firstOrNull {
+                    it.packageName == savedContext.packageName &&
+                        (commandMedia == null || snapshotMediaItem(it) == commandMedia)
+                }
             if (controller == null) {
                 ButtonEventStore.record(
                     ButtonEvent.mediaResult(
@@ -591,13 +644,52 @@ object MediaControlGateway {
         }
     }
 
-    fun rewindTenSeconds(context: Context): Result {
+    fun pausePlayback(context: Context): Result = setPlaying(context, playing = false)
+
+    fun resumePlayback(context: Context): Result = setPlaying(context, playing = true)
+
+    private fun setPlaying(context: Context, playing: Boolean): Result {
+        val (controller, failure) = controllerOrResult(context)
+        if (controller == null) return checkNotNull(failure)
+        val label = appLabel(context, controller.packageName)
+        val state = controller.playbackState
+            ?: return Result(false, "$label has no playback state")
+        if (playing && isPlayingState(state)) return Result(true, "$label is already playing")
+        if (playing && state.state != PlaybackState.STATE_PAUSED) {
+            return Result(false, "$label has no paused playback to resume")
+        }
+        if (!playing && !isPlayingState(state)) {
+            return Result(true, "$label is not playing")
+        }
+        val action = if (playing) PlaybackState.ACTION_PLAY else PlaybackState.ACTION_PAUSE
+        if (!supports(controller, action)) {
+            val labelAction = if (playing) "resume" else "pause"
+            return Result(false, "$label does not expose $labelAction control")
+        }
+        return try {
+            // Dedicated transport commands remain idempotent even if playback changes.
+            if (playing) controller.transportControls.play() else controller.transportControls.pause()
+            Result(true, if (playing) "Resumed $label" else "Paused $label")
+        } catch (error: RuntimeException) {
+            Result(false, "Media control failed: ${error.javaClass.simpleName}")
+        }
+    }
+
+    fun rewindTenSeconds(context: Context, requireExactSeek: Boolean = false): Result {
         val controller = controllerOrResult(context)
         if (controller.second != null) return controller.second!!
         val mediaController = controller.first!!
         val packageLabel = appLabel(context, mediaController.packageName)
         val state = mediaController.playbackState
             ?: return Result(false, "$packageLabel has no playback position")
+        if (requireExactSeek) {
+            if (!isPlayingState(state) && state.state != PlaybackState.STATE_PAUSED) {
+                return Result(false, "$packageLabel has no active or paused media to rewind")
+            }
+            if (!supports(mediaController, PlaybackState.ACTION_SEEK_TO) || state.position < 0L) {
+                return Result(false, "$packageLabel does not expose a seekable playback position")
+            }
+        }
 
         return try {
             when {
@@ -605,7 +697,11 @@ object MediaControlGateway {
                     val currentPosition = estimatedPosition(state)
                     val targetPosition = max(0L, currentPosition - SEEK_STEP_MS)
                     mediaController.transportControls.seekTo(targetPosition)
-                    Result(true, "Rewound $packageLabel by 10 seconds")
+                    if (requireExactSeek && currentPosition < SEEK_STEP_MS) {
+                        Result(true, "Rewound $packageLabel to the start")
+                    } else {
+                        Result(true, "Rewound $packageLabel by 10 seconds")
+                    }
                 }
                 supports(mediaController, PlaybackState.ACTION_REWIND) -> {
                     mediaController.transportControls.rewind()

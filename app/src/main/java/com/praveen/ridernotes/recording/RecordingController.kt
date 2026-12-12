@@ -14,6 +14,11 @@ import com.praveen.ridernotes.cloud.SyncRevisionStore
 
 object RecordingController {
     private enum class State { IDLE, PREPARING, RECORDING, FINISHING }
+    private enum class NoteStart(val voiceControlled: Boolean, val standalone: Boolean = false) {
+        STANDARD(false),
+        VOICE_MEDIA(true),
+        VOICE_STANDALONE(true, standalone = true)
+    }
 
     @Volatile
     private var state = State.IDLE
@@ -28,6 +33,12 @@ object RecordingController {
         get() = state == State.FINISHING
 
     @Volatile
+    private var voiceControlled = false
+
+    internal val isVoiceRecordingActive: Boolean
+        get() = voiceControlled && isRecordingOrStarting
+
+    @Volatile
     var isExtensionWindowOpen: Boolean = false
         internal set
 
@@ -39,9 +50,25 @@ object RecordingController {
     private var recordingRequestedAtElapsedMs: Long = 0L
 
     @Volatile
-    private var deferredMediaRecordingStart: Boolean = false
+    private var deferredNoteStart: NoteStart? = null
 
-    fun start(context: Context): String {
+    fun start(context: Context): String = start(context, NoteStart.STANDARD)
+
+    internal fun startVoice(
+        context: Context,
+        standalone: Boolean = false,
+        voiceCommandMedia: MediaControlGateway.VoiceCommandMedia? = null
+    ): String = start(
+        context,
+        if (standalone) NoteStart.VOICE_STANDALONE else NoteStart.VOICE_MEDIA,
+        voiceCommandMedia
+    )
+
+    private fun start(
+        context: Context,
+        noteStart: NoteStart,
+        voiceCommandMedia: MediaControlGateway.VoiceCommandMedia? = null
+    ): String {
         if (isRecordingOrStarting) return "Recording is already active"
         if (isFinishingRecording) return "Recording is finishing"
         if (PhoneBattery.rejectRecording(context)) return PhoneBattery.recordingBlocked
@@ -51,7 +78,10 @@ object RecordingController {
         ) {
             return "Microphone permission required"
         }
-        if (deferredMediaRecordingStart) {
+        if (noteStart.voiceControlled && !VoiceStopDetector.isSupported(context)) {
+            return "Offline voice stop is unavailable on this device. Use Rider Record to start a standard note."
+        }
+        if (deferredNoteStart != null) {
             if (SyncRevisionStore.pendingRemote(context) == null) {
                 return resumeDeferredStart(context) ?: "Deferred recording context is no longer available"
             }
@@ -59,9 +89,13 @@ object RecordingController {
             return "Recording is waiting for the cloud-version review"
         }
 
-        val mediaContext = MediaControlGateway.prepareForVoiceNote(context)
+        val mediaContext = MediaControlGateway.prepareForVoiceNote(
+            context,
+            forceStandalone = noteStart.standalone,
+            voiceCommandMedia = voiceCommandMedia
+        )
         pendingCloudRevision(context)?.let { revision ->
-            deferredMediaRecordingStart = true
+            deferredNoteStart = noteStart
             openRiderNotesForCloudReview(context)
             return if (mediaContext.isStandalone) {
                 "Cloud update from ${revision.deviceName} needs review before recording"
@@ -70,20 +104,20 @@ object RecordingController {
                     "needs review before recording"
             }
         }
-        return startPrepared(context, mediaContext)
+        return startPrepared(context, mediaContext, noteStart)
     }
 
     fun resumeDeferredStart(context: Context): String? {
-        if (!deferredMediaRecordingStart) return null
+        val noteStart = deferredNoteStart ?: return null
         if (state != State.IDLE) return "Recording is already active or finishing"
         if (SyncRevisionStore.pendingRemote(context) != null) {
             return "Resolve the newer cloud version before recording"
         }
         val mediaContext = MediaControlGateway.currentVoiceNoteContext()
             ?: return "Deferred recording context is no longer available".also {
-                deferredMediaRecordingStart = false
+                deferredNoteStart = null
             }
-        deferredMediaRecordingStart = false
+        deferredNoteStart = null
         val refusal = when {
             PhoneBattery.rejectRecording(context) -> PhoneBattery.recordingBlocked
             PhoneStorageFeedback.rejectRecording(context) -> DeviceStorage.retry
@@ -93,23 +127,25 @@ object RecordingController {
             MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
             return refusal
         }
-        return startPrepared(context, mediaContext)
+        return startPrepared(context, mediaContext, noteStart)
     }
 
-    fun hasDeferredStart(): Boolean = deferredMediaRecordingStart
+    fun hasDeferredStart(): Boolean = deferredNoteStart != null
 
     fun blockingCloudRevision(context: Context) = pendingCloudRevision(context)
 
     private fun startPrepared(
         context: Context,
-        mediaContext: MediaControlGateway.VoiceNoteMediaContext
+        mediaContext: MediaControlGateway.VoiceNoteMediaContext,
+        noteStart: NoteStart
     ): String {
-        markPreparing(context)
+        markPreparing(context, voiceControlled = noteStart.voiceControlled)
         return try {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, VoiceRecordingService::class.java)
                     .setAction(VoiceRecordingService.ACTION_START)
+                    .putExtra(VoiceRecordingService.EXTRA_VOICE_CONTROLLED, noteStart.voiceControlled)
             )
             if (mediaContext.isStandalone) {
                 "Standalone recording start requested"
@@ -212,9 +248,10 @@ object RecordingController {
         return "Recording stop requested"
     }
 
-    private fun markPreparing(context: Context) {
+    private fun markPreparing(context: Context, voiceControlled: Boolean = false) {
         topicRecordingStartedAtElapsedMs = null
         recordingRequestedAtElapsedMs = SystemClock.elapsedRealtime()
+        this.voiceControlled = voiceControlled
         state = State.PREPARING
         RiderRecordTileService.refresh(context)
     }
@@ -234,6 +271,7 @@ object RecordingController {
         topicRecordingStartedAtElapsedMs = null
         isExtensionWindowOpen = false
         state = State.IDLE
+        voiceControlled = false
         RiderRecordTileService.refresh(context)
         MediaControlGateway.resumeAfterRecording(context)
     }
