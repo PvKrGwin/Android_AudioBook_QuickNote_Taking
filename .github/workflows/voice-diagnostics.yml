@@ -1,7 +1,7 @@
 name: M17.1 voice diagnostics
 on:
   push:
-    branches: [milestone-17.1-voice-diagnostics, milestone-17.1-ganesha-wake]
+    branches: [milestone-17.1-voice-diagnostics, milestone-17.1-ganesha-wake, milestone-17.1-openwakeword]
   workflow_dispatch:
 permissions:
   contents: read
