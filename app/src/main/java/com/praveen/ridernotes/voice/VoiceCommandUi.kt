@@ -33,6 +33,7 @@ internal fun VoiceCommandSettings(
             if (available) {
                 ToggleChoice("Listen briefly when Rider Notes opens", onOpenEnabled, onOpenChange)
                 Text("With the phone unlocked, say “Hey Google, open Rider Notes” to start listening.")
+                Text("For spoken opening and closing prompts, you can also say “Hey Google, open Rider Notes Voice.”")
                 Text("Say “Rider Notes” before “Pause,” “Play,” “Record,” or “Stop.”")
                 Text("“Rider Notes, Rewind” goes back 10 seconds. Say “Rider Notes, Rewind 20 seconds” to choose a time from 10 to 60 seconds in steps of ten.")
                 Text("During a recording, say “Rider Notes, Stop” directly. A warning sounds at 36 seconds.")

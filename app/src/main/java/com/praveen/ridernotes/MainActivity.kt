@@ -157,6 +157,7 @@ import com.praveen.ridernotes.topics.TopicLibraryRepository
 import com.praveen.ridernotes.topics.TopicLibraryScreen
 import com.praveen.ridernotes.topics.TopicLibrary
 import com.praveen.ridernotes.topics.TopicGroup
+import com.praveen.ridernotes.voice.AssistantVoiceLaunch
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.VoiceCommandFeedback
 import com.praveen.ridernotes.voice.VoiceCommandListener
@@ -170,6 +171,7 @@ import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -188,11 +190,15 @@ class MainActivity : ComponentActivity() {
     private val voiceCommandHandler = Handler(Looper.getMainLooper())
     private var voiceCommandSession: VoiceCommandSession? = null
     private var voiceFeedbackPlaying = false
-    private var voiceLaunchPending = false
+    private var voiceLaunchPending: VoiceLaunch? = null
+    private var assistantRecordingSessionId: String? = null
     private val startLaunchVoiceCommand = Runnable {
-        if (voiceLaunchPending && voiceCommandScreenReady()) {
-            voiceLaunchPending = false
-            if (voiceCommandsOnOpen.value && hasMicrophonePermission()) listenForVoiceCommand()
+        val launch = voiceLaunchPending ?: return@Runnable
+        if (voiceCommandScreenReady()) {
+            voiceLaunchPending = null
+            if (voiceCommandsOnOpen.value && hasMicrophonePermission()) {
+                listenForVoiceCommand(assistantOpened = launch == VoiceLaunch.ASSISTANT)
+            }
         }
     }
     private val scribStatus = mutableStateOf("")
@@ -341,6 +347,13 @@ class MainActivity : ComponentActivity() {
                         cancelVoiceCommand()
                     }
                 }
+                VoiceRecordingService.ACTION_ASSISTANT_VOICE_SESSION_COMPLETED -> {
+                    val sessionId = intent.getStringExtra(VoiceRecordingService.EXTRA_ASSISTANT_VOICE_SESSION_ID)
+                    if (sessionId != null && sessionId == assistantRecordingSessionId) {
+                        assistantRecordingSessionId = null
+                        returnFromAssistantSession()
+                    }
+                }
                 VoiceRecordingService.ACTION_TOPIC_RECORDING_STARTED -> {
                     topicRecordingActive.value = true
                     topicRecordingStartedAtElapsedMs.value = intent.getLongExtra(
@@ -379,6 +392,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         voiceCommandsOnOpen.value = voiceCommandPreferences.getBoolean(VOICE_ON_OPEN, false)
+        AssistantVoiceLaunch.setLauncherEnabled(this, voiceCommandsOnOpen.value)
         CloudSyncManager.registerStatusListener(this, cloudStatusPreferenceListener)
         ScribTranscriber.registerStatusListener(scribStatusListener)
         runCatching {
@@ -393,6 +407,7 @@ class MainActivity : ComponentActivity() {
                 addAction(RiderRecordTileService.ACTION_RECORDING_STATE_CHANGED)
                 addAction(VoiceRecordingService.ACTION_TOPIC_RECORDING_STARTED)
                 addAction(VoiceRecordingService.ACTION_TOPIC_RECORDING_FINISHED)
+                addAction(VoiceRecordingService.ACTION_ASSISTANT_VOICE_SESSION_COMPLETED)
             },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
@@ -483,7 +498,7 @@ class MainActivity : ComponentActivity() {
                             microphoneEnabled = microphoneEnabled.value,
                             canListen = !recordingBusy.value && !listeningForVoiceCommand.value,
                             onOpenChange = ::setVoiceCommandsOnOpen,
-                            onListen = ::listenForVoiceCommand,
+                            onListen = { listenForVoiceCommand() },
                             onRequestMicrophone = ::requestRecordingPermissions
                         )
                     },
@@ -605,7 +620,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         handleDeferredCloudWriteIntent(intent)
         handleSharedMediaIntent(intent)
-        armLaunchVoiceCommand(intent)
+        armLaunchVoiceCommand(intent, isNewIntent = true)
     }
 
     override fun onResume() {
@@ -779,7 +794,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        voiceLaunchPending = false
+        voiceLaunchPending = null
+        assistantRecordingSessionId = null
         cancelVoiceCommand()
         cloudSyncCompletionHandler.removeCallbacks(pendingDevicePoll)
         diagnosticMediaSession.isActive = false
@@ -919,22 +935,30 @@ class MainActivity : ComponentActivity() {
     private fun setVoiceCommandsOnOpen(enabled: Boolean) {
         voiceCommandsOnOpen.value = enabled
         voiceCommandPreferences.edit().putBoolean(VOICE_ON_OPEN, enabled).apply()
+        AssistantVoiceLaunch.setLauncherEnabled(this, enabled)
         if (!enabled) {
-            voiceLaunchPending = false
+            voiceLaunchPending = null
+            assistantRecordingSessionId = null
             cancelVoiceCommand()
         }
     }
 
-    private fun armLaunchVoiceCommand(openIntent: Intent?) {
-        voiceLaunchPending = voiceCommandsOnOpen.value && openIntent?.let {
+    private fun armLaunchVoiceCommand(openIntent: Intent?, isNewIntent: Boolean = false) {
+        val launcherOpened = openIntent?.let {
             it.action == Intent.ACTION_MAIN && it.hasCategory(Intent.CATEGORY_LAUNCHER)
         } == true
+        voiceLaunchPending = when {
+            !voiceCommandsOnOpen.value -> null
+            AssistantVoiceLaunch.matches(this, openIntent, isNewIntent) -> VoiceLaunch.ASSISTANT
+            launcherOpened -> VoiceLaunch.REGULAR
+            else -> null
+        }
         scheduleLaunchVoiceCommand()
     }
 
     private fun scheduleLaunchVoiceCommand() {
         voiceCommandHandler.removeCallbacks(startLaunchVoiceCommand)
-        if (voiceLaunchPending && voiceCommandScreenReady()) {
+        if (voiceLaunchPending != null && voiceCommandScreenReady()) {
             voiceCommandHandler.postDelayed(startLaunchVoiceCommand, VOICE_ASSISTANT_HANDOFF_MS)
         }
     }
@@ -943,11 +967,15 @@ class MainActivity : ComponentActivity() {
         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && hasWindowFocus() &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
-    private fun listenForVoiceCommand() {
-        voiceLaunchPending = false
+    private fun listenForVoiceCommand(assistantOpened: Boolean = false) {
+        voiceLaunchPending = null
         if (!voiceCommandScreenReady() || recordingBlocksCloudReview() || listeningForVoiceCommand.value) return
         if (!hasMicrophonePermission()) {
             requestRecordingPermissions()
+            return
+        }
+        if (assistantOpened && !voiceCommandsAvailable.value) {
+            voiceCommandMessage.value = "On-device voice commands are unavailable on this phone."
             return
         }
         cancelVoiceCommand()
@@ -955,10 +983,15 @@ class MainActivity : ComponentActivity() {
         listeningForVoiceCommand.value = true
         val session = VoiceCommandSession(
             playbackTarget = MediaControlGateway.voicePlaybackTarget(this),
-            playingAtEntry = MediaControlGateway.snapshotVoiceCommandMedia(this)
+            playingAtEntry = MediaControlGateway.snapshotVoiceCommandMedia(this),
+            assistantId = if (assistantOpened) UUID.randomUUID().toString() else null
         )
         voiceCommandSession = session
-        listenInVoiceCommandSession(session)
+        if (assistantOpened) {
+            playVoiceFeedback(VoiceCommandFeedback.Cue.SESSION_OPEN) { listenInVoiceCommandSession(session) }
+        } else {
+            listenInVoiceCommandSession(session)
+        }
     }
 
     private fun canContinueVoiceCommand(session: VoiceCommandSession): Boolean =
@@ -1008,33 +1041,45 @@ class MainActivity : ComponentActivity() {
                 val result = RecordingController.startVoice(
                     this,
                     standalone = command == VoiceCommand.RecordStandalone,
-                    voiceCommandMedia = session.playingAtEntry
+                    voiceCommandMedia = session.playingAtEntry,
+                    assistantSessionId = session.assistantId
                 )
                 voiceRecordingActive.value = RecordingController.isVoiceRecordingActive
+                assistantRecordingSessionId = session.assistantId.takeIf { voiceRecordingActive.value }
                 voiceCommandMessage.value = result.takeUnless { voiceRecordingActive.value }
             }
             VoiceCommand.Pause -> completeVoicePlaybackCommand(
-                MediaControlGateway.pausePlayback(this, session.playbackTarget)
+                MediaControlGateway.pausePlayback(this, session.playbackTarget), session
             )
             VoiceCommand.Play -> completeVoicePlaybackCommand(
-                MediaControlGateway.resumePlayback(this, session.playbackTarget)
+                MediaControlGateway.resumePlayback(this, session.playbackTarget), session
             )
             VoiceCommand.Stop -> completeVoiceCommand(
                 "No recording is active.", VoiceCommandFeedback.Cue.NO_RECORDING
             )
             is VoiceCommand.Rewind -> completeVoicePlaybackCommand(
-                MediaControlGateway.rewindPlayback(this, command.seconds, session.playbackTarget)
+                MediaControlGateway.rewindPlayback(this, command.seconds, session.playbackTarget), session
             )
         }
     }
 
-    private fun completeVoicePlaybackCommand(result: MediaControlGateway.VoicePlaybackResult) {
+    private fun completeVoicePlaybackCommand(
+        result: MediaControlGateway.VoicePlaybackResult,
+        session: VoiceCommandSession
+    ) {
         val cue = when (result.status) {
             MediaControlGateway.VoicePlaybackStatus.SUCCESS -> null
             MediaControlGateway.VoicePlaybackStatus.NO_MEDIA -> VoiceCommandFeedback.Cue.NO_MEDIA
             else -> VoiceCommandFeedback.Cue.MEDIA_ACTION_UNAVAILABLE
         }
         completeVoiceCommand(result.message, cue)
+        if (result.status == MediaControlGateway.VoicePlaybackStatus.SUCCESS && session.assistantId != null) {
+            playVoiceFeedback(VoiceCommandFeedback.Cue.SESSION_CLOSE, ::returnFromAssistantSession)
+        }
+    }
+
+    private fun returnFromAssistantSession() {
+        if (voiceCommandScreenReady() && !recordingBlocksCloudReview()) moveTaskToBack(true)
     }
 
     private fun completeVoiceCommand(message: String, cue: VoiceCommandFeedback.Cue? = null) {
@@ -1933,9 +1978,12 @@ class MainActivity : ComponentActivity() {
         clipboard.setPrimaryClip(ClipData.newPlainText("Beauty-R1 signal test", text))
     }
 
+    private enum class VoiceLaunch { REGULAR, ASSISTANT }
+
     private class VoiceCommandSession(
         val playbackTarget: MediaControlGateway.VoicePlaybackTarget,
-        val playingAtEntry: MediaControlGateway.VoiceCommandMedia?
+        val playingAtEntry: MediaControlGateway.VoiceCommandMedia?,
+        val assistantId: String?
     ) {
         var retryAvailable = true
     }

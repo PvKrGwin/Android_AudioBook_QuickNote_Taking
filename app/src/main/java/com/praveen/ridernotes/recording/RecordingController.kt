@@ -57,17 +57,20 @@ object RecordingController {
     internal fun startVoice(
         context: Context,
         standalone: Boolean = false,
-        voiceCommandMedia: MediaControlGateway.VoiceCommandMedia? = null
+        voiceCommandMedia: MediaControlGateway.VoiceCommandMedia? = null,
+        assistantSessionId: String? = null
     ): String = start(
         context,
         if (standalone) NoteStart.VOICE_STANDALONE else NoteStart.VOICE_MEDIA,
-        voiceCommandMedia
+        voiceCommandMedia,
+        assistantSessionId
     )
 
     private fun start(
         context: Context,
         noteStart: NoteStart,
-        voiceCommandMedia: MediaControlGateway.VoiceCommandMedia? = null
+        voiceCommandMedia: MediaControlGateway.VoiceCommandMedia? = null,
+        assistantSessionId: String? = null
     ): String {
         if (isRecordingOrStarting) return "Recording is already active"
         if (isFinishingRecording) return "Recording is finishing"
@@ -104,7 +107,7 @@ object RecordingController {
                     "needs review before recording"
             }
         }
-        return startPrepared(context, mediaContext, noteStart)
+        return startPrepared(context, mediaContext, noteStart, assistantSessionId)
     }
 
     fun resumeDeferredStart(context: Context): String? {
@@ -137,7 +140,8 @@ object RecordingController {
     private fun startPrepared(
         context: Context,
         mediaContext: MediaControlGateway.VoiceNoteMediaContext,
-        noteStart: NoteStart
+        noteStart: NoteStart,
+        assistantSessionId: String? = null
     ): String {
         markPreparing(context, voiceControlled = noteStart.voiceControlled)
         return try {
@@ -146,6 +150,11 @@ object RecordingController {
                 Intent(context, VoiceRecordingService::class.java)
                     .setAction(VoiceRecordingService.ACTION_START)
                     .putExtra(VoiceRecordingService.EXTRA_VOICE_CONTROLLED, noteStart.voiceControlled)
+                    .apply {
+                        if (assistantSessionId != null) {
+                            putExtra(VoiceRecordingService.EXTRA_ASSISTANT_VOICE_SESSION_ID, assistantSessionId)
+                        }
+                    }
             )
             if (mediaContext.isStandalone) {
                 "Standalone recording start requested"

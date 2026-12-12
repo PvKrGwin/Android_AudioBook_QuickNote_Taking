@@ -10,7 +10,9 @@ internal class VoiceCommandFeedback(context: Context) {
         UNCLEAR(R.raw.cue_voice_command_unclear),
         NO_MEDIA(R.raw.cue_voice_no_media),
         NO_RECORDING(R.raw.cue_voice_no_recording),
-        MEDIA_ACTION_UNAVAILABLE(R.raw.cue_voice_media_action_unavailable)
+        MEDIA_ACTION_UNAVAILABLE(R.raw.cue_voice_media_action_unavailable),
+        SESSION_OPEN(R.raw.cue_voice_session_open),
+        SESSION_CLOSE(R.raw.cue_voice_session_close)
     }
 
     private val announcement = RecordingAnnouncement(context)

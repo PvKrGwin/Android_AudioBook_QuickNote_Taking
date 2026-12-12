@@ -20,6 +20,7 @@ import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.praveen.ridernotes.MainActivity
+import com.praveen.ridernotes.R
 import com.praveen.ridernotes.input.ButtonEvent
 import com.praveen.ridernotes.input.ButtonEventStore
 import com.praveen.ridernotes.media.MediaControlGateway
@@ -59,6 +60,8 @@ class VoiceRecordingService : Service() {
     private var stopCompletionStarted = false
     private var topicOnly = false
     private var voiceControlled = false
+    private var assistantVoiceSessionId: String? = null
+    private var completedAssistantVoiceSessionId: String? = null
     private var recordingFlowRequestedAtElapsedMs = 0L
 
     private val beginAfterBeep = Runnable {
@@ -132,7 +135,8 @@ class VoiceRecordingService : Service() {
                 stopAndSave("incoming app call", deferMediaResume = true)
             ACTION_START -> startRecordingFlow(
                 topic = intent.getBooleanExtra(EXTRA_TOPIC_ONLY, false),
-                useVoiceControl = intent.getBooleanExtra(EXTRA_VOICE_CONTROLLED, false)
+                useVoiceControl = intent.getBooleanExtra(EXTRA_VOICE_CONTROLLED, false),
+                assistantSessionId = intent.getStringExtra(EXTRA_ASSISTANT_VOICE_SESSION_ID)
             )
             ACTION_EXTEND -> extendRecording()
             ACTION_HOLD_AUTO_STOP -> holdAutoStopForGesture()
@@ -140,10 +144,11 @@ class VoiceRecordingService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startRecordingFlow(topic: Boolean, useVoiceControl: Boolean) {
+    private fun startRecordingFlow(topic: Boolean, useVoiceControl: Boolean, assistantSessionId: String?) {
         if (recordingFlowRequestedAtElapsedMs != 0L || stopping) return
         topicOnly = topic
         voiceControlled = useVoiceControl && !topic
+        assistantVoiceSessionId = assistantSessionId?.takeIf { voiceControlled && it.isNotBlank() }
         recordingFlowRequestedAtElapsedMs = SystemClock.elapsedRealtime()
         acquireRecordingWakeLock()
         try {
@@ -407,9 +412,10 @@ class VoiceRecordingService : Service() {
         outputFile = null
         val storageStopped = reason == "low device storage" || DeviceStorage.recordingMustStop(filesDir)
         val mediaContext = if (topicOnly) null else MediaControlGateway.currentVoiceNoteContext()
+        var metadataSaved = false
         if (saved && file != null) {
             try {
-                saveMetadata(file, mediaContext)
+                metadataSaved = saveMetadata(file, mediaContext)
                 TopicLibraryRepository.attachPendingRecording(
                     this,
                     file.name,
@@ -423,6 +429,7 @@ class VoiceRecordingService : Service() {
                 if (!topicOnly) ScribTranscriber.enqueue(this, file)
             } catch (error: java.io.IOException) {
                 if (!storageStopped && !DeviceStorage.isFull(error)) throw error
+                metadataSaved = false
                 TopicLibraryRepository.clearPendingRecordingGroup(this)
                 PhoneStorageFeedback.show(this, DeviceStorage.retry, recording = true)
             }
@@ -453,7 +460,15 @@ class VoiceRecordingService : Service() {
         if (storageStopped) {
             PhoneStorageFeedback.show(this, if (saved) DeviceStorage.recordingStopped else DeviceStorage.retry, recording = true)
             finishStopAfterAnnouncement()
-        } else playStopConfirmation(autoStopped = reason == "40-second auto-stop")
+        } else {
+            val assistantSessionToClose = assistantVoiceSessionId?.takeIf {
+                metadataSaved && !deferMediaResume && (reason == "voice command" || reason == "remote press")
+            }
+            playStopConfirmation(
+                autoStopped = reason == "40-second auto-stop",
+                assistantSessionToClose = assistantSessionToClose
+            )
+        }
     }
 
     private fun playStartBeepAndSchedule() {
@@ -573,7 +588,7 @@ class VoiceRecordingService : Service() {
         handler.post(deadlineWatchdog)
     }
 
-    private fun playStopConfirmation(autoStopped: Boolean) {
+    private fun playStopConfirmation(autoStopped: Boolean, assistantSessionToClose: String?) {
         val count = if (autoStopped) 6 else 1
         // Keep the foreground service and wake lock alive until every beep
         // finishes, including when the screen is off.
@@ -582,7 +597,7 @@ class VoiceRecordingService : Service() {
                 .getOrNull()
             if (tone == null) {
                 ButtonEventStore.record(ButtonEvent.recordingResult("RECORDING_END_BEEP: tone unavailable", false))
-                announceRecordEndedAndComplete()
+                announceRecordEndedAndComplete(assistantSessionToClose)
                 return@postDelayed
             }
             stopTone = tone
@@ -601,7 +616,7 @@ class VoiceRecordingService : Service() {
             }
             stopHandler.postDelayed({
                 releaseStopTone()
-                announceRecordEndedAndComplete()
+                announceRecordEndedAndComplete(assistantSessionToClose)
             }, (count - 1) * END_BEEP_STEP_MS + END_BEEP_MS + 100L)
         }, ROUTE_SETTLE_MS)
     }
@@ -611,10 +626,19 @@ class VoiceRecordingService : Service() {
         stopTone = null
     }
 
-    private fun announceRecordEndedAndComplete() {
+    private fun announceRecordEndedAndComplete(assistantSessionToClose: String?) {
         if (stopCompletionStarted) return
         stopCompletionStarted = true
-        announcement.play(RecordingAnnouncement.Cue.ENDED, ::finishStopAfterAnnouncement)
+        announcement.play(RecordingAnnouncement.Cue.ENDED) {
+            if (assistantSessionToClose == null) {
+                finishStopAfterAnnouncement()
+            } else {
+                announcement.playResource(R.raw.cue_voice_session_close) {
+                    completedAssistantVoiceSessionId = assistantSessionToClose
+                    finishStopAfterAnnouncement()
+                }
+            }
+        }
     }
 
     private fun finishStopAfterAnnouncement() {
@@ -637,7 +661,7 @@ class VoiceRecordingService : Service() {
     private fun saveMetadata(
         audioFile: File,
         mediaContext: MediaControlGateway.VoiceNoteMediaContext?
-    ) {
+    ): Boolean =
         try {
             val recordedAt = System.currentTimeMillis()
             val standaloneTitle = SimpleDateFormat(
@@ -687,6 +711,7 @@ class VoiceRecordingService : Service() {
                 "recordings/${metadataFile.name}"
             )
             SyncRevisionStore.markLocalModified(this)
+            true
         } catch (error: Exception) {
             if (DeviceStorage.isFull(error)) {
                 PhoneStorageFeedback.show(this, RecordingFeedback.audioSavedStorageWarning, recording = true)
@@ -697,8 +722,8 @@ class VoiceRecordingService : Service() {
                     false
                 )
             )
+            false
         }
-    }
 
     @Suppress("DEPRECATION")
     private fun acquireRecordingWakeLock() {
@@ -845,6 +870,13 @@ class VoiceRecordingService : Service() {
             }
         }
         RecordingController.markStopped(this)
+        completedAssistantVoiceSessionId?.let { sessionId ->
+            sendBroadcast(
+                Intent(ACTION_ASSISTANT_VOICE_SESSION_COMPLETED)
+                    .setPackage(packageName)
+                    .putExtra(EXTRA_ASSISTANT_VOICE_SESSION_ID, sessionId)
+            )
+        }
         super.onDestroy()
     }
 
@@ -854,6 +886,10 @@ class VoiceRecordingService : Service() {
         const val ACTION_START = "com.praveen.ridernotes.action.START_RECORDING"
         const val EXTRA_TOPIC_ONLY = "com.praveen.ridernotes.extra.TOPIC_ONLY"
         internal const val EXTRA_VOICE_CONTROLLED = "com.praveen.ridernotes.extra.VOICE_CONTROLLED"
+        internal const val EXTRA_ASSISTANT_VOICE_SESSION_ID =
+            "com.praveen.ridernotes.extra.ASSISTANT_VOICE_SESSION_ID"
+        internal const val ACTION_ASSISTANT_VOICE_SESSION_COMPLETED =
+            "com.praveen.ridernotes.action.ASSISTANT_VOICE_SESSION_COMPLETED"
         const val EXTRA_STARTED_AT_ELAPSED_MS = "com.praveen.ridernotes.extra.STARTED_AT_ELAPSED_MS"
         const val ACTION_TOPIC_RECORDING_STARTED =
             "com.praveen.ridernotes.action.TOPIC_RECORDING_STARTED"

@@ -42,6 +42,19 @@
             </intent-filter>
         </activity>
 
+        <activity-alias
+            android:name=".voice.AssistantVoiceLauncher"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/rider_notes_logo"
+            android:label="@string/assistant_voice_launcher"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <service
             android:name=".recording.RiderRecordTileService"
             android:icon="@drawable/ic_rider_record"

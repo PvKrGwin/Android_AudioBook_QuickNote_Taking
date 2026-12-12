@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Rider Notes Key Detector</string>
+    <string name="assistant_voice_launcher">Rider Notes Voice</string>
     <string name="accessibility_service_description">Handles configured Bluetooth remote buttons in the background. Screen content access is disabled.</string>
 </resources>
