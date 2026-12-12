@@ -13,7 +13,7 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import java.util.Locale
 
 /** Local, streaming command recognition for an explicitly started hands-free session. */
-internal class LockScreenVoiceCommandDetector(context: Context, private val onDiagnosticSpeech: (FloatArray) -> Unit = {}) : AutoCloseable {
+internal class LockScreenVoiceCommandDetector(context: Context, private val onDiagnosticSpeech: (FloatArray) -> Unit = {}, private val wakeOnly: Boolean = false, private val onWake: () -> Unit = {}) : AutoCloseable {
     sealed interface Result {
         data class Command(val command: VoiceCommand) : Result
         data object Unclear : Result
@@ -56,7 +56,7 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
         )
     }
     private var stream = try {
-        spotter.createStream(BARE_REWIND_LINE)
+        spotter.createStream(if (wakeOnly) wakeGrammar() else BARE_REWIND_LINE)
     } catch (error: Throwable) {
         spotter.release()
         throw error
@@ -111,10 +111,17 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
         require(count <= samples.size)
         val waveform = FloatArray(count) { samples[it] / 32768f }
         history.append(waveform)
-        inspectSpeech(waveform)
+        if (!wakeOnly) inspectSpeech(waveform)
         stream.acceptWaveform(waveform, SAMPLE_RATE)
 
         var found = decodeKeyword()
+        if (wakeOnly) {
+            if (found?.keyword == "ganesha_wake") {
+                reset()
+                onWake()
+            }
+            return null
+        }
         if (found?.keyword == BARE_REWIND) {
             val phraseStart = phraseStart(found)
             val phrase = history.since(phraseStart)
@@ -169,6 +176,29 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
                 if (rewindRecognizer.isInitialized()) rewindRecognizer.value.release()
             }
         }
+    }
+
+    private fun wakeGrammar(): String {
+        // Use the packaged vocabulary rather than assuming a particular BPE split.
+        val tokens = assets.open("$MODEL/$TOKENS").bufferedReader().useLines { lines ->
+            lines.map { it.substringBeforeLast(' ') }.toSet()
+        }
+        fun encode(word: String): String? {
+            val value = "▁" + word
+            val paths = arrayOfNulls<List<String>>(value.length + 1)
+            paths[0] = emptyList()
+            for (i in value.indices) {
+                val prefix = paths[i] ?: continue
+                for (j in i + 1..value.length) {
+                    val token = value.substring(i, j)
+                    if (token in tokens && (paths[j] == null || paths[j]!!.size > prefix.size + 1))
+                        paths[j] = prefix + token
+                }
+            }
+            return paths.last()?.joinToString(" ")
+        }
+        val words = listOf("GANESHA", "NOTES").map { encode(it) ?: error("Wake phrase token unavailable: $it") }
+        return words.joinToString(" ") + " @ganesha_wake"
     }
 
     private fun decodeKeyword(): KeywordSpotterResult? {
