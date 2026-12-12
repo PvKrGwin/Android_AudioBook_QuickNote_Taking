@@ -1,5 +1,12 @@
 import java.net.URI
 import java.nio.file.Files
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
+import java.util.zip.ZipFile
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.HexFormat
@@ -96,13 +103,156 @@ abstract class ExtractKeywordAssets : DefaultTask() {
     }
 }
 
-// Use Sherpa's official static-ORT AAR: the existing keyword/stop engine keeps its
-// own ONNX Runtime, while openWakeWord keeps the matching Java/JNI/shared ORT pair.
-val fetchKeywordLibrary = tasks.register<FetchKeywordArchive>("fetchKeywordLibrary") {
-    downloadUrl.set("https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar")
-    sha256.set("0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087")
-    archive.set(layout.buildDirectory.file("voice-keyword/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
+// Read DT_NEEDED from an Android ELF library (32- or 64-bit), without requiring an NDK.
+fun neededNativeLibraries(bytes: ByteArray): Set<String> {
+    require(bytes.size >= 64 && bytes[0] == 0x7f.toByte() &&
+        bytes[1] == 'E'.code.toByte() && bytes[2] == 'L'.code.toByte() &&
+        bytes[3] == 'F'.code.toByte()) { "Invalid native ELF library" }
+    val is64 = bytes[4].toInt() == 2
+    require(is64 || bytes[4].toInt() == 1) { "Unsupported ELF class" }
+    val buf = ByteBuffer.wrap(bytes).order(
+        when (bytes[5].toInt()) {
+            1 -> ByteOrder.LITTLE_ENDIAN
+            2 -> ByteOrder.BIG_ENDIAN
+            else -> error("Unsupported ELF byte order")
+        }
+    )
+    fun u16(at: Int) = buf.getShort(at).toInt() and 0xffff
+    fun u32(at: Int) = buf.getInt(at).toLong() and 0xffffffffL
+    fun word(at: Int) = if (is64) buf.getLong(at) else u32(at)
+    data class Segment(val type: Int, val offset: Long, val address: Long, val size: Long)
+    val phoff = word(if (is64) 32 else 28)
+    val phentsize = u16(if (is64) 54 else 42)
+    val phnum = u16(if (is64) 56 else 44)
+    val segments = (0 until phnum).map { i ->
+        val p = Math.toIntExact(phoff + i.toLong() * phentsize)
+        Segment(buf.getInt(p), word(p + if (is64) 8 else 4),
+            word(p + if (is64) 16 else 8), word(p + if (is64) 32 else 16))
+    }
+    val dynamic = segments.single { it.type == 2 } // PT_DYNAMIC
+    val entrySize = if (is64) 16 else 8
+    val needed = mutableListOf<Long>()
+    var strtab = -1L
+    var strsz = -1L
+    var at = dynamic.offset
+    while (at + entrySize <= dynamic.offset + dynamic.size) {
+        val p = Math.toIntExact(at)
+        val tag = word(p)
+        val value = word(p + entrySize / 2)
+        if (tag == 0L) break
+        when (tag) {
+            1L -> needed.add(value) // DT_NEEDED
+            5L -> strtab = value    // DT_STRTAB
+            10L -> strsz = value   // DT_STRSZ
+        }
+        at += entrySize
+    }
+    if (needed.isEmpty()) return emptySet()
+    require(strtab >= 0 && strsz > 0) { "Missing ELF dynamic string table" }
+    val load = segments.first { it.type == 1 && strtab >= it.address &&
+        strtab - it.address < it.size } // PT_LOAD
+    val start = load.offset + strtab - load.address
+    return needed.map { offset ->
+        require(offset >= 0 && offset < strsz) { "Invalid ELF string offset" }
+        val from = Math.toIntExact(start + offset)
+        val limit = Math.toIntExact(start + strsz)
+        require(from < bytes.size && limit <= bytes.size) { "Invalid ELF string bounds" }
+        var end = from
+        while (end < limit && bytes[end] != 0.toByte()) end++
+        require(end < limit) { "Unterminated ELF string" }
+        String(bytes, from, end - from, Charsets.UTF_8)
+    }.toSet()
 }
+
+fun fileSha256(file: java.io.File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    return HexFormat.of().formatHex(digest.digest())
+}
+
+fun downloadVerified(url: String, expected: String, file: java.io.File, offline: Boolean) {
+    if (file.isFile && fileSha256(file) == expected) return
+    check(!offline) { "Voice library is not cached; disable Gradle offline mode for the first sync." }
+    val temporary = Files.createTempFile(file.parentFile.toPath(), "voice-keyword-", ".partial")
+    try {
+        URI.create(url).toURL().openConnection().apply {
+            connectTimeout = 30_000
+            readTimeout = 120_000
+        }.getInputStream().use { input ->
+            Files.copy(input, temporary, StandardCopyOption.REPLACE_EXISTING)
+        }
+        check(fileSha256(temporary.toFile()) == expected) { "SHA-256 mismatch for ${file.name}" }
+        Files.move(temporary, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    } finally {
+        Files.deleteIfExists(temporary)
+    }
+}
+
+// AGP resolves local AARs during IDE sync, before Gradle tasks execute. Prepare this
+// dependency at configuration time in a persistent cache (outside app/build).
+// Keep Sherpa's static JNI, but never let its AAR supply Microsoft's shared ORT.
+fun prepareKeywordLibrary(cache: java.io.File, offline: Boolean): java.io.File {
+    val expected = "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087"
+    val sourceName = "sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
+    val source = cache.resolve(sourceName)
+    val prepared = cache.resolve("sherpa-onnx-2.0.4-isolated-ort-v1.aar")
+    val stamp = cache.resolve("${prepared.name}.sha256")
+    Files.createDirectories(cache.toPath())
+    FileChannel.open(cache.resolve("prepare.lock").toPath(),
+        StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+        channel.lock().use {
+            if (prepared.isFile && stamp.isFile && stamp.readText().trim() == fileSha256(prepared)) {
+                return prepared
+            }
+            downloadVerified(
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$sourceName",
+                expected, source, offline
+            )
+            val temporary = Files.createTempFile(cache.toPath(), "sherpa-isolated-", ".aar")
+            try {
+                ZipFile(source).use { input ->
+                    val entries = input.entries().asSequence().toList()
+                    val abis = setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+                    for (abi in abis) {
+                        val jni = checkNotNull(input.getEntry("jni/$abi/libsherpa-onnx-jni.so")) {
+                            "Sherpa static AAR missing JNI for $abi"
+                        }
+                        val libraries = input.getInputStream(jni).use { neededNativeLibraries(it.readBytes()) }
+                        check(libraries.none { it.startsWith("libonnxruntime.so") }) {
+                            "Sherpa $abi is dynamically linked to ONNX Runtime; refusing to remove its dependency: $libraries"
+                        }
+                    }
+                    ZipOutputStream(Files.newOutputStream(temporary).buffered()).use { output ->
+                        for (entry in entries) {
+                            if (entry.name.startsWith("jni/") &&
+                                entry.name.substringAfterLast('/') in setOf("libonnxruntime.so", "libonnxruntime4j_jni.so")) continue
+                            output.putNextEntry(ZipEntry(entry.name))
+                            if (!entry.isDirectory) input.getInputStream(entry).use { it.copyTo(output) }
+                            output.closeEntry()
+                        }
+                    }
+                }
+                Files.move(temporary, prepared.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                stamp.writeText(fileSha256(prepared))
+            } finally {
+                Files.deleteIfExists(temporary)
+            }
+        }
+    }
+    return prepared
+}
+
+val keywordLibrary = prepareKeywordLibrary(
+    gradle.gradleUserHomeDir.resolve("caches/rider-notes/voice-keyword/2.0.4-0a8a733a"),
+    gradle.startParameter.isOffline
+)
 
 val fetchKeywordModel = tasks.register<FetchKeywordArchive>("fetchKeywordModel") {
     val model = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
@@ -175,7 +325,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.work.runtime)
     implementation(libs.androidx.documentfile)
-    implementation(files(fetchKeywordLibrary.flatMap { it.archive }).builtBy(fetchKeywordLibrary))
+    implementation(files(keywordLibrary))
 
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)
