@@ -22,7 +22,8 @@ internal class VoicePcmRecorder(
     private val file: File,
     private val preferredDevice: AudioDeviceInfo?,
     private val onPcm: (ShortArray, Int) -> Unit,
-    private val onFailure: (String) -> Unit
+    private val onFailure: (String) -> Unit,
+    private val requireBuiltInMic: Boolean = false
 ) {
     private val capturing = AtomicBoolean(false)
     private var input: AudioRecord? = null
@@ -75,12 +76,26 @@ internal class VoicePcmRecorder(
     private fun readMicrophone(audio: AudioRecord, wave: PcmWaveFile) {
         val samples = ShortArray(CHUNK_SAMPLES)
         val encoded = ByteArray(CHUNK_SAMPLES * BYTES_PER_SAMPLE)
+        val routeDeadline = SystemClock.elapsedRealtime() + ROUTE_TIMEOUT_MS
+        var confirmedBuiltInMic = false
         var failure: Exception? = null
         try {
             while (capturing.get()) {
+                val builtInBeforeRead = !requireBuiltInMic ||
+                    audio.routedDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
                 val count = audio.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
                 if (!capturing.get()) break
                 if (count < 0) throw IOException("The microphone stopped supplying audio ($count).")
+                if (requireBuiltInMic) {
+                    if (!builtInBeforeRead || audio.routedDevice?.type != AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                        check(!confirmedBuiltInMic && SystemClock.elapsedRealtime() < routeDeadline) {
+                            "Hands-free recording requires the built-in phone microphone."
+                        }
+                        if (count == 0) SystemClock.sleep(10L)
+                        continue
+                    }
+                    confirmedBuiltInMic = true
+                }
                 if (count == 0) {
                     SystemClock.sleep(10L)
                     continue
@@ -197,6 +212,7 @@ internal class VoicePcmRecorder(
         private const val CHUNK_SAMPLES = 640
         private const val BYTES_PER_SAMPLE = 2
         private const val READER_JOIN_MS = 350L
+        private const val ROUTE_TIMEOUT_MS = 1_000L
         private const val WAVE_HEADER_BYTES = 44
         private const val MAX_WAVE_DATA_BYTES = 0xffff_ffffL - (WAVE_HEADER_BYTES - 8)
 

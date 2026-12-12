@@ -13,16 +13,17 @@ object PhoneBattery {
     const val recordingBlocked = "Battery low and hence cannot record now."
     const val attachmentBlocked = "Battery low. Connect a charger to add an attachment."
 
-    fun lowPercent(context: Context): Int? {
+    fun lowPercent(context: Context): Int? = percent(context, onlyWhenUnplugged = true)?.takeIf { it < 5 }
+
+    internal fun percent(context: Context, onlyWhenUnplugged: Boolean = false): Int? {
         val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             ?: return null
-        if (battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) != 0 ||
-            !battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)
-        ) return null
+        if (!battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)) return null
+        if (onlyWhenUnplugged && battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) != 0) return null
         val level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 0)
         if (scale <= 0 || level !in 0..scale) return null
-        return (level * 100L / scale).toInt().takeIf { it < 5 }
+        return (level * 100L / scale).toInt()
     }
 
     fun rejectRecording(context: Context): Boolean {

@@ -1,0 +1,19 @@
+▁RI DER ▁NOT ES ▁RE C OR D @record
+▁RI DER ▁NOT ES ▁ST O P @stop
+▁RI DER ▁NOT ES ▁PA U SE @pause
+▁RI DER ▁NOT ES ▁PLAY @play
+▁RI DER ▁NOT ES ▁RE W IN D ▁T EN ▁SECOND S @rewind_10
+▁RI DER ▁NOT ES ▁RE W IN D ▁T EN @rewind_10
+▁RI DER ▁NOT ES ▁RE W IN D ▁TWENTY ▁SECOND S @rewind_20
+▁RI DER ▁NOT ES ▁RE W IN D ▁TWENTY @rewind_20
+▁RI DER ▁NOT ES ▁RE W IN D ▁TH IR TY ▁SECOND S @rewind_30
+▁RI DER ▁NOT ES ▁RE W IN D ▁TH IR TY @rewind_30
+▁RI DER ▁NOT ES ▁RE W IN D ▁FOR TY ▁SECOND S @rewind_40
+▁RI DER ▁NOT ES ▁RE W IN D ▁FOR TY @rewind_40
+▁RI DER ▁NOT ES ▁RE W IN D ▁FI F TY ▁SECOND S @rewind_50
+▁RI DER ▁NOT ES ▁RE W IN D ▁FI F TY @rewind_50
+▁RI DER ▁NOT ES ▁RE W IN D ▁SIX TY ▁SECOND S @rewind_60
+▁RI DER ▁NOT ES ▁RE W IN D ▁SIX TY @rewind_60
+▁RI DER ▁NOT ES ▁RE P LA Y @reject
+▁RI DER ▁NOT ES ▁RE W IN D ▁FI F TE EN @reject
+▁RI DER ▁NOT ES ▁RE W IN D ▁FI F TE EN ▁SECOND S @reject

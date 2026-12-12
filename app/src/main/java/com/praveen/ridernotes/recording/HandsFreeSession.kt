@@ -1,0 +1,86 @@
+package com.praveen.ridernotes.recording
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import androidx.annotation.MainThread
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+internal object HandsFreeSession {
+    data class State(val startedAtElapsedMs: Long = 0L, val message: String? = null) {
+        val isActive: Boolean get() = startedAtElapsedMs != 0L
+        val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
+    }
+
+    private const val REMINDER_INTERVAL_MS = 30 * 60 * 1_000L
+    private const val LOW_BATTERY_PERCENT = 15
+    private val current = MutableStateFlow(State())
+    val state: StateFlow<State> = current.asStateFlow()
+
+    fun batteryTooLow(context: Context): Boolean = batteryTooLow(PhoneBattery.percent(context))
+
+    internal fun batteryTooLow(percent: Int?): Boolean = percent != null && percent < LOW_BATTERY_PERCENT
+
+    @MainThread
+    fun start(context: Context): String? {
+        if (state.value.isActive) return "Hands-free listening is already active."
+        if (RecordingController.isRecordingOrStarting || RecordingController.isFinishingRecording) {
+            return "Finish the current recording before starting hands-free listening."
+        }
+        if (RecordingController.hasDeferredStart()) {
+            return "Resolve the pending cloud review before starting hands-free listening."
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return "Allow microphone access to start hands-free listening."
+        }
+        if (batteryTooLow(context)) return "Charge your phone to at least 15% to start hands-free listening."
+
+        val startedAt = SystemClock.elapsedRealtime().coerceAtLeast(1L)
+        current.value = State(startedAt, "Starting hands-free listening…")
+        val intent = Intent(context, VoiceRecordingService::class.java)
+            .setAction(VoiceRecordingService.ACTION_ARM_HANDS_FREE)
+        val launched = try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: RuntimeException) {
+            null
+        }
+        if (launched != null) return null
+
+        val message = "Hands-free listening couldn't start. Try again with Rider Notes open."
+        finish(message, startedAt)
+        return message
+    }
+
+    @MainThread
+    fun end(context: Context) {
+        if (!state.value.isActive) return
+        val intent = Intent(context, VoiceRecordingService::class.java)
+            .setAction(VoiceRecordingService.ACTION_END_HANDS_FREE)
+        val launched = try {
+            context.startService(intent)
+        } catch (_: RuntimeException) {
+            null
+        }
+        if (launched == null) {
+            updateMessage("Couldn't end hands-free listening. Tap End listening again.")
+        }
+    }
+
+    @MainThread
+    fun updateMessage(message: String?) {
+        val session = state.value
+        if (session.isActive) current.value = session.copy(message = message)
+    }
+
+    @MainThread
+    fun finish(message: String? = null, expectedStartedAt: Long = state.value.startedAtElapsedMs) {
+        if (state.value.startedAtElapsedMs == expectedStartedAt) current.value = State(message = message)
+    }
+}

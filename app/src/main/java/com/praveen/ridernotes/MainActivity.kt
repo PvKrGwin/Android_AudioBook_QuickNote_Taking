@@ -145,6 +145,7 @@ import com.praveen.ridernotes.input.RemotePressPatternDetector
 import com.praveen.ridernotes.media.MediaControlGateway
 import com.praveen.ridernotes.media.SharedMediaLinkStore
 import com.praveen.ridernotes.media.YouTubeSourceLink
+import com.praveen.ridernotes.recording.HandsFreeSession
 import com.praveen.ridernotes.recording.NoteBackupRestore
 import com.praveen.ridernotes.recording.SavedVoiceNote
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
@@ -159,6 +160,7 @@ import com.praveen.ridernotes.topics.TopicLibraryScreen
 import com.praveen.ridernotes.topics.TopicLibrary
 import com.praveen.ridernotes.topics.TopicGroup
 import com.praveen.ridernotes.voice.AssistantVoiceLaunch
+import com.praveen.ridernotes.voice.HandsFreeListeningSettings
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.VoiceCommandFeedback
 import com.praveen.ridernotes.voice.VoiceCommandListener
@@ -494,15 +496,26 @@ class MainActivity : ComponentActivity() {
                     quickTileSetupStatus = quickTileSetupStatus,
                     onAddQuickTile = ::addQuickSettingsTile,
                     voiceModeSettings = {
-                        VoiceCommandSettings(
-                            available = voiceCommandsAvailable.value,
-                            onOpenEnabled = voiceCommandsOnOpen.value,
-                            microphoneEnabled = microphoneEnabled.value,
-                            canListen = !recordingBusy.value && !listeningForVoiceCommand.value,
-                            onOpenChange = ::setVoiceCommandsOnOpen,
-                            onListen = { listenForVoiceCommand() },
-                            onRequestMicrophone = ::requestRecordingPermissions
-                        )
+                        val handsFree by HandsFreeSession.state.collectAsState()
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HandsFreeListeningSettings(
+                                state = handsFree,
+                                microphoneEnabled = microphoneEnabled.value,
+                                canStart = !recordingBusy.value,
+                                onStart = ::startHandsFreeListening,
+                                onEnd = { HandsFreeSession.end(this@MainActivity) },
+                                onRequestMicrophone = ::requestRecordingPermissions
+                            )
+                            VoiceCommandSettings(
+                                available = voiceCommandsAvailable.value,
+                                onOpenEnabled = voiceCommandsOnOpen.value,
+                                microphoneEnabled = microphoneEnabled.value,
+                                canListen = !handsFree.isActive && !recordingBusy.value && !listeningForVoiceCommand.value,
+                                onOpenChange = ::setVoiceCommandsOnOpen,
+                                onListen = { listenForVoiceCommand() },
+                                onRequestMicrophone = ::requestRecordingPermissions
+                            )
+                        }
                     },
                     voiceModeStatus = {
                         VoiceCommandStatus(
@@ -969,9 +982,19 @@ class MainActivity : ComponentActivity() {
         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && hasWindowFocus() &&
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
+    private fun startHandsFreeListening(): String? {
+        if (!voiceCommandScreenReady()) return "Keep Rider Notes open to start hands-free listening."
+        if (recordingBlocksCloudReview()) return "Finish the current recording first."
+        if (!hasMicrophonePermission()) return "Allow microphone access before starting hands-free listening."
+        voiceLaunchPending = null
+        cancelVoiceCommand()
+        voiceCommandMessage.value = null
+        return HandsFreeSession.start(this)
+    }
+
     private fun listenForVoiceCommand(assistantOpened: Boolean = false) {
         voiceLaunchPending = null
-        if (!voiceCommandScreenReady() || recordingBlocksCloudReview()) return
+        if (!voiceCommandScreenReady() || recordingBlocksCloudReview() || HandsFreeSession.state.value.isActive) return
         // An identified assistant launch can replace a passive or manual listener.
         if (voiceCommandSession?.assistantId != null || (listeningForVoiceCommand.value && !assistantOpened)) return
         if (assistantOpened && !voiceCommandsAvailable.value) {

@@ -138,6 +138,25 @@ object RecordingController {
 
     fun blockingCloudRevision(context: Context) = pendingCloudRevision(context)
 
+    // The recorder service already owns a foreground microphone permission in
+    // a hands-free session. Prepare the note in that service before opening audio.
+    internal fun prepareHandsFreeRecording(context: Context, standalone: Boolean): String? {
+        if (state != State.IDLE) return "Recording is already active or finishing"
+        if (PhoneBattery.rejectRecording(context)) return PhoneBattery.recordingBlocked
+        if (PhoneStorageFeedback.rejectRecording(context)) return DeviceStorage.retry
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return "Microphone permission required"
+        if (!VoiceStopDetector.isSupported(context)) return "Offline voice stop is unavailable"
+        val revision = pendingCloudRevision(context)
+        if (revision != null || deferredNoteStart != null) {
+            return "Open Rider Notes to review the newer cloud version before recording"
+        }
+        MediaControlGateway.prepareForVoiceNote(context, forceStandalone = standalone, voiceControlled = true)
+        markPreparing(context, voiceControlled = true)
+        return null
+    }
+
     private fun startPrepared(
         context: Context,
         mediaContext: MediaControlGateway.VoiceNoteMediaContext,

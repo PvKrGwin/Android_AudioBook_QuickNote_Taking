@@ -1,0 +1,257 @@
+package com.praveen.ridernotes.voice
+
+import android.content.Context
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.KeywordSpotter
+import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
+import com.k2fsa.sherpa.onnx.KeywordSpotterResult
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OnlineStream
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import java.util.Locale
+
+/** Local, streaming command recognition for an explicitly started hands-free session. */
+internal class LockScreenVoiceCommandDetector(context: Context) : AutoCloseable {
+    private val assets = context.assets
+    private val features = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80)
+    private val model = OnlineModelConfig(
+        transducer = OnlineTransducerModelConfig(
+            encoder = "$MODEL/$ENCODER",
+            decoder = "$MODEL/$DECODER",
+            joiner = "$MODEL/$JOINER"
+        ),
+        tokens = "$MODEL/$TOKENS",
+        numThreads = 1,
+        provider = "cpu",
+        modelType = "zipformer2"
+    )
+    private val spotter = KeywordSpotter(
+        assets,
+        KeywordSpotterConfig(
+            featConfig = features,
+            modelConfig = model,
+            maxActivePaths = 6,
+            keywordsFile = "$MODEL/$KEYWORDS",
+            keywordsScore = 1.5f,
+            keywordsThreshold = 0.25f,
+            numTrailingBlanks = 5
+        )
+    )
+    private val rewindRecognizer = lazy(LazyThreadSafetyMode.NONE) {
+        OnlineRecognizer(
+            assets,
+            OnlineRecognizerConfig(
+                featConfig = features,
+                modelConfig = model,
+                enableEndpoint = false,
+                decodingMethod = "greedy_search"
+            )
+        )
+    }
+    private var stream = try {
+        spotter.createStream(BARE_REWIND_LINE)
+    } catch (error: Throwable) {
+        spotter.release()
+        throw error
+    }
+    private val history = RecentVoiceSamples(SAMPLE_RATE * 4)
+    private var rewindDeadline: Long? = null
+    private var rewindPhraseStart: Long? = null
+    private var closed = false
+
+    @Synchronized
+    fun accept(samples: ShortArray, count: Int): VoiceCommand? {
+        if (closed || count <= 0) return null
+        require(count <= samples.size)
+        val waveform = FloatArray(count) { samples[it] / 32768f }
+        history.append(waveform)
+        stream.acceptWaveform(waveform, SAMPLE_RATE)
+
+        var found = decodeKeyword()
+        if (found?.keyword == BARE_REWIND) {
+            val phraseStart = phraseStart(found)
+            val phrase = history.since(phraseStart)
+            // Replay only when a bare rewind matched. The second grammar omits
+            // the bare keyword so it cannot hide a number spoken after it.
+            replaceStream(spotter.createStream())
+            stream.acceptWaveform(phrase, SAMPLE_RATE)
+            rewindDeadline = history.sampleCount + REWIND_FOLLOW_UP_SAMPLES
+            rewindPhraseStart = phraseStart
+            found = decodeKeyword()
+        }
+
+        if (found != null) {
+            val detected = commandForHandsFreeKeyword(found.keyword)
+            val command = if (detected is VoiceCommand.Rewind) {
+                verifyRewind(detected.seconds, rewindPhraseStart ?: phraseStart(found))
+            } else {
+                detected
+            }
+            reset()
+            return command
+        }
+        if (rewindDeadline?.let { history.sampleCount >= it } == true) {
+            val command = rewindPhraseStart?.let { verifyRewind(null, it) }
+            reset()
+            return command
+        }
+        return null
+    }
+
+    @Synchronized
+    fun reset() {
+        if (closed) return
+        replaceStream(spotter.createStream(BARE_REWIND_LINE))
+        history.clear()
+        rewindDeadline = null
+        rewindPhraseStart = null
+    }
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        history.clear()
+        try {
+            stream.release()
+        } finally {
+            try {
+                spotter.release()
+            } finally {
+                if (rewindRecognizer.isInitialized()) rewindRecognizer.value.release()
+            }
+        }
+    }
+
+    private fun decodeKeyword(): KeywordSpotterResult? {
+        while (spotter.isReady(stream)) {
+            spotter.decode(stream)
+            val result = spotter.getResult(stream)
+            if (result.keyword.isNotBlank()) return result
+        }
+        return null
+    }
+
+    private fun replaceStream(next: OnlineStream) {
+        val previous = stream
+        stream = next
+        previous.release()
+    }
+
+    private fun phraseStart(result: KeywordSpotterResult): Long =
+        result.timestamps.firstOrNull()?.let { (it * SAMPLE_RATE).toLong() - REWIND_LEAD_IN_SAMPLES }
+            ?: (history.sampleCount - REWIND_REPLAY_SAMPLES)
+
+    private fun verifyRewind(seconds: Int?, start: Long): VoiceCommand.Rewind? = runCatching {
+        // The keyword match recognizes the command prefix. A separate decode
+        // checks the number, which otherwise may be guessed from loud speech.
+        val verifier = rewindRecognizer.value
+        val audio = verifier.createStream()
+        try {
+            audio.acceptWaveform(history.since(start), SAMPLE_RATE)
+            audio.acceptWaveform(FloatArray(SAMPLE_RATE * 3 / 10), SAMPLE_RATE)
+            audio.inputFinished()
+            while (verifier.isReady(audio)) verifier.decode(audio)
+            confirmedHandsFreeRewind(seconds, verifier.getResult(audio).text)
+        } finally {
+            audio.release()
+        }
+    }.getOrNull()
+
+    companion object {
+        const val SAMPLE_RATE = 16_000
+        private const val MODEL = "voice-keyword"
+        private const val ENCODER = "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+        private const val DECODER = "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
+        private const val JOINER = "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+        private const val TOKENS = "tokens.txt"
+        private const val KEYWORDS = "hands_free_commands.txt"
+        private const val BARE_REWIND = "rewind"
+        private const val BARE_REWIND_LINE = "▁RI DER ▁NOT ES ▁RE W IN D @rewind"
+        private const val REWIND_REPLAY_SAMPLES = SAMPLE_RATE * 3
+        private const val REWIND_LEAD_IN_SAMPLES = SAMPLE_RATE * 450 / 1_000
+        private const val REWIND_FOLLOW_UP_SAMPLES = SAMPLE_RATE * 1_200 / 1_000
+
+        fun isSupported(context: Context): Boolean = runCatching {
+            val assets = context.assets.list(MODEL).orEmpty().toSet()
+            check(assets.containsAll(listOf(ENCODER, DECODER, JOINER, TOKENS, KEYWORDS)))
+            System.loadLibrary("sherpa-onnx-jni")
+        }.isSuccess
+    }
+}
+
+private val rewindDurationWords = mapOf(
+    10 to "TEN", 20 to "TWENTY", 30 to "THIRTY", 40 to "FORTY", 50 to "FIFTY", 60 to "SIXTY"
+)
+private val rewindUnitWords = setOf("SEC", "SECS", "SECOND", "SECONDS")
+private val rewindNumberWords = setOf(
+    "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN",
+    "ELEVEN", "TWELVE", "THIRTEEN", "FOURTEEN", "FIFTEEN", "SIXTEEN", "SEVENTEEN", "EIGHTEEN",
+    "NINETEEN", "TWENTY", "THIRTY", "FORTY", "FIFTY", "SIXTY", "SEVENTY", "EIGHTY", "NINETY",
+    "HUNDRED", "THOUSAND", "HALF", "POINT"
+)
+private val rewindWordPattern = Regex("[A-Z0-9]+")
+
+internal fun confirmedHandsFreeRewind(seconds: Int?, transcript: String): VoiceCommand.Rewind? {
+    val words = rewindWordPattern.findAll(transcript.uppercase(Locale.ROOT)).map { it.value }.toList()
+    if (words.isEmpty()) return null
+    if (seconds == null) {
+        val attemptedDuration = words.any { it in rewindUnitWords || it in rewindNumberWords || it.any(Char::isDigit) }
+        return if (attemptedDuration) null else VoiceCommand.Rewind(10)
+    }
+    val expected = rewindDurationWords[seconds] ?: return null
+    val withoutUnits = words.dropLastWhile { it in rewindUnitWords }
+    val last = withoutUnits.lastOrNull()
+    val previous = withoutUnits.getOrNull(withoutUnits.lastIndex - 1)
+    return if (last == expected && previous !in rewindNumberWords) VoiceCommand.Rewind(seconds) else null
+}
+
+internal fun commandForHandsFreeKeyword(keyword: String): VoiceCommand? = when (keyword) {
+    "record" -> VoiceCommand.Record
+    "stop" -> VoiceCommand.Stop
+    "pause" -> VoiceCommand.Pause
+    "play" -> VoiceCommand.Play
+    "rewind_10" -> VoiceCommand.Rewind(10)
+    "rewind_20" -> VoiceCommand.Rewind(20)
+    "rewind_30" -> VoiceCommand.Rewind(30)
+    "rewind_40" -> VoiceCommand.Rewind(40)
+    "rewind_50" -> VoiceCommand.Rewind(50)
+    "rewind_60" -> VoiceCommand.Rewind(60)
+    else -> null
+}
+
+/** Bounded PCM history used only to replay the current rewind phrase through the longer grammar. */
+internal class RecentVoiceSamples(capacity: Int) {
+    private val samples = FloatArray(capacity)
+    var sampleCount = 0L
+        private set
+
+    fun append(waveform: FloatArray) {
+        val offset = (waveform.size - samples.size).coerceAtLeast(0)
+        val start = ((sampleCount + offset) % samples.size).toInt()
+        val count = waveform.size - offset
+        val first = minOf(count, samples.size - start)
+        waveform.copyInto(samples, start, offset, offset + first)
+        waveform.copyInto(samples, 0, offset + first)
+        sampleCount += waveform.size
+    }
+
+    fun since(startSample: Long): FloatArray {
+        val firstAvailable = (sampleCount - samples.size).coerceAtLeast(0L)
+        val position = startSample.coerceIn(firstAvailable, sampleCount)
+        val outputSize = (sampleCount - position).toInt()
+        val start = (position % samples.size).toInt()
+        val first = minOf(outputSize, samples.size - start)
+        return FloatArray(outputSize).also { waveform ->
+            samples.copyInto(waveform, 0, start, start + first)
+            samples.copyInto(waveform, first, 0, outputSize - first)
+        }
+    }
+
+    fun clear() {
+        samples.fill(0f)
+        sampleCount = 0L
+    }
+}
