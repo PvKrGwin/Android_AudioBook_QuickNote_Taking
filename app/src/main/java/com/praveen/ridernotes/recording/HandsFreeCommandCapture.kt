@@ -74,7 +74,7 @@ internal class HandsFreeCommandCapture(
         if (now - lastDiagnosticAt >= 500L && sampleCount > 0) {
             val rms = sqrt(energy / sampleCount.toDouble()) / 32768.0
             val db = (20 * log10(rms.coerceAtLeast(0.000001))).toInt()
-            val info = "Phone mic · RMS $db dBFS · peak $peak · offline detector running"
+            val info = "Phone mic · RMS $db dBFS · peak $peak · offline detector running\nLast speech: ${active.lastTranscript}"
             postIfOpen { if (!paused.get()) onDiagnostics(info) }
             lastDiagnosticAt = now
             energy = 0.0
