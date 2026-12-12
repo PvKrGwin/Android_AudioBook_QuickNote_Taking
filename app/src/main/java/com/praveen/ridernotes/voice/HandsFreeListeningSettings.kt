@@ -66,6 +66,7 @@ internal fun HandsFreeListeningSettings(
 internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -> Unit) {
     if (!state.isActive) return
 
+    var expanded by remember { mutableStateOf(false) }
     val contentColor = adaptiveStatusColor(Color(0xFF07564B), Color(0xFFC1F4E9))
     Card(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -99,6 +100,17 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                 colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
                 playTapSound = false
             ) { Text("End listening") }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+            TactileTextButton(onClick = { expanded = !expanded }, playTapSound = false) {
+                Text(if (expanded) "Hide voice diagnostics" else "Voice diagnostics")
+            }
+            if (expanded) {
+                Text(state.diagnostics ?: "Waiting for microphone samples…")
+                Text("Last command: " + (state.lastCommand ?: "None detected"))
+                Text("Recognition: local keyword model (no internet required)")
+                Text("Status: " + (state.message ?: "Starting"))
+            }
         }
     }
 }
