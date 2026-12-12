@@ -68,7 +68,7 @@ class VoiceRecordingService : Service() {
     private var assistantVoiceSessionId: String? = null
     private var completedAssistantVoiceSessionId: String? = null
     private var recordingFlowRequestedAtElapsedMs = 0L
-    private val handsFreeFeedback by lazy { VoiceCommandFeedback(this) }
+    private val handsFreePlayback by lazy { HandsFreePlaybackAcknowledgement(this) }
     private var handsFreeForeground = false
     private var handsFreeStartedAt = 0L
     private var handsFreeCapture: HandsFreeCommandCapture? = null
@@ -120,6 +120,7 @@ class VoiceRecordingService : Service() {
         releaseStartTone()
         beginRecording()
     }
+    private val announceHandsFreeRecordingStart = Runnable { playRecordingStartAnnouncement() }
     private val warningBeep = Runnable { playNextWarningBeep() }
     private val voiceWarning = Runnable { playVoiceRecordingWarning() }
     private val releaseVoiceWarning = Runnable { releaseVoiceWarningTone() }
@@ -254,12 +255,12 @@ class VoiceRecordingService : Service() {
         capture = HandsFreeCommandCapture(
             this,
             onResult = { result ->
-                if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
+                if (handsFreeCapture === capture && handsFreeStartedAt != 0L && canHandleHandsFreeCommand()) {
                     when (result) {
                         is LockScreenVoiceCommandDetector.Result.Command -> handleHandsFreeCommand(result.command)
                         LockScreenVoiceCommandDetector.Result.Unclear -> {
                             HandsFreeSession.updateMessage("Command not clear. Please repeat the command again.")
-                            handsFreeFeedback.play(VoiceCommandFeedback.Cue.UNCLEAR, ::resumeHandsFreeCommands)
+                            handsFreePlayback.announce(VoiceCommandFeedback.Cue.UNCLEAR, ::resumeHandsFreeCommands)
                         }
                     }
                 }
@@ -297,15 +298,19 @@ class VoiceRecordingService : Service() {
         }
     }
 
-    private fun handleHandsFreeCommand(command: VoiceCommand) {
+    private fun canHandleHandsFreeCommand(): Boolean {
         if (HandsFreeSession.batteryTooLow(this)) {
             endHandsFreeListening(HANDS_FREE_BATTERY_MESSAGE, lowBattery = true)
-            return
+            return false
         }
         if (CallControlGateway.hasOngoingCall(this)) {
             endHandsFreeListening("Hands-free listening stopped for a call.")
-            return
+            return false
         }
+        return true
+    }
+
+    private fun handleHandsFreeCommand(command: VoiceCommand) {
         when (command) {
             VoiceCommand.Record, VoiceCommand.RecordStandalone -> {
                 val refusal = runCatching {
@@ -313,7 +318,7 @@ class VoiceRecordingService : Service() {
                 }.getOrElse { "Hands-free recording could not start." }
                 if (refusal != null) {
                     HandsFreeSession.updateMessage(refusal)
-                    handsFreeFeedback.play(VoiceCommandFeedback.Cue.RECORD_UNAVAILABLE, ::resumeHandsFreeCommands)
+                    handsFreePlayback.announce(VoiceCommandFeedback.Cue.RECORD_UNAVAILABLE, ::resumeHandsFreeCommands)
                     return
                 }
                 handsFreeRecording = true
@@ -322,27 +327,20 @@ class VoiceRecordingService : Service() {
             }
             VoiceCommand.Stop -> {
                 HandsFreeSession.updateMessage("No recording is active.")
-                handsFreeFeedback.play(VoiceCommandFeedback.Cue.NO_RECORDING, ::resumeHandsFreeCommands)
+                handsFreePlayback.announce(VoiceCommandFeedback.Cue.NO_RECORDING, ::resumeHandsFreeCommands)
             }
-            VoiceCommand.Pause -> reportHandsFreePlayback(MediaControlGateway.pausePlayback(this))
-            VoiceCommand.Play -> reportHandsFreePlayback(MediaControlGateway.resumePlayback(this))
-            is VoiceCommand.Rewind -> reportHandsFreePlayback(MediaControlGateway.rewindPlayback(this, command.seconds))
-        }
-    }
-
-    private fun reportHandsFreePlayback(result: MediaControlGateway.VoicePlaybackResult) {
-        HandsFreeSession.updateMessage(result.message)
-        when (result.status) {
-            MediaControlGateway.VoicePlaybackStatus.SUCCESS -> resumeHandsFreeCommands()
-            MediaControlGateway.VoicePlaybackStatus.NO_MEDIA ->
-                handsFreeFeedback.play(VoiceCommandFeedback.Cue.NO_MEDIA, ::resumeHandsFreeCommands)
-            else -> handsFreeFeedback.play(VoiceCommandFeedback.Cue.MEDIA_ACTION_UNAVAILABLE, ::resumeHandsFreeCommands)
+            VoiceCommand.Pause, VoiceCommand.Play, is VoiceCommand.Rewind -> {
+                handsFreePlayback.perform(command) { result ->
+                    HandsFreeSession.updateMessage(result.message)
+                    resumeHandsFreeCommands()
+                }
+            }
         }
     }
 
     private fun resumeHandsFreeCommands() {
         val capture = handsFreeCapture ?: return
-        if (handsFreeStartedAt == 0L) return
+        if (handsFreeStartedAt == 0L || !canHandleHandsFreeCommand()) return
         if (handsFreeReminderPending) announceHandsFreeReminder(capture) else capture.continueListening()
     }
 
@@ -382,7 +380,7 @@ class VoiceRecordingService : Service() {
         handsFreeBatteryStopPending = false
         handler.removeCallbacks(handsFreeReminder)
         handler.removeCallbacks(handsFreeSafetyCheck)
-        handsFreeFeedback.cancel()
+        handsFreePlayback.cancel()
         HandsFreeSession.finish(message, startedAt)
     }
 
@@ -440,11 +438,22 @@ class VoiceRecordingService : Service() {
                 return
             }
         }
+        playRecordingStartAnnouncement()
+    }
+
+    private fun playRecordingStartAnnouncement() {
+        if (stopping || !canStartHandsFreeNote()) return
         val cue = when {
             topicOnly -> RecordingAnnouncement.Cue.TOPIC
             MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false ->
                 RecordingAnnouncement.Cue.MEDIA
             else -> RecordingAnnouncement.Cue.INDIVIDUAL
+        }
+        if (handsFreeRecording && cue == RecordingAnnouncement.Cue.MEDIA) {
+            if (!awaitRecordingMediaPause(announceHandsFreeRecordingStart)) return
+            pauseRetryDeadlineElapsedMs = 0L
+            announcement.play(cue, ::playStartBeepAndSchedule, ::failIndividualAnnouncement)
+            return
         }
         if (cue == RecordingAnnouncement.Cue.INDIVIDUAL) {
             announcement.play(cue, ::playStartBeepAndSchedule, ::failIndividualAnnouncement)
@@ -454,40 +463,19 @@ class VoiceRecordingService : Service() {
     }
 
     private fun failIndividualAnnouncement() {
-        val message = "Start announcement couldn't play. Tap Record again."
+        val message = if (handsFreeRecording) "Start announcement couldn't play. Say “Rider Notes, Record” again."
+            else "Start announcement couldn't play. Tap Record again."
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         failRecordingStart(message)
     }
 
     private fun beginRecording() {
-        if (handsFreeRecording && CallControlGateway.hasOngoingCall(this)) {
-            stopAndSave("incoming app call", deferMediaResume = true)
-            return
-        }
-        if (handsFreeRecording && (handsFreeBatteryStopPending || HandsFreeSession.batteryTooLow(this))) {
-            handsFreeBatteryStopPending = true
-            failRecordingStart(HANDS_FREE_BATTERY_MESSAGE)
-            return
-        }
+        if (!canStartHandsFreeNote()) return
         if (PhoneBattery.rejectRecording(this) || PhoneStorageFeedback.rejectRecording(this)) {
             failRecordingStart()
             return
         }
-        if (!topicOnly && !MediaControlGateway.ensureVoiceNoteMediaPaused(this)) {
-            val now = SystemClock.elapsedRealtime()
-            if (pauseRetryDeadlineElapsedMs == 0L) {
-                pauseRetryDeadlineElapsedMs = now + MEDIA_PAUSE_WAIT_MS
-            }
-            val remaining = pauseRetryDeadlineElapsedMs - now
-            if (remaining > 0) {
-                updateNotification("Waiting for media to pause…")
-                handler.postDelayed(beginAfterBeep, minOf(PAUSE_RETRY_MS, remaining))
-                return
-            }
-
-            failRecordingStart("Recording cancelled because the media app did not pause")
-            return
-        }
+        if (!topicOnly && !awaitRecordingMediaPause(beginAfterBeep)) return
 
         try {
             recorderStage = "create output file"
@@ -542,6 +530,40 @@ class VoiceRecordingService : Service() {
                 mediaResumeDelayMs = RESUME_DELAY_MS
             )
         }
+    }
+
+    private fun canStartHandsFreeNote(): Boolean {
+        if (!handsFreeRecording) return true
+        if (CallControlGateway.hasOngoingCall(this)) {
+            stopAndSave("incoming app call", deferMediaResume = true)
+            return false
+        }
+        if (handsFreeBatteryStopPending || HandsFreeSession.batteryTooLow(this)) {
+            handsFreeBatteryStopPending = true
+            failRecordingStart(HANDS_FREE_BATTERY_MESSAGE)
+            return false
+        }
+        return true
+    }
+
+    private fun awaitRecordingMediaPause(retry: Runnable): Boolean {
+        if (MediaControlGateway.ensureVoiceNoteMediaPaused(this)) return true
+        val now = SystemClock.elapsedRealtime()
+        if (pauseRetryDeadlineElapsedMs == 0L) pauseRetryDeadlineElapsedMs = now + MEDIA_PAUSE_WAIT_MS
+        val remaining = pauseRetryDeadlineElapsedMs - now
+        if (remaining > 0) {
+            updateNotification("Waiting for media to pause…")
+            handler.postDelayed(retry, minOf(PAUSE_RETRY_MS, remaining))
+        } else {
+            val message = "Recording cancelled because the media app did not pause"
+            if (handsFreeRecording) {
+                HandsFreeSession.updateMessage(message)
+                announcement.playResource(R.raw.cue_hands_free_record_unavailable) { failRecordingStart(message) }
+            } else {
+                failRecordingStart(message)
+            }
+        }
+        return false
     }
 
     @Suppress("DEPRECATION")
@@ -656,6 +678,7 @@ class VoiceRecordingService : Service() {
 
     private fun failRecordingStart(message: String? = null, mediaResumeDelayMs: Long = 0L) {
         stopping = true
+        handler.removeCallbacks(announceHandsFreeRecordingStart)
         RecordingController.markFinishing(this)
         releaseCapture()
         outputFile?.delete()
@@ -678,6 +701,7 @@ class VoiceRecordingService : Service() {
         stopping = true
         RecordingController.markFinishing(this)
         handler.removeCallbacks(beginAfterBeep)
+        handler.removeCallbacks(announceHandsFreeRecordingStart)
         releaseStartTone()
         handler.removeCallbacks(callSafetyCheck)
         cancelRecordingDeadline()
@@ -753,6 +777,10 @@ class VoiceRecordingService : Service() {
             finishStopAfterAnnouncement()
         } else if (handsFreeRecording && !saved && reason == "voice capture error") {
             announcement.playResource(R.raw.cue_hands_free_record_unavailable, ::finishStopAfterAnnouncement)
+        } else if (handsFreeRecording && reason == "voice command") {
+            stopHandler.postDelayed({
+                announcement.playResource(R.raw.cue_hands_free_stop_beep) { announceRecordEndedAndComplete(null) }
+            }, ROUTE_SETTLE_MS)
         } else {
             val assistantSessionToClose = assistantVoiceSessionId?.takeIf {
                 metadataSaved && !deferMediaResume && (reason == "voice command" || reason == "remote press")
@@ -1197,6 +1225,7 @@ class VoiceRecordingService : Service() {
         handsFreeCapture?.close()
         recordingStarted = false
         handler.removeCallbacks(beginAfterBeep)
+        handler.removeCallbacks(announceHandsFreeRecordingStart)
         releaseStartTone()
         handler.removeCallbacks(callSafetyCheck)
         cancelRecordingDeadline()

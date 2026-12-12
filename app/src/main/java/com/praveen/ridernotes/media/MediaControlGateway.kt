@@ -27,6 +27,8 @@ object MediaControlGateway {
 
     private const val SEEK_STEP_MS = 10_000L
     private const val LINK_GRACE_MS = 12_000L
+    private const val HANDS_FREE_LATE_PAUSE_WAIT_MS = 1_000L
+    private const val HANDS_FREE_LATE_PAUSE_POLL_MS = 75L
     private val lastKnownPlayingAt = ConcurrentHashMap<String, Long>()
     private val linkedPlaybackBySession = ConcurrentHashMap<MediaSession.Token, LinkedPlaybackObservation>()
 
@@ -44,7 +46,11 @@ object MediaControlGateway {
 
     internal enum class VoicePlaybackStatus { SUCCESS, NO_MEDIA, ACCESS_REQUIRED, UNSUPPORTED, FAILED }
 
-    internal data class VoicePlaybackResult(val status: VoicePlaybackStatus, val message: String)
+    internal data class VoicePlaybackResult(
+        val status: VoicePlaybackStatus,
+        val message: String,
+        val canUseDefaultRewind: Boolean = false
+    )
 
     internal sealed interface VoicePlaybackTarget {
         data class Available(
@@ -56,6 +62,13 @@ object MediaControlGateway {
     }
 
     internal enum class VoiceRewindAction { SEEK, PLAYER_DEFAULT, UNSUPPORTED }
+
+    internal data class HandsFreeMediaHold(
+        val target: VoicePlaybackTarget,
+        val pauseRequested: Boolean,
+        val pauseFailure: VoicePlaybackResult?,
+        val pauseAcknowledgable: Boolean
+    )
 
     data class MediaIdentity(
         val packageName: String,
@@ -122,9 +135,11 @@ object MediaControlGateway {
     private var pendingVoiceNoteResume: VoiceNoteResume? = null
 
     private class VoiceNoteResume(
-        val media: VoiceNoteMediaContext,
+        val packageName: String,
+        val appName: String?,
         val firstDelayMs: Long,
-        val commandMedia: VoiceCommandMedia?
+        val commandMedia: VoiceCommandMedia?,
+        val restoreHandsFreeHold: Boolean = false
     ) {
         var nextAttempt = 1
         var scheduled: Runnable? = null
@@ -560,7 +575,7 @@ object MediaControlGateway {
             (commandMedia == null || commandMedia.item != null)
         ) {
             pendingVoiceNoteResume?.scheduled?.let { resumeHandler.removeCallbacks(it) }
-            pendingVoiceNoteResume = VoiceNoteResume(savedContext, delayMs, commandMedia)
+            pendingVoiceNoteResume = VoiceNoteResume(savedContext.packageName, savedContext.appName, delayMs, commandMedia)
         }
         if (!deferForCall) scheduleVoiceNoteResume(context)
     }
@@ -599,23 +614,30 @@ object MediaControlGateway {
         attempt: Int,
         finalAttempt: Boolean
     ): Boolean {
-        val savedContext = resume.media
         val commandMedia = resume.commandMedia
         try {
-            val controller = findControllers(context)
-                .firstOrNull {
-                    it.packageName == savedContext.packageName &&
-                        (commandMedia == null || commandMedia.hasSameItem(snapshotVoiceMedia(it)))
-                }
+            val controllers = findControllers(context)
+            val controller = controllers.firstOrNull {
+                it.packageName == resume.packageName &&
+                    (commandMedia == null || commandMedia.hasSameItem(snapshotVoiceMedia(it)))
+            }
             if (controller == null) {
                 ButtonEventStore.record(
                     ButtonEvent.mediaResult(
                         "Media resume attempt $attempt: " +
-                            "${savedContext.appName ?: savedContext.packageName} session unavailable",
+                            "${resume.appName ?: resume.packageName} session unavailable",
                         false
                     )
                 )
                 return false
+            }
+
+            if (resume.restoreHandsFreeHold) {
+                val state = controller.playbackState ?: return false
+                if (state.state != PlaybackState.STATE_PAUSED ||
+                    hasOtherPlayingSession(context, controllers, controller)
+                ) return true
+                return sendVoicePlaybackCommand(controller, state, playing = true) == VoicePlaybackStatus.SUCCESS
             }
 
             val alreadyPlaying = when (controller.playbackState?.state) {
@@ -627,7 +649,7 @@ object MediaControlGateway {
             if (alreadyPlaying) {
                 ButtonEventStore.record(
                     ButtonEvent.mediaResult(
-                        "Media resumed: ${savedContext.appName ?: savedContext.packageName}",
+                        "Media resumed: ${resume.appName ?: resume.packageName}",
                         true
                     )
                 )
@@ -644,7 +666,7 @@ object MediaControlGateway {
             ButtonEventStore.record(
                 ButtonEvent.mediaResult(
                     "Media resume command sent to " +
-                        "${savedContext.appName ?: savedContext.packageName} " +
+                        "${resume.appName ?: resume.packageName} " +
                         "(attempt $attempt${if (finalAttempt) ", final" else ""})",
                     true
                 )
@@ -728,8 +750,207 @@ object MediaControlGateway {
         target: VoicePlaybackTarget = voicePlaybackTarget(context)
     ): VoicePlaybackResult = setPlaying(context, target, playing = true)
 
-    private fun setPlaying(context: Context, target: VoicePlaybackTarget, playing: Boolean): VoicePlaybackResult =
-        withVoicePlayback(context, target) { controller, state, selected ->
+    internal fun holdHandsFreeMedia(context: Context, keepPaused: Boolean = false): HandsFreeMediaHold {
+        val target = voicePlaybackTarget(context)
+        if (target !is VoicePlaybackTarget.Available) return HandsFreeMediaHold(target, false, null, false)
+
+        var pauseRequested = false
+        var canceledResume = false
+        val result = withVoicePlayback(context, target, rejectCompetingPlayback = !keepPaused) { controller, state, selected ->
+            if (keepPaused) canceledResume = cancelPendingVoiceResume(selected.media)
+            val label = appLabel(context, controller.packageName)
+            if (!isPlayingState(state)) {
+                return@withVoicePlayback VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Paused $label")
+            }
+            if (!keepPaused && !canRestoreHandsFreeMedia(selected.media.item, state.actions)) {
+                return@withVoicePlayback VoicePlaybackResult(
+                    VoicePlaybackStatus.UNSUPPORTED, "Can't temporarily pause $label and safely resume it"
+                )
+            }
+
+            val pause = sendVoicePlaybackCommand(controller, state, playing = false)
+            if (pause == VoicePlaybackStatus.SUCCESS) {
+                pauseRequested = true
+                cancelPendingVoiceResume(selected.media)
+            }
+            voicePlaybackCommandResult(pause, label, playing = false)
+        }
+        return HandsFreeMediaHold(
+            target,
+            pauseRequested,
+            result.takeUnless { it.status == VoicePlaybackStatus.SUCCESS },
+            target.wasPlaying || canceledResume
+        )
+    }
+
+    internal fun handsFreeMediaIsStillPlaying(context: Context, hold: HandsFreeMediaHold): Boolean {
+        var playing = false
+        withVoicePlayback(context, hold.target) { _, state, _ ->
+            playing = isPlayingState(state)
+            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
+        }
+        return playing
+    }
+
+    internal fun restoreHandsFreeMedia(context: Context, hold: HandsFreeMediaHold) {
+        val target = hold.target as? VoicePlaybackTarget.Available ?: return
+        if (!hold.pauseRequested || !target.wasPlaying || target.media.item == null) return
+
+        withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, selected ->
+            val label = appLabel(context, controller.packageName)
+            when {
+                isPlayingState(state) -> {
+                    // A dispatched pause can reach the player after the announcement is canceled.
+                    deferHandsFreeMediaRestore(context, selected, controller.packageName, label, awaitPause = true)
+                    VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Waiting for the previous pause to settle")
+                }
+                state.state != PlaybackState.STATE_PAUSED ->
+                    VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "$label is no longer paused")
+                recordingBlocksMediaResume() || CallControlGateway.hasOngoingCall(context) -> {
+                    deferHandsFreeMediaRestore(context, selected, controller.packageName, label, awaitPause = false)
+                    VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Playback will resume when ready")
+                }
+                else -> voicePlaybackCommandResult(
+                    sendVoicePlaybackCommand(controller, state, playing = true), label, playing = true
+                )
+            }
+        }
+    }
+
+    private fun deferHandsFreeMediaRestore(
+        context: Context,
+        target: VoicePlaybackTarget.Available,
+        packageName: String,
+        appName: String,
+        awaitPause: Boolean
+    ) {
+        // A recording may already own the media resume slot. Leave that resume intact.
+        if (pendingVoiceNoteResume != null) return
+        val resume = VoiceNoteResume(packageName, appName, 0L, target.media, restoreHandsFreeHold = true)
+        pendingVoiceNoteResume = resume
+        if (!awaitPause) {
+            scheduleVoiceNoteResume(context)
+            return
+        }
+
+        val appContext = context.applicationContext
+        val deadline = SystemClock.elapsedRealtime() + HANDS_FREE_LATE_PAUSE_WAIT_MS
+        val waitForPause = object : Runnable {
+            override fun run() {
+                if (pendingVoiceNoteResume !== resume) return
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                var playback: PlaybackState? = null
+                if (remaining > 0L) {
+                    withVoicePlayback(appContext, target, rejectCompetingPlayback = true) { _, state, _ ->
+                        playback = state
+                        VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
+                    }
+                }
+                when {
+                    playback?.state == PlaybackState.STATE_PAUSED -> {
+                        resume.scheduled = null
+                        scheduleVoiceNoteResume(appContext)
+                    }
+                    remaining > 0L && isPlayingState(playback) ->
+                        resumeHandler.postDelayed(this, minOf(remaining, HANDS_FREE_LATE_PAUSE_POLL_MS))
+                    else -> {
+                        resume.scheduled = null
+                        pendingVoiceNoteResume = null
+                    }
+                }
+            }
+        }
+        resume.scheduled = waitForPause
+        resumeHandler.postDelayed(waitForPause, HANDS_FREE_LATE_PAUSE_POLL_MS)
+    }
+
+    internal fun completeHandsFreePause(context: Context, hold: HandsFreeMediaHold): VoicePlaybackResult {
+        val target = when (val selected = hold.target) {
+            is VoicePlaybackTarget.Available -> selected
+            is VoicePlaybackTarget.Unavailable -> return selected.result
+        }
+        if (!hold.pauseAcknowledgable) return noVoiceMedia()
+        if (hold.pauseRequested && target.media.item == null) {
+            // The token was good for the immediate pause, but can't identify the item after the cue.
+            return withVoicePlayback(context, target) { controller, state, _ ->
+                val label = appLabel(context, controller.packageName)
+                if (isPlayingState(state)) VoicePlaybackResult(VoicePlaybackStatus.FAILED, "$label did not pause")
+                else VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Paused $label")
+            }
+        }
+        return setPlaying(context, target.copy(wasPlaying = true), playing = false)
+    }
+
+    internal fun handsFreePlayFailure(context: Context, target: VoicePlaybackTarget): VoicePlaybackResult? =
+        withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, _ ->
+            val label = appLabel(context, controller.packageName)
+            when {
+                recordingBlocksMediaResume() || CallControlGateway.hasOngoingCall(context) ->
+                    VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback is held for a call or recording")
+                state.actions and (PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE) != 0L ||
+                    isPlayingState(state) ->
+                    VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
+                else -> voicePlaybackCommandResult(VoicePlaybackStatus.UNSUPPORTED, label, playing = true)
+            }
+        }.takeUnless { it.status == VoicePlaybackStatus.SUCCESS }
+
+    internal fun resumeHandsFreeMedia(context: Context, target: VoicePlaybackTarget): VoicePlaybackResult {
+        handsFreePlayFailure(context, target)?.let { return it }
+        return setPlaying(context, target, playing = true, rejectCompetingPlayback = true)
+    }
+
+    internal fun handsFreeRewindAction(context: Context, target: VoicePlaybackTarget): VoiceRewindAction {
+        var action = VoiceRewindAction.UNSUPPORTED
+        withVoicePlayback(context, target, rejectCompetingPlayback = true) { _, state, _ ->
+            action = voiceRewindAction(state.position, state.actions)
+            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
+        }
+        return action
+    }
+
+    internal fun rewindHandsFreeMedia(
+        context: Context,
+        seconds: Int?,
+        target: VoicePlaybackTarget,
+        action: VoiceRewindAction
+    ): VoicePlaybackResult = withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, _ ->
+        rememberPauseBeforeSeek(controller, state)
+        val label = appLabel(context, controller.packageName)
+        val nativeRewindAvailable = state.actions and PlaybackState.ACTION_REWIND != 0L
+        when {
+            action == VoiceRewindAction.PLAYER_DEFAULT && nativeRewindAvailable -> playerDefaultRewind(controller, label)
+            action == VoiceRewindAction.SEEK -> {
+                require(seconds != null && seconds in 10..60 && seconds % 10 == 0)
+                if (voiceRewindAction(state.position, state.actions) != VoiceRewindAction.SEEK) {
+                    return@withVoicePlayback VoicePlaybackResult(
+                        VoicePlaybackStatus.UNSUPPORTED, "$label no longer exposes timed rewind", nativeRewindAvailable
+                    )
+                }
+                val targetPosition = max(0L, estimatedPosition(state) - seconds * 1_000L)
+                try {
+                    controller.transportControls.seekTo(targetPosition)
+                } catch (error: RuntimeException) {
+                    return@withVoicePlayback voiceMediaFailed(error).copy(canUseDefaultRewind = nativeRewindAvailable)
+                }
+                VoicePlaybackResult(
+                    VoicePlaybackStatus.SUCCESS,
+                    if (targetPosition == 0L) "Rewound $label to the start" else "Rewound $label by $seconds seconds"
+                )
+            }
+            else -> VoicePlaybackResult(VoicePlaybackStatus.UNSUPPORTED, "$label does not expose rewind control")
+        }
+    }
+
+    internal fun canRestoreHandsFreeMedia(item: VoiceMediaItem?, actions: Long): Boolean =
+        item != null && actions and (PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE) != 0L
+
+    private fun setPlaying(
+        context: Context,
+        target: VoicePlaybackTarget,
+        playing: Boolean,
+        rejectCompetingPlayback: Boolean = false
+    ): VoicePlaybackResult =
+        withVoicePlayback(context, target, rejectCompetingPlayback) { controller, state, selected ->
             val label = appLabel(context, controller.packageName)
             if (playing && isPlayingState(state)) {
                 return@withVoicePlayback VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "$label is already playing")
@@ -739,25 +960,39 @@ object MediaControlGateway {
                     VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Paused $label")
                 } else noVoiceMedia()
             }
-            val action = if (playing) PlaybackState.ACTION_PLAY else PlaybackState.ACTION_PAUSE
-            if (state.actions and action != 0L) {
-                if (playing) controller.transportControls.play() else controller.transportControls.pause()
-            } else if (canToggleVoicePlayback(state.state, state.actions, playing)) {
-                if (!dispatchMediaKey(controller, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) {
-                    return@withVoicePlayback VoicePlaybackResult(
-                        VoicePlaybackStatus.FAILED, "Could not send media command to $label"
-                    )
-                }
-            } else {
-                val labelAction = if (playing) "resume" else "pause"
-                return@withVoicePlayback VoicePlaybackResult(
-                    VoicePlaybackStatus.UNSUPPORTED, "$label does not expose $labelAction control"
-                )
-            }
-
-            if (!playing) cancelPendingVoiceResume(selected.media)
-            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, if (playing) "Resumed $label" else "Paused $label")
+            val status = sendVoicePlaybackCommand(controller, state, playing)
+            if (!playing && status == VoicePlaybackStatus.SUCCESS) cancelPendingVoiceResume(selected.media)
+            voicePlaybackCommandResult(status, label, playing)
         }
+
+    private fun sendVoicePlaybackCommand(
+        controller: MediaController,
+        state: PlaybackState,
+        playing: Boolean
+    ): VoicePlaybackStatus {
+        val action = if (playing) PlaybackState.ACTION_PLAY else PlaybackState.ACTION_PAUSE
+        return when {
+            state.actions and action != 0L -> {
+                if (playing) controller.transportControls.play() else controller.transportControls.pause()
+                VoicePlaybackStatus.SUCCESS
+            }
+            canToggleVoicePlayback(state.state, state.actions, playing) -> {
+                if (dispatchMediaKey(controller, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) VoicePlaybackStatus.SUCCESS
+                else VoicePlaybackStatus.FAILED
+            }
+            else -> VoicePlaybackStatus.UNSUPPORTED
+        }
+    }
+
+    private fun voicePlaybackCommandResult(status: VoicePlaybackStatus, label: String, playing: Boolean): VoicePlaybackResult {
+        val labelAction = if (playing) "resume" else "pause"
+        val message = when (status) {
+            VoicePlaybackStatus.SUCCESS -> if (playing) "Resumed $label" else "Paused $label"
+            VoicePlaybackStatus.UNSUPPORTED -> "$label does not expose $labelAction control"
+            else -> "Could not send media command to $label"
+        }
+        return VoicePlaybackResult(status, message)
+    }
 
     private fun cancelPendingVoiceResume(media: VoiceCommandMedia): Boolean {
         val resume = pendingVoiceNoteResume ?: return false
@@ -817,11 +1052,13 @@ object MediaControlGateway {
     private fun withVoicePlayback(
         context: Context,
         target: VoicePlaybackTarget,
+        rejectCompetingPlayback: Boolean = false,
         action: (MediaController, PlaybackState, VoicePlaybackTarget.Available) -> VoicePlaybackResult
     ): VoicePlaybackResult = when (target) {
         is VoicePlaybackTarget.Unavailable -> target.result
         is VoicePlaybackTarget.Available -> try {
-            val controller = findControllers(context).firstOrNull {
+            val controllers = findControllers(context)
+            val controller = controllers.firstOrNull {
                 it.sessionToken == target.media.session && isMediaApp(context, it.packageName)
             }
             val state = controller?.playbackState
@@ -829,6 +1066,8 @@ object MediaControlGateway {
                 !target.media.matches(snapshotVoiceMedia(controller))
             ) {
                 noVoiceMedia()
+            } else if (rejectCompetingPlayback && hasOtherPlayingSession(context, controllers, controller)) {
+                VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback changed before the media command finished")
             } else {
                 action(controller, state, target)
             }
@@ -837,6 +1076,15 @@ object MediaControlGateway {
         } catch (error: RuntimeException) {
             voiceMediaFailed(error)
         }
+    }
+
+    private fun hasOtherPlayingSession(
+        context: Context,
+        controllers: List<MediaController>,
+        selected: MediaController
+    ): Boolean = controllers.any { controller ->
+        controller.sessionToken != selected.sessionToken && isMediaApp(context, controller.packageName) &&
+            isPlayingState(controller.playbackState)
     }
 
     private fun isVoicePlaybackState(state: PlaybackState?): Boolean =

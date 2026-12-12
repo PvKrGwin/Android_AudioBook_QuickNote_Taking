@@ -35,7 +35,11 @@ internal class RecordingAnnouncement(context: Context) {
 
     @MainThread
     fun playResource(@RawRes resourceId: Int, onFinished: () -> Unit) =
-        playResource(resourceId, onFinished, onFinished, standaloneStart = false)
+        playResource(resourceId, onFinished, onFinished)
+
+    @MainThread
+    fun playResource(@RawRes resourceId: Int, onFinished: () -> Unit, onFailure: () -> Unit) =
+        playResource(resourceId, onFinished, onFailure, standaloneStart = false)
 
     private fun playResource(
         @RawRes resourceId: Int,

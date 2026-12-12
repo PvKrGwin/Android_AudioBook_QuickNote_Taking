@@ -32,4 +32,13 @@ class VoicePlaybackTest {
         assertFalse(MediaControlGateway.canToggleVoicePlayback(PlaybackState.STATE_CONNECTING, toggle, playing = false))
         assertFalse(MediaControlGateway.canToggleVoicePlayback(PlaybackState.STATE_PAUSED, 0L, playing = true))
     }
+
+    @Test
+    fun temporaryPauseRequiresAnIdentifiableItemAndAResumeAction() {
+        val item = VoiceMediaItem("episode", 7L, "Episode", null)
+        assertTrue(MediaControlGateway.canRestoreHandsFreeMedia(item, PlaybackState.ACTION_PLAY))
+        assertTrue(MediaControlGateway.canRestoreHandsFreeMedia(item, PlaybackState.ACTION_PLAY_PAUSE))
+        assertFalse(MediaControlGateway.canRestoreHandsFreeMedia(item, PlaybackState.ACTION_PAUSE))
+        assertFalse(MediaControlGateway.canRestoreHandsFreeMedia(null, PlaybackState.ACTION_PLAY))
+    }
 }
