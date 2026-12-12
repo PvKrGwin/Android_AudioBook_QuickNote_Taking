@@ -42,7 +42,7 @@ internal fun HandsFreeListeningSettings(
             Text("Hands-free listening", fontWeight = FontWeight.Bold)
             Text(
                 "Start before locking the phone. The connected Bluetooth headset mic is preferred; otherwise the phone mic checks for commands on this device. " +
-                    "Say “Rider Notes, Record” to start a note or “Rider Notes, Stop” to save it."
+                    "Say “Hey Jarvis”, wait for the beep, then say “Record”. Voice stop during recording still uses Rider Notes Stop."
             )
             Text(
                 "Listening ends when you stop the session or the battery drops below 15%. " +
