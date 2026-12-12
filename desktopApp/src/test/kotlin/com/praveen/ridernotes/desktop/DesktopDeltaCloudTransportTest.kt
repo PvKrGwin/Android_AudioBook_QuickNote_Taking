@@ -418,6 +418,72 @@ class DesktopDeltaCloudTransportTest {
     }
 
     @Test
+    fun publishingAYouTubeNoteEditRetainsEveryUnchangedAndroidTopicRevision() {
+        val cloud = createTempDirectory("rider-pc-note-only-").toFile()
+        val extractedCopies = mutableListOf<File>()
+        try {
+            val payloads = mapOf(
+                "topic-group:g" to """{"id":"g","name":"Reading","parentId":null,"order":0}""",
+                "topic-item:i" to """{"id":"i", "type":"LINK", "title":"Book", "text":null,
+                    "target":"https://example.com/book", "createdAt":1, "additionalNotes":null, "richText":null}""",
+                "topic-placement:p" to """{"id":"p", "groupId":"g", "itemId":"i", "order":0,
+                    "important":true, "color":"YELLOW"}""",
+                "topic-legend:YELLOW" to """{"color":"YELLOW", "meaning":"Read next"}"""
+            )
+            val zip = File(cloud, "RiderNotes_Full_Backup.zip")
+            ZipOutputStream(zip.outputStream()).use { output ->
+                output.entry(
+                    "library.json",
+                    """{"groups":[${payloads.getValue("topic-group:g")}],
+                        "items":[${payloads.getValue("topic-item:i")}],
+                        "placements":[${payloads.getValue("topic-placement:p")}],
+                        "colorLegend":{"YELLOW":"Read next"}}"""
+                )
+                output.entry("recordings/n1.json", """{"recordedAtEpochMs":1,"title":"Clip","sourceApp":"YouTube"}""")
+            }
+            val opened = BackupImporter.import(zip).also { extractedCopies += it.extractedRoot }
+            val baseline = DesktopDeltaJournal.reconcile(opened).map { entry ->
+                val revision = entry.revision
+                val payload = payloads[revision.entityId]
+                if (payload == null) entry.copy(pendingUpload = false) else DesktopDeltaJournal.Entry(
+                    revision.copy(
+                        revisionId = "android-${revision.entityId}",
+                        deviceType = "ANDROID",
+                        sizeBytes = payload.toByteArray(Charsets.UTF_8).size.toLong(),
+                        sha256 = DeltaContentHash.sha256(payload),
+                        payloadJson = payload
+                    ),
+                    pendingUpload = false
+                )
+            }
+            val originalTopics = baseline.filter { it.revision.entityId in payloads }
+            assertEquals(4, originalTopics.size)
+            DesktopDeltaJournal.write(File(opened.extractedRoot, DesktopDeltaJournal.FILE_NAME), baseline)
+
+            val updated = BackupEditor.applyYouTubeLinkToMatchingNotes(
+                opened, CapturedMedia("YouTube", null, "Clip", null, null), "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            )
+            val entries = DesktopDeltaJournal.reconcile(updated)
+            assertEquals(listOf("recording-metadata:n1"), entries.filter { it.pendingUpload }.map { it.revision.entityId })
+            DesktopDeltaCloudTransport.publish(
+                updated, entries, SyncManifestCodec.next(updated.syncManifest), null, providerInSync = { true }
+            )
+            val published = DesktopDeltaJournal.read(File(cloud, DesktopDeltaCloudTransport.INDEX_FILE))
+            assertEquals(originalTopics, published.filter { it.revision.entityId in payloads })
+
+            val reopened = BackupImporter.import(zip).also { extractedCopies += it.extractedRoot }
+            val editedTopic = BackupEditor.updateAdditionalNotes(reopened, "i", "A real point edit")
+            val changed = DesktopDeltaJournal.reconcile(editedTopic).single { it.pendingUpload }.revision
+            assertEquals("topic-item:i", changed.entityId)
+            assertEquals("android-topic-item:i", changed.parentRevisionId)
+        } finally {
+            DesktopUndoStore.clear()
+            extractedCopies.forEach { it.deleteRecursively() }
+            cloud.deleteRecursively()
+        }
+    }
+
+    @Test
     fun ordinaryPublishLeavesCheckpointUntouchedAndReloadsDeltaOverlay() {
         val cloud = createTempDirectory("rider-delta-cloud-").toFile()
         val zip = File(cloud, "RiderNotes_Full_Backup.zip")

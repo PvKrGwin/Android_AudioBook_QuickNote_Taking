@@ -162,6 +162,65 @@ class PendingChangeNavigationTest {
     }
 
     @Test
+    fun notesOnlyPcSyncDoesNotListReserializedTopics() {
+        val group = entry("topic-group:folder", DeltaEntityKind.TOPIC_GROUP)
+            .withPayload("""{"id":"folder","name":"Folder","order":0,"parentId":null}""")
+        val point = entry("topic-item:point", DeltaEntityKind.TOPIC_ITEM)
+            .withPayload("""{"id":"point","title":"Point","text":"Keep this","target":null}""")
+        val placement = entry("topic-placement:placed", DeltaEntityKind.TOPIC_PLACEMENT)
+            .withPayload("""{"id":"placed","groupId":"folder","itemId":"point","order":0,"important":false,"color":"WHITE"}""")
+        val legend = entry("topic-legend:RED", DeltaEntityKind.TOPIC_LEGEND)
+            .withPayload("""{"color":"RED","meaning":"Review"}""")
+        val noteMetadata = entry("recording-metadata:video", DeltaEntityKind.RECORDING_METADATA, path = "recordings/video.json")
+        val youtube = note("video").copy(sourceApp = "YouTube")
+        val editedNote = noteMetadata.fromPc().let { it.copy(revision = it.revision.copy(sha256 = "updated-note")) }
+        val pending = PendingChangeSummaryBuilder.incomingEntries(
+            listOf(group, point, placement, legend, noteMetadata),
+            listOf(
+                group.withPayload("""{"order":0,"parentId":null,"name":"Folder","id":"folder"}""").fromPc(),
+                point.withPayload("""{"target":null,"text":"Keep this","title":"Point","id":"point"}""").fromPc(),
+                placement.withPayload("""{"color":"WHITE","important":false,"order":0,"itemId":"point","groupId":"folder","id":"placed"}""").fromPc(),
+                legend.withPayload("""{"meaning":"Review","color":"RED"}""").fromPc(),
+                editedNote
+            )
+        )
+        val synced = PendingChangeSummaryBuilder.summarizeEntries(
+            pending, listOf(youtube), TopicLibrary(), includeNavigation = true
+        )
+
+        assertEquals(listOf(editedNote), pending)
+        assertEquals(emptyList<PendingChangeRow>(), synced.topicRows)
+        assertEquals(PendingChangeTarget.Note("video.m4a", PendingChangeTarget.NoteArea.NOTE), synced.noteRows.single().target)
+    }
+
+    @Test
+    fun topicPreviewKeepsContentChangesDeletesAndUnverifiedPayloads() {
+        val changed = entry("topic-item:changed", DeltaEntityKind.TOPIC_ITEM)
+            .withPayload("""{"id":"changed","text":"Before"}""")
+        val deleted = entry("topic-item:deleted", DeltaEntityKind.TOPIC_ITEM)
+            .withPayload("""{"id":"deleted","text":"Remove"}""")
+        val unverified = entry("topic-item:unverified", DeltaEntityKind.TOPIC_ITEM)
+            .withPayload("""{"id":"unverified","text":"Same"}""")
+        val attachment = entry("attachment:file", DeltaEntityKind.ATTACHMENT, path = "topic_library/file.json")
+            .withPayload("""{"id":"file","text":"Same"}""")
+        val remote = listOf(
+            changed.withPayload("""{"text":"After","id":"changed"}""").fromPc(),
+            deleted.fromPc().let {
+                it.copy(revision = it.revision.copy(
+                    operation = DeltaOperation.DELETE, payloadJson = null, sizeBytes = null, sha256 = null
+                ))
+            },
+            unverified.withPayload("""{"text":"Same","id":"unverified"}""").fromPc().let {
+                it.copy(revision = it.revision.copy(sizeBytes = 1))
+            },
+            attachment.withPayload("""{"text":"Same","id":"file"}""").fromPc()
+        )
+        val pending = PendingChangeSummaryBuilder.incomingEntries(listOf(changed, deleted, unverified, attachment), remote)
+
+        assertEquals(remote, pending)
+    }
+
+    @Test
     fun incomingFolderTransfersWithoutDeviceSummariesShowBothPaths() {
         val source = folderEntry("source", "Source")
         val destination = folderEntry("destination", "Destination")
@@ -193,6 +252,23 @@ class PendingChangeNavigationTest {
         val base = entry("topic-group:$id", DeltaEntityKind.TOPIC_GROUP)
         return base.copy(revision = base.revision.copy(payloadJson = payload, sha256 = DeltaContentHash.sha256(payload)))
     }
+
+    private fun DeltaChangeJournal.Entry.withPayload(payload: String) = copy(revision = revision.copy(
+        payloadJson = payload,
+        sizeBytes = payload.toByteArray(Charsets.UTF_8).size.toLong(),
+        sha256 = DeltaContentHash.sha256(payload)
+    ))
+
+    private fun DeltaChangeJournal.Entry.fromPc() = copy(
+        revision = revision.copy(
+            revisionId = "pc-${revision.revisionId}",
+            parentRevisionId = revision.revisionId,
+            deviceId = "pc",
+            deviceName = "Windows",
+            deviceType = "WINDOWS_PC"
+        ),
+        pendingUpload = false
+    )
 
     private fun entry(
         entityId: String,

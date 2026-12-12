@@ -1,7 +1,7 @@
 package com.praveen.ridernotes.desktop
 
 import com.praveen.ridernotes.common.DeviceStorage
-import com.praveen.ridernotes.common.topic.equivalentTopicFolderPayload
+import com.praveen.ridernotes.common.topic.equivalentTopicPayload
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -222,12 +222,17 @@ object DesktopDeltaJournal {
     private fun DeltaEntityRevision.sameContent(other: DeltaEntityRevision): Boolean {
         if (kind != other.kind || operation != other.operation || relativePath != other.relativePath) return false
         if (sizeBytes == other.sizeBytes && sha256 == other.sha256 && payloadJson == other.payloadJson) return true
-        // Android and PC can serialize the same folder JSON with a different key order.
+        // Android and PC can serialize identical Topics content with different key order.
         val payload = payloadJson ?: return false
-        return kind == DeltaEntityKind.TOPIC_GROUP &&
-            sizeBytes == payload.toByteArray(Charsets.UTF_8).size.toLong() &&
-            sha256 == DeltaContentHash.sha256(payload) &&
-            equivalentTopicFolderPayload(payload, other.payloadJson)
+        if (operation != DeltaOperation.UPSERT || relativePath != null) return false
+        return when (kind) {
+            DeltaEntityKind.TOPIC_GROUP, DeltaEntityKind.TOPIC_ITEM,
+            DeltaEntityKind.TOPIC_PLACEMENT, DeltaEntityKind.TOPIC_LEGEND ->
+                sizeBytes == payload.toByteArray(Charsets.UTF_8).size.toLong() &&
+                    sha256 == DeltaContentHash.sha256(payload) &&
+                    equivalentTopicPayload(payload, other.payloadJson)
+            else -> false
+        }
     }
 
     fun write(file: File, entries: List<Entry>) {

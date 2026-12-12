@@ -20,6 +20,13 @@ enum class DeltaEntityKind {
     ATTACHMENT
 }
 
+internal val DeltaEntityKind.hasInlineTopicPayload: Boolean
+    get() = when (this) {
+        DeltaEntityKind.TOPIC_GROUP, DeltaEntityKind.TOPIC_ITEM,
+        DeltaEntityKind.TOPIC_PLACEMENT, DeltaEntityKind.TOPIC_LEGEND -> true
+        else -> false
+    }
+
 enum class DeltaOperation { UPSERT, DELETE }
 
 data class DeltaEntityRevision(

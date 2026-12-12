@@ -4,6 +4,7 @@ import android.content.Context
 import com.praveen.ridernotes.common.isPcTextNoteMarker
 import com.praveen.ridernotes.common.topic.TopicFolderNode
 import com.praveen.ridernotes.common.topic.TopicFolderTree
+import com.praveen.ridernotes.common.topic.equivalentTopicPayload
 import com.praveen.ridernotes.recording.SavedVoiceNote
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import com.praveen.ridernotes.topics.TopicLibrary
@@ -89,7 +90,8 @@ object PendingChangeSummaryBuilder {
             incoming.revisionId != existing?.revisionId &&
                 incoming.revisionId !in existing?.ancestorRevisionIds.orEmpty() &&
                 (incoming.operation != existing?.operation || incoming.sha256 != existing?.sha256 ||
-                    incoming.relativePath != existing?.relativePath)
+                    incoming.relativePath != existing?.relativePath) &&
+                !incoming.hasEquivalentInlineTopicPayload(existing)
         }
         val previousFolders by lazy { localEntries.mapNotNull(::folderNode) }
         val incomingFolders by lazy { remoteEntries.mapNotNull(::folderNode) }
@@ -110,6 +112,17 @@ object PendingChangeSummaryBuilder {
                 else -> entry
             }
         }
+    }
+
+    private fun DeltaEntityRevision.hasEquivalentInlineTopicPayload(existing: DeltaEntityRevision?): Boolean {
+        if (existing == null || operation != DeltaOperation.UPSERT || existing.operation != operation ||
+            !kind.hasInlineTopicPayload || kind != existing.kind || relativePath != null || existing.relativePath != null
+        ) return false
+        return equivalentTopicPayload(verifiedPayload(), existing.verifiedPayload())
+    }
+
+    private fun DeltaEntityRevision.verifiedPayload(): String? = payloadJson?.takeIf {
+        it.toByteArray(Charsets.UTF_8).size.toLong() == sizeBytes && DeltaContentHash.sha256(it) == sha256
     }
 
     fun stagedChanges(context: Context, backup: File, merge: Boolean): List<DeltaChangeJournal.Entry> {

@@ -2,7 +2,7 @@ package com.praveen.ridernotes.cloud
 
 import android.content.Context
 import com.praveen.ridernotes.common.DeviceStorage
-import com.praveen.ridernotes.common.topic.equivalentTopicFolderPayload
+import com.praveen.ridernotes.common.topic.equivalentTopicPayload
 import com.praveen.ridernotes.topics.TopicGroup
 import com.praveen.ridernotes.topics.TopicItem
 import com.praveen.ridernotes.topics.TopicLibrary
@@ -370,12 +370,12 @@ object DeltaChangeJournal {
             previous.payloadJson == payloadJson
         ) return null
         val previousPayload = previous?.payloadJson
-        if (kind == DeltaEntityKind.TOPIC_GROUP && operation == DeltaOperation.UPSERT &&
-            previous?.kind == kind && previous.operation == operation && previous.relativePath == relativePath &&
+        if (kind.hasInlineTopicPayload && operation == DeltaOperation.UPSERT && relativePath == null &&
+            previous?.kind == kind && previous.operation == operation && previous.relativePath == null &&
             previousPayload != null &&
             previous.sizeBytes == previousPayload.toByteArray(Charsets.UTF_8).size.toLong() &&
             previous.sha256 == DeltaContentHash.sha256(previousPayload) &&
-            equivalentTopicFolderPayload(previousPayload, payloadJson)
+            equivalentTopicPayload(previousPayload, payloadJson)
         ) return null
 
         val revision = DeltaEntityRevision(
