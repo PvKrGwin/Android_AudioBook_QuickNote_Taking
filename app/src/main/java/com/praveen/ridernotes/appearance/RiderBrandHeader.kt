@@ -50,6 +50,7 @@ internal fun RiderBrandHeader(progress: State<Float>, modifier: Modifier = Modif
     val ink = MaterialTheme.colorScheme.onBackground
     val smoke = if (ink.luminance() > .5f) Color(0xFFE9D9AF) else Color(0xFF6D8882)
     BoxWithConstraints(modifier) {
+        val titleWidthPx = constraints.maxWidth
         val titleSize = if (maxWidth < 156.dp) 20.sp else 22.sp
         Column(Modifier.fillMaxWidth()) {
             Box(Modifier.fillMaxWidth()) {
@@ -59,7 +60,7 @@ internal fun RiderBrandHeader(progress: State<Float>, modifier: Modifier = Modif
                 }
                 ScooterReactiveTitle(
                     progress = progress,
-                    availableWidthPx = constraints.maxWidth,
+                    availableWidthPx = titleWidthPx,
                     fontSize = titleSize,
                     ink = ink
                 )
