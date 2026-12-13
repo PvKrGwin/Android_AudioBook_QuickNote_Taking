@@ -18,6 +18,10 @@ class RecordingEndCommandsTest {
             "Puss" to VoiceCommand.Pause,
             "Play" to VoiceCommand.Play,
             "Resume playback" to VoiceCommand.Play,
+            "Sound up" to VoiceCommand.VolumeUp,
+            "Volume up" to VoiceCommand.VolumeUp,
+            "Sound down" to VoiceCommand.VolumeDown,
+            "Volume down" to VoiceCommand.VolumeDown,
             "Back 20" to VoiceCommand.Rewind(20),
             "Back twenty" to VoiceCommand.Rewind(20),
             "Rewind 60 seconds" to VoiceCommand.Rewind(60)
@@ -37,6 +41,10 @@ class RecordingEndCommandsTest {
                 assertEquals(VoiceCommand.Stop, recordingEndCommandFromTranscript("$wake $note End"))
                 assertEquals(VoiceCommand.ExitHandsFree, recordingEndCommandFromTranscript("$wake $note Exit"))
                 assertEquals(VoiceCommand.Play, recordingEndCommandFromTranscript("$wake $note Play"))
+                assertEquals(VoiceCommand.VolumeUp, recordingEndCommandFromTranscript("$wake $note Sound up"))
+                assertEquals(VoiceCommand.VolumeUp, recordingEndCommandFromTranscript("$wake $note Volume up"))
+                assertEquals(VoiceCommand.VolumeDown, recordingEndCommandFromTranscript("$wake $note Sound down"))
+                assertEquals(VoiceCommand.VolumeDown, recordingEndCommandFromTranscript("$wake $note Volume down"))
                 assertEquals(VoiceCommand.Pause, recordingEndCommandFromTranscript("$wake $note Puss"))
                 assertEquals(VoiceCommand.Rewind(30), recordingEndCommandFromTranscript("$wake $note Back thirty"))
             }
@@ -48,6 +56,8 @@ class RecordingEndCommandsTest {
             "Record", "Record a standalone note", "the end", "please pause", "play this later",
             "back twenty three", "back 20 and play", "rewind -20", "back 25", "back 20 30",
             "Panda Notes record", "Pan Notes record a standalone note", "Panda Notes back tomorrow",
+            "up", "down", "volume", "sound", "volume up ten", "sound down and play",
+            "I said volume up", "Panda volume down", "Panda Notes sound up please",
             "stop recording tomorrow", "exit and play", "there is an exit", "Panda exit", "Scrib: decoding…", ""
         )) assertNull(words, recordingEndCommandFromTranscript(words, 4L, 4L))
     }
@@ -89,9 +99,20 @@ class RecordingEndCommandsTest {
             VoiceCommand.RequestRewindDuration, linkedMedia = false))
         assertEquals(VoiceCommand.RequestRewindDuration, recordingCommandForMediaContext(
             VoiceCommand.RequestRewindDuration, linkedMedia = true))
-        for (command in listOf(VoiceCommand.Play, VoiceCommand.Pause, VoiceCommand.Stop, VoiceCommand.ExitHandsFree, VoiceCommand.Rewind(20))) {
+        for (command in listOf(VoiceCommand.Play, VoiceCommand.Pause, VoiceCommand.Stop,
+            VoiceCommand.VolumeUp, VoiceCommand.VolumeDown, VoiceCommand.ExitHandsFree, VoiceCommand.Rewind(20))) {
             assertEquals(command, recordingCommandForMediaContext(command, linkedMedia = false))
             assertEquals(command, recordingCommandForMediaContext(command, linkedMedia = true))
+        }
+    }
+
+    @Test fun volumeCommandsCannotAnswerAPendingBackAmount() {
+        for (words in listOf("Sound up", "Volume up", "Sound down", "Volume down")) {
+            for (text in listOf(words, "Panda Notes $words", "Tik-Tik Nuts $words")) {
+                assertNull(text, recordingEndCommandFromTranscript(text, 7L, 7L, awaitingRewindDuration = true))
+                assertNull(text, recordingEndCommandFromTranscript(text, 7L, 8L, awaitingRewindDuration = true))
+                assertNull(text, recordingEndCommandFromTranscript(text, null, 7L, awaitingRewindDuration = true))
+            }
         }
     }
 

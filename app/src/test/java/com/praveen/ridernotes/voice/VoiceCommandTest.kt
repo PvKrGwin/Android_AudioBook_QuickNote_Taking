@@ -11,6 +11,8 @@ class VoiceCommandTest {
             "record" to VoiceCommand.Record,
             "record a standalone note" to VoiceCommand.RecordStandalone,
             "pause" to VoiceCommand.Pause, "play" to VoiceCommand.Play,
+            "sound up" to VoiceCommand.VolumeUp, "volume up" to VoiceCommand.VolumeUp,
+            "sound down" to VoiceCommand.VolumeDown, "volume down" to VoiceCommand.VolumeDown,
             "stop" to VoiceCommand.Stop, "stop recording" to VoiceCommand.Stop,
             "end" to VoiceCommand.Stop, "end recording" to VoiceCommand.Stop,
             "exit" to VoiceCommand.ExitHandsFree,
@@ -25,6 +27,60 @@ class VoiceCommandTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun volumeCommandsRequireAnAddressOrConfirmedWakeAndTheCompletePhrase() {
+        val commands = mapOf(
+            "Sound up" to VoiceCommand.VolumeUp,
+            "Volume up" to VoiceCommand.VolumeUp,
+            "Sound down" to VoiceCommand.VolumeDown,
+            "Volume down" to VoiceCommand.VolumeDown
+        )
+        for ((words, expected) in commands) {
+            assertNull(words, VoiceCommand.parse(words))
+            assertNull(words, VoiceCommand.parseShortBack(words))
+            assertEquals(words, expected, VoiceCommand.parseAfterWake(" $words! "))
+            for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TickTic", "Tic Tick", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
+                assertNull("$name $words", VoiceCommand.parseAfterWake("$name $words"))
+                for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
+                    val phrase = "$name $note, $words!"
+                    assertEquals(phrase, expected, VoiceCommand.parse(phrase))
+                    assertEquals(phrase, expected, VoiceCommand.parseAfterWake(phrase))
+                    assertNull(phrase, VoiceCommand.parseShortBack(phrase))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun incompleteOrUnsolicitedVolumeSpeechCannotTriggerACommand() {
+        for (phrase in listOf(
+            "up", "down", "sound", "volume", "increase", "decrease", "louder", "quieter",
+            "turn volume up", "sound upper", "volume downstairs", "volume up ten",
+            "volume down please", "please sound up", "sound down and play",
+            "I said volume up", "Panda volume up", "Panda Notes turn volume up",
+            "Panda Notes volume up and record", "Ganesha Notes sound down"
+        )) {
+            assertNull(phrase, VoiceCommand.parse(phrase))
+            assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+            assertNull(phrase, VoiceCommand.parseRewindDuration(phrase))
+        }
+    }
+
+    @Test
+    fun pendingBackAmountNeverEscapesIntoVolumeControl() {
+        for (command in listOf("Sound up", "Volume up", "Sound down", "Volume down")) {
+            assertNull(command, VoiceCommand.parseRewindDuration(command))
+            assertNull("Back $command", VoiceCommand.parseAfterWake("Back $command"))
+            for (wake in listOf("Chit-Chat Nodes", "Tik-Tik Nuts", "Panda Notes", "Hey Notes")) {
+                assertNull("$wake $command", VoiceCommand.parseRewindDuration("$wake $command"))
+                assertNull("$wake Back $command", VoiceCommand.parse("$wake Back $command"))
+            }
+        }
+        assertEquals(VoiceCommand.Rewind(30), VoiceCommand.parseRewindDuration("thirsty"))
+        assertEquals(VoiceCommand.Rewind(40), VoiceCommand.parseRewindDuration("forest"))
+        assertEquals(VoiceCommand.ExitHandsFree, VoiceCommand.parseRewindDuration("eggs it"))
     }
 
     @Test

@@ -206,7 +206,8 @@ STOP's existing `▁ST O P` sequence and PAN's `▁PA N` sequence are canonical 
 this model. PAN also retains the valid alternate path `▁P AN`.
 
 In hands-free listening, say any address, wait for the beep, then say Record,
-Play, Pause, Stop, Back or Exit. **Clay, Pray and Prey** also mean Play. **Wait, Weight,
+Play, Pause, Stop, Back, **Sound up**, **Sound down**, **Volume up**, **Volume down**
+or Exit. **Clay, Pray and Prey** also mean Play. **Wait, Weight,
 Way, Eight, Ate, Bus, Bose, Boss, Browse and Puss** also mean Pause inside
 that window or as part of a complete addressed command; the ASR rendering `8`
 is accepted for Eight. Stop maps to Pause when no recording is active. During
@@ -215,8 +216,9 @@ bare ambient commands while the app is waiting for a wake phrase. A full
 addressed command is also accepted inside the wake window.
 
 During a voice recording, say the wake phrase, wait for its acknowledgement to
-finish, then promptly say **Stop**, **End**, **Pause**, **Play** or **Back** with
-an optional supported number. **Stop recording**, **End recording**, **Resume**
+finish, then promptly say **Stop**, **End**, **Pause**, **Play**, **Sound up/down**,
+**Volume up/down** or **Back** with an optional supported number.
+**Stop recording**, **End recording**, **Resume**
 and **Rewind** work too, as do the existing Pause pronunciation aliases. A full
 phrase such as **Panda Notes Stop** or **Pan Nuts End** remains accepted. A wake
 phrase alone does not stop the recording. Bare commands outside the armed
@@ -231,6 +233,7 @@ announcement before any requested media action:
 | Stop or End | Save, announce ended, then keep the existing automatic media-resume behavior | Save and announce ended; no media action |
 | Pause or any accepted Pause alias | Save, announce ended, then leave the linked media paused | Save and announce ended; no media action |
 | Play, Resume, Clay, Pray or Prey | Save, announce ended, then play the original linked media item | Save and announce ended; no media action |
+| Sound up/down or Volume up/down | Save, announce ended, then change the original linked media's volume; leave it paused until Play | Save and announce ended; no volume action |
 | Back or Rewind without a number | Keep recording while asking for seconds; after the number, save, announce ended, rewind that amount and play | Save and announce ended immediately; no duration question or media action |
 | Back 20, or another supported amount | Save, announce ended, rewind the linked item by that amount, then play | Save and announce ended; no media action |
 | Exit during hands-free | Save, announce ended, close hands-free with confirmation, then normal Stop-style media restoration | Save, announce ended, then close hands-free with confirmation; no media action |
@@ -242,7 +245,7 @@ during the duration question; its independent six-minute limit still applies.
 An individual recording ends on Back without asking for an unused media duration.
 During a recording's amount window, explicit Stop or End can still finish the
 note immediately; Exit saves it and ends hands-free. Pause aliases such as Eight
-are not treated as amounts.
+and volume commands are not treated as amounts.
 A changed or unavailable original media item produces the
 appropriate failure response; it does not select an unrelated item. If the media
 app exposes only its native rewind action, its own rewind interval still applies.
@@ -357,6 +360,42 @@ the short family name alone is not a general wake phrase. During recording,
 use the full wake phrase, wait for the beep, then say Back and its number, or Back
 alone followed by the number after the question.
 
+## Media volume commands
+
+Say a wake phrase, wait for the beep, then say **Sound up** or **Volume up** to
+increase the media level, or **Sound down** or **Volume down** to decrease it.
+Each command moves by **10 percentage points of the available volume range**,
+rounded to a supported volume step and limited to the minimum or maximum. This
+is a fixed portion of the range, not 10% of the current level. Coarse volume
+controls move by at least one step, so the exact percentage can vary by device.
+
+Volume works with playing or paused media and keeps that playback state. It
+does not issue Play, Pause or Rewind. Without a usable media item, the app gives
+the **No media** response and leaves volume unchanged. It checks the original
+selected session and item before changing volume or reporting success.
+
+Each accepted request writes the volume once and then waits briefly for readback;
+confirmation never retries the write on another output. Physical route-change
+detection uses the routing information Android and the player expose. Android
+28–32 fallback queries identify connected outputs rather than the selected one,
+and remote players can omit a route ID, so a switch between indistinguishable
+outputs cannot always be detected. Session, item and command ownership checks
+still apply.
+
+Local playback uses the phone's media volume. A remote media session uses its
+own adjustable absolute volume when available; fixed or relative-only remote
+volume controls receive the unavailable-action response instead of changing
+the phone's volume. A reported success requires a matching volume readback and
+plays **Volume up** or **Volume down**. When already at the requested limit, the
+app instead says **Volume is already at maximum** or **Volume is already at
+minimum** and leaves the level unchanged.
+
+During a hands-free media-linked recording, Volume up/down first saves the note
+and announces ended, then adjusts the original linked media. It leaves that
+media paused until an explicit Play command. During an individual recording,
+the same command only saves and ends the note. Volume commands do not answer a
+pending Back number question or the recording-continuation Yes/No question.
+
 ## Playback confirmation and prompt volume
 
 Play sends the request before speaking its success acknowledgement. The selected
@@ -370,11 +409,12 @@ response rather than Playing.
 
 The temporary cue focus is released before requesting Play. Once playback is
 confirmed, the Playing cue does not request focus again; this avoids immediately
-pausing media apps that do not duck for transient announcements. Other cues keep
-their existing temporary pause and same-item restoration behavior. An explicit
+pausing media apps that do not duck for transient announcements. Volume commands
+also avoid a temporary pause or automatic resume. Other cues keep their existing
+temporary pause and same-item restoration behavior. An explicit
 Pause still cancels any older pending automatic resume.
 
-All 32 spoken prompts, including **media note taking mode started**, Playing,
+The original 32 spoken prompts, including **media note taking mode started**, Playing,
 Pause, Back, recording status, retry, battery/storage warnings and the new
 **How many seconds?** and recording-continuation prompts, target -14.01 LUFS. The existing prompts
 gain 2.95–4.00 LU over the previous assets. A 70 Hz high-pass filter removes low
@@ -382,20 +422,27 @@ rumble and a gentle 2 dB presence lift at 2.8 kHz emphasizes speech clarity.
 Oversampled peak limiting keeps headroom. Measured outputs range from -14.05 to
 -13.97 LUFS, with a maximum true peak of -1.14 dBTP and no clipped samples.
 All original prompts retain their sample count, rate, channels and bit depth;
-the new question is 1.474 seconds long.
+the Back question is 1.474 seconds long. These measurements are recorded in
+[voice-prompt-levels.json](voice-prompt-levels.json).
+
+The four new volume confirmations use the same local Alba voice and mastering
+profile. They measure -14.03 to -14.01 LUFS, with true peaks at or below -1.20
+dBTP and no clipped samples. Their generation details, measurements and hashes
+are recorded separately in [voice-volume-prompts.json](voice-volume-prompts.json).
 
 Service announcements use the active Bluetooth communication output when
 present and preserve their ordinary media output otherwise. The recording
 warning tones now follow the same active media/headset stream instead of the
-separate alarm-volume setting. The app does not change any global volume.
+separate alarm-volume setting. Announcements do not raise or restore a shared
+volume setting. Explicit Sound up/down or Volume up/down commands change the
+selected media volume.
 
 The bundled assets are packaged directly by Android builds. Reproduce the
-normalization with [normalize_voice_prompts.py](../scripts/normalize_voice_prompts.py),
+original speech set's normalization with [normalize_voice_prompts.py](../scripts/normalize_voice_prompts.py),
 which requires FFmpeg and writes to a separate output directory. Its explicit
 speech whitelist, fixed loudness target and manifest-verified processed hashes
 prevent cumulative gain or equalization on repeat runs. A second processing pass
-produced identical WAVs and manifest. See [voice-prompt-levels.json](voice-prompt-levels.json) for all
-before/after measurements and hashes. Wake/stop beeps, Bluetooth melodies and
+produced identical WAVs and manifest for the original speech set. Wake/stop beeps, Bluetooth melodies and
 UI effects are outside the speech-normalization set.
 
 ## Recording wake acknowledgement and ending commands
@@ -433,8 +480,9 @@ manual Stop, cleanup or a later accepted wake makes older callbacks ineffective.
 
 Each PCM chunk is offered to the local detector first. A local Stop match
 directly requests stop-and-save without waiting for Scrib. Within an armed
-window, the local command recognizer also accepts Stop/End, Pause, Play, Back and
-Exit after a full-utterance parse. It waits for 500 ms of quiet and rejects overlong
+window, the local command recognizer also accepts Stop/End, Pause, Play, Back,
+Sound up/down, Volume up/down and Exit after a full-utterance parse. It waits for
+500 ms of quiet and rejects overlong
 speech instead of executing a Back prefix before a following number. Record and
 unrelated dictation do not end the recording. If a short isolated
 utterance is missed, the optional Scrib fallback uses the existing 0.48-second
@@ -462,7 +510,8 @@ After saving and the recording-ended cue, a typed ownership transition replaces
 the finishing recording lease with a fresh playback lease for the same voice
 owner. There is no idle gap for another controller or delayed auto-resume to
 enter, and stale recorder callbacks retain the old identity. Explicit Pause,
-Play or Back supersedes the older automatic resume. Standalone recordings do not
+Play, Back or Volume up/down supersedes the older automatic resume. Volume only
+changes the original target's volume and leaves it paused. Standalone recordings do not
 make this media handoff. Ordinary Stop/End preserves the normal resume path.
 Independent Bluetooth/manual ownership protections continue to apply.
 
@@ -509,7 +558,9 @@ deadline, the five-second cooldown, same-lease command retries, bare ending-comm
 authorization, cue suppression, complete Back amounts and late recording callbacks.
 Recording gate checks cover duplicate wake rejection, one spoken continuation
 retry, silent blank/exhausted replies, continued acceptance of Yes/No/Stop and the
-unchanged recording deadline. The recording-to-playback ownership transition and
+unchanged recording deadline. Volume admission tests cover wake generations,
+pending Back amounts and the continuation question; media tests cover volume
+steps, bounds, supported outputs and confirmation. The recording-to-playback ownership transition and
 actual playback confirmation retain their fixed-deadline checks.
 The Android build validates generated keyword tokens and APK packaging.
 On-device recognition quality, route noise and response latency still require a

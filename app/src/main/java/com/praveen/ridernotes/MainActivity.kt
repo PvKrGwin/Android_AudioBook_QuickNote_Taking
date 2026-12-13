@@ -1053,6 +1053,7 @@ class MainActivity : ComponentActivity() {
         val session = VoiceCommandSession(
             lease = lease,
             playbackTarget = MediaControlGateway.voicePlaybackTarget(this),
+            volumeTarget = MediaControlGateway.voicePlaybackTarget(this, requireIdentifiedPaused = true),
             playingAtEntry = MediaControlGateway.snapshotVoiceCommandMedia(this),
             assistantId = if (assistantOpened) UUID.randomUUID().toString() else null
         )
@@ -1119,7 +1120,8 @@ class MainActivity : ComponentActivity() {
     private fun executeVoiceCommand(command: VoiceCommand, session: VoiceCommandSession) {
         if (!canContinueVoiceCommand(session)) return
         if (command == VoiceCommand.Pause || command == VoiceCommand.Stop ||
-            command == VoiceCommand.Play || command is VoiceCommand.Rewind) {
+            command == VoiceCommand.Play || command is VoiceCommand.Rewind ||
+            command == VoiceCommand.VolumeUp || command == VoiceCommand.VolumeDown) {
             if (!ControlOwnership.promote(session.lease, ControlOperation.PLAYBACK)) return
             ControlOwnership.markActive(session.lease)
         }
@@ -1150,6 +1152,15 @@ class MainActivity : ComponentActivity() {
             VoiceCommand.Play -> completeVoicePlaybackCommand(
                 MediaControlGateway.resumePlayback(this, session.playbackTarget, lease = session.lease), session
             )
+            VoiceCommand.VolumeUp, VoiceCommand.VolumeDown -> {
+                val increase = command == VoiceCommand.VolumeUp
+                MediaControlGateway.adjustPlaybackVolume(this, increase, session.volumeTarget, session.lease) { result ->
+                    if (canContinueVoiceCommand(session)) {
+                        completeVoicePlaybackCommand(result, session,
+                            successCue = VoiceCommandFeedback.volumeCue(increase, result.volumeChanged))
+                    }
+                }
+            }
             VoiceCommand.RequestRewindDuration -> {
                 session.awaitingRewindDuration = true
                 session.retryAvailable = true
@@ -1169,10 +1180,11 @@ class MainActivity : ComponentActivity() {
 
     private fun completeVoicePlaybackCommand(
         result: MediaControlGateway.VoicePlaybackResult,
-        session: VoiceCommandSession
+        session: VoiceCommandSession,
+        successCue: VoiceCommandFeedback.Cue? = null
     ) {
         val cue = when (result.status) {
-            MediaControlGateway.VoicePlaybackStatus.SUCCESS -> null
+            MediaControlGateway.VoicePlaybackStatus.SUCCESS -> successCue
             MediaControlGateway.VoicePlaybackStatus.NO_MEDIA -> VoiceCommandFeedback.Cue.NO_MEDIA
             else -> VoiceCommandFeedback.Cue.MEDIA_ACTION_UNAVAILABLE
         }
@@ -2194,6 +2206,7 @@ class MainActivity : ComponentActivity() {
     private class VoiceCommandSession(
         val lease: ControlLease,
         val playbackTarget: MediaControlGateway.VoicePlaybackTarget,
+        val volumeTarget: MediaControlGateway.VoicePlaybackTarget,
         val playingAtEntry: MediaControlGateway.VoiceCommandMedia?,
         val assistantId: String?
     ) {

@@ -172,6 +172,32 @@ class RecordingStopCommandGateTest {
         assertNull(gate.expire(20_000L))
     }
 
+    @Test fun volumeCommandsNeedTheCurrentWakeWindowAndCannotReuseAnExpiredOne() {
+        for ((words, command) in mapOf("volume up" to VoiceCommand.VolumeUp,
+            "sound down" to VoiceCommand.VolumeDown)) {
+            val gate = RecordingStopCommandGate()
+            assertNull(gate.acceptCommand(command, words, 0L, 50L))
+            gate.match(Keyword.WAKE, "PANDA NOTES", 100L)
+            val first = gate.afterAudio(false, 8_000, 600L) as Event.CueRequested
+            assertNull(gate.acceptCommand(command, words, first.generation, 700L))
+            assertTrue(gate.finishCue(first.generation, 900L, 80L))
+            assertNull(gate.acceptCommand(command, words, first.generation, 979L))
+            assertNull(gate.acceptCommand(command, words, first.generation - 1L, 1_000L))
+            assertNull(gate.acceptCommand(command, words, first.generation, 15_980L))
+            val expired = gate.expire(15_980L) as Event.Expired
+            assertTrue(gate.finishSuspensionCue(expired.generation, 16_000L, 80L))
+            gate.match(Keyword.WAKE, "TIK TIK NOTES", 16_100L)
+            val current = gate.afterAudio(false, 8_000, 16_600L) as Event.CueRequested
+            assertTrue(gate.finishCue(current.generation, 16_900L, 80L))
+            assertNull(gate.acceptCommand(command, words, first.generation, 17_000L))
+            assertEquals(Event.Stop(words, command, "Local command decoder"),
+                gate.acceptCommand(command, words, current.generation, 17_000L))
+            assertEquals(Phase.STOPPED, gate.phase)
+            assertNull(gate.acceptCommand(command, words, current.generation, 17_001L))
+            assertNull(gate.expire(40_000L))
+        }
+    }
+
     @Test fun recordNeverEndsNoteAndExpiredDecodeCannotGainNewWakeAuthority() {
         val gate = RecordingStopCommandGate()
         gate.match(Keyword.WAKE, "PANDA NOTES", 100L)
@@ -252,6 +278,8 @@ class RecordingStopCommandGateTest {
         assertNull(gate.acceptCommand(VoiceCommand.Rewind(20), "twenty", amount.generation, 2_579L))
         assertNull(gate.acceptCommand(VoiceCommand.Rewind(20), "twenty", wake.generation, 2_600L))
         assertNull(gate.acceptCommand(VoiceCommand.Pause, "eight", amount.generation, 2_600L))
+        assertNull(gate.acceptCommand(VoiceCommand.VolumeUp, "volume up", amount.generation, 2_600L))
+        assertNull(gate.acceptCommand(VoiceCommand.VolumeDown, "sound down", amount.generation, 2_600L))
         assertNull(gate.match(Keyword.WAKE, "PANDA NOTES", 2_650L))
         assertTrue(gate.awaitingRewindDuration)
         assertEquals(amount.generation, gate.generation)
@@ -320,6 +348,30 @@ class RecordingStopCommandGateTest {
         assertTrue(gate.suppressesCueAudio(340_079L))
         assertTrue(gate.acceptsAudio(340_080L))
         assertEquals(Phase.WAITING_WAKE, gate.phase)
+    }
+
+    @Test fun volumeCommandsAreUnclearContinuationRepliesAndCannotExtendTheDeadline() {
+        for ((words, command) in mapOf("sound up" to VoiceCommand.VolumeUp,
+            "volume down" to VoiceCommand.VolumeDown)) {
+            assertEquals(RecordingContinuationReply.UNCLEAR, parseRecordingContinuationReply(words))
+            assertEquals(RecordingContinuationReply.UNCLEAR, parseRecordingContinuationReply("Panda Notes $words"))
+            val gate = RecordingStopCommandGate()
+            val question = gate.requestContinuation(360_000L, 330_000L)!!
+            assertTrue(gate.finishContinuationCue(question.generation, 336_000L, 80L))
+            assertNull(gate.acceptCommand(command, words, question.generation, 337_000L))
+            val retry = gate.acceptContinuationReply(parseRecordingContinuationReply(words), words,
+                question.generation, 337_000L)!!
+            assertEquals(RecordingContinuationReply.UNCLEAR, retry.reply)
+            assertEquals(360_000L, retry.deadlineMs)
+            assertEquals(Phase.CONTINUATION_CUE, gate.phase)
+            assertTrue(gate.finishContinuationCue(retry.generation, 340_000L, 80L))
+            assertNull(gate.acceptCommand(command, words, retry.generation, 341_000L))
+            assertNull(gate.acceptContinuationReply(parseRecordingContinuationReply(words), words,
+                retry.generation, 341_000L))
+            assertEquals(Phase.CONTINUATION_WINDOW, gate.phase)
+            assertTrue(gate.expire(360_000L) is Event.ContinuationTimedOut)
+            assertEquals(Phase.STOPPED, gate.phase)
+        }
     }
 
     @Test fun continuationNativeExitRequiresTheOpenAnswerWindowAndKeepsItsIntent() {

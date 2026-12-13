@@ -17,6 +17,8 @@ internal sealed interface VoiceCommand {
     data object RecordStandalone : VoiceCommand
     data object Pause : VoiceCommand
     data object Play : VoiceCommand
+    data object VolumeUp : VoiceCommand
+    data object VolumeDown : VoiceCommand
     data object Stop : VoiceCommand
     data object ExitHandsFree : VoiceCommand
     data object RequestRewindDuration : VoiceCommand
@@ -52,6 +54,8 @@ internal sealed interface VoiceCommand {
                 "pause", "pause playback", "bus", "bose", "boss", "browse", "puss",
                 "wait", "weight", "way", "eight", "ate", "8" -> Pause
                 "play", "clay", "pray", "prey", "resume", "resume playback" -> Play
+                "sound up", "volume up" -> VolumeUp
+                "sound down", "volume down" -> VolumeDown
                 "record", "record a note", "record note" -> Record
                 "record a standalone note", "record a stand alone note" -> RecordStandalone
                 "stop", "stop recording", "end", "end recording" -> Stop

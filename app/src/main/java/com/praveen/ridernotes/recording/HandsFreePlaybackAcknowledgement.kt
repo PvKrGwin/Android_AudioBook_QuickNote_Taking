@@ -68,6 +68,10 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
             onFinished(VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback command no longer owns control."))
             return
         }
+        if (command == VoiceCommand.VolumeUp || command == VoiceCommand.VolumeDown) {
+            performVolume(command == VoiceCommand.VolumeUp, lease, target, onFinished)
+            return
+        }
         afterTemporaryPause(
             lease, keepPaused = command == VoiceCommand.Pause, target = target,
             afterRecording = afterRecording
@@ -90,6 +94,45 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
                 VoiceCommand.Play -> acknowledgePlay(hold, onFinished)
                 is VoiceCommand.Rewind -> acknowledgeRewind(hold, command.seconds, afterRecording, onFinished)
                 else -> error("Expected a playback command")
+            }
+        }
+    }
+
+    /** A volume command never pauses or resumes a player just to acknowledge it. */
+    private fun performVolume(
+        increase: Boolean,
+        lease: ControlLease,
+        target: VoicePlaybackTarget?,
+        onFinished: (VoicePlaybackResult) -> Unit
+    ) {
+        cancel()
+        if (!ControlOwnership.allows(ControlOwner.HANDS_FREE, ControlAction.PLAYBACK, lease)) return
+        activeLease = lease
+        restoreInterruptedHold = false
+        val selected = target ?: MediaControlGateway.voicePlaybackTarget(context, requireIdentifiedPaused = true)
+        val hold = HandsFreeMediaHold(selected, pauseRequested = false, pauseFailure = null, pauseAcknowledgable = false)
+        activeHold = hold
+        if (CallControlGateway.hasOngoingCall(context) || HandsFreeSession.batteryTooLow(context)) {
+            finish(hold, restore = false) {
+                onFinished(VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Hands-free command interrupted."))
+            }
+            return
+        }
+        MediaControlGateway.adjustPlaybackVolume(context, increase, selected, lease) { result ->
+            if (!owns(hold)) return@adjustPlaybackVolume
+            val cue = when (result.status) {
+                VoicePlaybackStatus.SUCCESS -> VoiceCommandFeedback.volumeCue(increase, result.volumeChanged)
+                VoicePlaybackStatus.NO_MEDIA -> VoiceCommandFeedback.Cue.NO_MEDIA
+                else -> VoiceCommandFeedback.Cue.MEDIA_ACTION_UNAVAILABLE
+            }
+            onFeedback(result.message)
+            // Some players pause on transient focus loss instead of ducking.
+            // Preserve both playing and paused states throughout this command.
+            playCue(hold, cue.resourceId, takeFocus = false) { played ->
+                val reported = if (played) result else result.copy(
+                    message = result.message + " · voice feedback unavailable"
+                )
+                finish(hold, restore = false) { onFinished(reported) }
             }
         }
     }

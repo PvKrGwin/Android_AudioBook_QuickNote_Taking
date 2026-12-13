@@ -3,7 +3,9 @@ package com.praveen.ridernotes.media
 import android.content.ComponentName
 import android.content.Context
 import android.app.Notification
+import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.VolumeProvider
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
@@ -12,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.os.Bundle
+import android.os.Build
 import android.view.KeyEvent
 import android.service.notification.StatusBarNotification
 import com.praveen.ridernotes.call.CallControlGateway
@@ -35,6 +38,8 @@ object MediaControlGateway {
     private const val LINK_GRACE_MS = 12_000L
     private const val HANDS_FREE_LATE_PAUSE_WAIT_MS = 1_000L
     private const val HANDS_FREE_LATE_PAUSE_POLL_MS = 75L
+    private const val VOLUME_CONFIRMATION_TIMEOUT_MS = 1_200L
+    private const val VOLUME_CONFIRMATION_POLL_MS = 75L
     private val lastKnownPlayingAt = ConcurrentHashMap<String, Long>()
     private val linkedPlaybackBySession = ConcurrentHashMap<MediaSession.Token, LinkedPlaybackObservation>()
 
@@ -55,7 +60,8 @@ object MediaControlGateway {
     internal data class VoicePlaybackResult(
         val status: VoicePlaybackStatus,
         val message: String,
-        val canUseDefaultRewind: Boolean = false
+        val canUseDefaultRewind: Boolean = false,
+        val volumeChanged: Boolean? = null
     )
 
     internal sealed interface VoicePlaybackTarget {
@@ -775,9 +781,20 @@ object MediaControlGateway {
         }
     }
 
-    internal fun voicePlaybackTarget(context: Context): VoicePlaybackTarget = try {
+    internal fun voicePlaybackTarget(
+        context: Context,
+        requireIdentifiedPaused: Boolean = false
+    ): VoicePlaybackTarget = try {
         val controller = findControllers(context).asSequence()
-            .filter { isMediaApp(context, it.packageName) && isVoicePlaybackState(it.playbackState) }
+            .filter { controller ->
+                val state = controller.playbackState
+                if (requireIdentifiedPaused) volumeMediaAvailable(
+                    isExternalMedia = isMediaApp(context, controller.packageName),
+                    isPlaying = state?.state == PlaybackState.STATE_PLAYING,
+                    isPaused = state?.state == PlaybackState.STATE_PAUSED,
+                    hasItem = snapshotVoiceMedia(controller).item != null
+                ) else isMediaApp(context, controller.packageName) && isVoicePlaybackState(state)
+            }
             .maxByOrNull(::priority)
         if (controller != null) {
             VoicePlaybackTarget.Available(
@@ -817,6 +834,163 @@ object MediaControlGateway {
             VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback is held for a call")
         } else setPlaying(context, target, playing = true)
     }
+
+    /** Changes the selected output only; never pauses, resumes, or takes audio focus. */
+    internal fun adjustPlaybackVolume(
+        context: Context,
+        increase: Boolean,
+        target: VoicePlaybackTarget = voicePlaybackTarget(context, requireIdentifiedPaused = true),
+        lease: ControlLease? = null,
+        onFinished: (VoicePlaybackResult) -> Unit
+    ) {
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            resumeHandler.post { adjustPlaybackVolume(app, increase, target, lease, onFinished) }
+            return
+        }
+        // A volume command does not supersede a previously scheduled media resume.
+        // Do not use scopedVoicePlayback, which deliberately cancels that resume.
+        val owner = lease ?: ControlOwnership.tryAcquire(ControlOwner.MANUAL, ControlOperation.PLAYBACK)
+        if (owner == null) {
+            onFinished(playbackOwnershipFailure())
+            return
+        }
+        var finished = false
+        fun finish(result: VoicePlaybackResult) {
+            if (finished) return
+            finished = true
+            if (lease == null) {
+                ControlOwnership.markFinishing(owner)
+                ControlOwnership.release(owner)
+            }
+            onFinished(result)
+        }
+        if (lease == null && !ControlOwnership.markActive(owner)) {
+            finish(playbackOwnershipFailure())
+            return
+        }
+
+        var adjustment: MediaVolumeAdjustment? = null
+        val requested = withVoiceVolume(app, target, owner) { controller, manager, volume ->
+            val change = MediaVolumeAdjustment.create(volume, increase)
+                ?: return@withVoiceVolume unsupportedVoiceVolume()
+            adjustment = change
+            try {
+                change.writeIfNeeded { value ->
+                    when (change.output) {
+                        MediaVolumeOutput.LOCAL -> requireNotNull(manager)
+                            .setStreamVolume(AudioManager.STREAM_MUSIC, value, 0)
+                        MediaVolumeOutput.REMOTE -> controller.setVolumeTo(value, 0)
+                    }
+                }
+                // This is request admission only. Report success after readback below.
+                VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
+            } catch (_: SecurityException) {
+                VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Android did not allow the media volume change")
+            }
+        }
+        if (requested.status != VoicePlaybackStatus.SUCCESS) {
+            finish(requested)
+            return
+        }
+        val change = requireNotNull(adjustment)
+        val deadline = SystemClock.elapsedRealtime() + VOLUME_CONFIRMATION_TIMEOUT_MS
+        val confirm = object : Runnable {
+            override fun run() {
+                if (finished) return
+                var waiting = false
+                val result = withVoiceVolume(app, target, owner) { _, _, volume ->
+                    when (change.confirm(volume, SystemClock.elapsedRealtime() >= deadline)) {
+                        MediaVolumeConfirmation.CONFIRMED -> VoicePlaybackResult(
+                            VoicePlaybackStatus.SUCCESS,
+                            if (change.changesVolume) "Media volume ${change.percentage}%" else
+                                "Media volume is already at ${if (increase) "maximum" else "minimum"} (${change.percentage}%)",
+                            volumeChanged = change.changesVolume
+                        )
+                        MediaVolumeConfirmation.WAITING -> {
+                            waiting = true
+                            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
+                        }
+                        MediaVolumeConfirmation.OUTPUT_CHANGED -> VoicePlaybackResult(
+                            VoicePlaybackStatus.FAILED, "Media output changed before volume could be confirmed"
+                        )
+                        MediaVolumeConfirmation.NOT_CONFIRMED -> VoicePlaybackResult(
+                            VoicePlaybackStatus.FAILED, "Media volume change could not be confirmed"
+                        )
+                    }
+                }
+                if (waiting) resumeHandler.postDelayed(this, VOLUME_CONFIRMATION_POLL_MS) else finish(result)
+            }
+        }
+        confirm.run()
+    }
+
+    private fun withVoiceVolume(
+        context: Context,
+        target: VoicePlaybackTarget,
+        lease: ControlLease,
+        action: (MediaController, AudioManager?, MediaVolumeState) -> VoicePlaybackResult
+    ): VoicePlaybackResult {
+        if (!ControlOwnership.allows(lease.owner, ControlAction.PLAYBACK, lease)) return playbackOwnershipFailure()
+        return withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, selected ->
+            if (!volumeMediaAvailable(
+                    isExternalMedia = isMediaApp(context, controller.packageName),
+                    isPlaying = state.state == PlaybackState.STATE_PLAYING,
+                    isPaused = state.state == PlaybackState.STATE_PAUSED,
+                    hasItem = selected.media.item != null
+                )) return@withVoicePlayback noVoiceMedia()
+            val info = controller.playbackInfo ?: return@withVoicePlayback unsupportedVoiceVolume()
+            val manager: AudioManager?
+            val volume = when (info.playbackType) {
+                MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL -> {
+                    manager = context.getSystemService(AudioManager::class.java)
+                        ?: return@withVoicePlayback unsupportedVoiceVolume()
+                    MediaVolumeState(
+                        output = MediaVolumeOutput.LOCAL,
+                        minimum = manager.getStreamMinVolume(AudioManager.STREAM_MUSIC),
+                        maximum = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
+                        current = manager.getStreamVolume(AudioManager.STREAM_MUSIC),
+                        canSetAbsolute = !manager.isVolumeFixed &&
+                            info.volumeControl == VolumeProvider.VOLUME_CONTROL_ABSOLUTE,
+                        routeId = localVolumeRoute(manager, info)
+                    )
+                }
+                MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE -> {
+                    manager = null
+                    MediaVolumeState(
+                        output = MediaVolumeOutput.REMOTE,
+                        minimum = 0,
+                        maximum = info.maxVolume,
+                        current = info.currentVolume,
+                        canSetAbsolute = info.volumeControl == VolumeProvider.VOLUME_CONTROL_ABSOLUTE,
+                        routeId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) info.volumeControlId else null
+                    )
+                }
+                else -> return@withVoicePlayback unsupportedVoiceVolume()
+            }
+            // Recheck after the Android reads, immediately before any mutation or acknowledgement.
+            if (!ControlOwnership.allows(lease.owner, ControlAction.PLAYBACK, lease)) playbackOwnershipFailure()
+            else action(controller, manager, volume)
+        }
+    }
+
+    private fun localVolumeRoute(manager: AudioManager, info: MediaController.PlaybackInfo): String {
+        val selected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { manager.getAudioDevicesForAttributes(info.audioAttributes) }
+                .getOrNull()?.takeIf { it.isNotEmpty() }
+        } else null
+        // Older Android exposes connected outputs, but not the selected media route.
+        // An optional routing query must not turn a usable volume control into an
+        // apparent notification-access failure on an OEM implementation.
+        val outputs = selected ?: runCatching {
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        }.getOrDefault(emptyList())
+        return "${info.audioAttributes}:${outputs.map { it.id }.sorted().joinToString(",")}"
+    }
+
+    private fun unsupportedVoiceVolume() = VoicePlaybackResult(
+        VoicePlaybackStatus.UNSUPPORTED, "This media output does not support volume changes"
+    )
 
     internal fun holdHandsFreeMedia(
         context: Context,

@@ -610,7 +610,8 @@ class VoiceRecordingService : Service() {
                 } else if (capture != null) suspendHandsFreeCommand(capture, lease)
                 else finishHandsFreeCommand(lease)
             }
-            VoiceCommand.Stop, VoiceCommand.Pause, VoiceCommand.Play, is VoiceCommand.Rewind -> {
+            VoiceCommand.Stop, VoiceCommand.Pause, VoiceCommand.Play,
+            VoiceCommand.VolumeUp, VoiceCommand.VolumeDown, is VoiceCommand.Rewind -> {
                 if (!ControlOwnership.promote(lease, ControlOperation.PLAYBACK)) {
                     finishHandsFreeCommand(lease)
                     return
@@ -1024,9 +1025,7 @@ class VoiceRecordingService : Service() {
             }
         }
         fun requestVoiceStop(source: String, words: String, command: VoiceCommand = VoiceCommand.Stop) {
-            if (command != VoiceCommand.Stop && command != VoiceCommand.Pause &&
-                command != VoiceCommand.Play && command != VoiceCommand.ExitHandsFree &&
-                command !is VoiceCommand.Rewind) return
+            if (!isRecordingEndCommand(command)) return
             if (!stopRequested.compareAndSet(false, true)) return
             // Claim Exit before posting. A recording-limit callback already in
             // the main queue may save first, but must still end this session.
