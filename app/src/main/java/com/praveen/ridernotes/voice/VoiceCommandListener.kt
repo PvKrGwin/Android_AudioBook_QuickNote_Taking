@@ -23,7 +23,9 @@ internal sealed interface VoiceCommand {
         private const val PREFIX = "chit chat notes "
         private val addressedPrefixes = listOf("chit chat", "chitchat")
             .flatMap { name -> listOf("notes", "nodes", "nots", "nuts", "note").map { "$name $it " } }.distinct()
+        private val shortBackPrefixes = listOf("chit chat ", "chitchat ")
         private val separators = Regex("[\\p{P}\\s]+")
+        private val signedNumber = Regex("(?:^|\\s)[+\\-−]\\s*\\d")
         private val duration = Regex("(10|20|30|40|50|60|ten|twenty|thirty|forty|fifty|sixty)(?: ?(?:s|secs?|seconds?))?")
         private val spokenSeconds = mapOf(
             "ten" to 10, "twenty" to 20, "thirty" to 30,
@@ -31,17 +33,22 @@ internal sealed interface VoiceCommand {
         )
 
         fun parse(phrase: String?): VoiceCommand? {
-            val words = addressedWords(phrase) ?: return null
+            val words = addressedWords(phrase) ?: return parseShortBack(phrase)
             return when (words) {
                 "pause", "pause playback" -> Pause
                 "play", "resume", "resume playback" -> Play
                 "record", "record a note", "record note" -> Record
                 "record a standalone note", "record a stand alone note" -> RecordStandalone
                 "stop", "stop recording" -> Stop
-                "rewind" -> Rewind(seconds = 10)
-                else -> words.takeIf { it.startsWith("rewind ") }
-                    ?.removePrefix("rewind ")?.let(::parseSeconds)?.let(::Rewind)
+                else -> parseRewindWords(words, "rewind") ?: parseRewindWords(words, "back")
             }
+        }
+
+        /** The shorter address is a dedicated Back shortcut, never a general command prefix. */
+        fun parseShortBack(phrase: String?): Rewind? {
+            val normalized = normalizedWords(phrase) ?: return null
+            val prefix = shortBackPrefixes.firstOrNull { normalized.startsWith(it) } ?: return null
+            return parseRewindWords(normalized.removePrefix(prefix), "back")
         }
 
         /** Inside a confirmed wake window, accept either the bare command or a full addressed phrase. */
@@ -51,9 +58,23 @@ internal sealed interface VoiceCommand {
         }
 
         private fun addressedWords(phrase: String?): String? {
-            val normalized = phrase.orEmpty().lowercase(Locale.ROOT).replace(separators, " ").trim()
+            val normalized = normalizedWords(phrase) ?: return null
             val prefix = addressedPrefixes.firstOrNull { normalized.startsWith(it) } ?: return null
             return normalized.removePrefix(prefix)
+        }
+
+        private fun normalizedWords(phrase: String?): String? {
+            val text = phrase.orEmpty()
+            // Punctuation normalization must not turn a signed amount into a valid positive one.
+            if (signedNumber.containsMatchIn(text)) return null
+            return text.lowercase(Locale.ROOT).replace(separators, " ").trim()
+        }
+
+        private fun parseRewindWords(words: String, verb: String): Rewind? = when {
+            words == verb -> Rewind(seconds = 10)
+            words.startsWith("$verb ") -> words.removePrefix("$verb ")
+                .let(::parseSeconds)?.let(::Rewind)
+            else -> null
         }
 
         private fun parseSeconds(words: String): Int? =

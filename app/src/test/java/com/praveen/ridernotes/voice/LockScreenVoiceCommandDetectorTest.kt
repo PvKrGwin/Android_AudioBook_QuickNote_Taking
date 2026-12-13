@@ -69,10 +69,39 @@ class LockScreenVoiceCommandDetectorTest {
     @Test
     fun bareRewindDefaultsOnlyWithoutCluesOfASpokenDuration() {
         assertEquals(VoiceCommand.Rewind(10), confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind"))
+        assertEquals(VoiceCommand.Rewind(10), confirmedHandsFreeRewind(null, "Chit-Chat Back!"))
+        assertEquals(VoiceCommand.Rewind(10), confirmedHandsFreeRewind(null, "Back"))
+        assertEquals(VoiceCommand.Rewind(10), confirmedHandsFreeRewind(null, "Chit-Chat Nodes back"))
         assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind twenty"))
         assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind seconds"))
         assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind 20"))
+        assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Back 10"))
+        assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Back 20"))
+        assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Back twenty five"))
+        assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Back seconds"))
+        assertNull(confirmedHandsFreeRewind(null, "unrelated speech"))
+        assertNull(confirmedHandsFreeRewind(null, "Please Chit-Chat Back"))
+        assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Back and continue"))
         assertNull(confirmedHandsFreeRewind(null, ""))
+    }
+
+    @Test
+    fun backAcceptsOnlyTheExplicitSupportedAmountConfirmedInTheWholeUtterance() {
+        for (seconds in 10..60 step 10) {
+            assertEquals(VoiceCommand.Rewind(seconds), confirmedHandsFreeRewind(seconds, "Chit-Chat Back $seconds"))
+            assertEquals(VoiceCommand.Rewind(seconds), confirmedHandsFreeRewind(seconds, "Chitchat Back $seconds"))
+            assertEquals(VoiceCommand.Rewind(seconds), confirmedHandsFreeRewind(seconds, "Chit Chat Nuts Back $seconds seconds"))
+            assertEquals(VoiceCommand.Rewind(seconds), confirmedHandsFreeRewind(seconds, "Back $seconds"))
+            assertEquals(VoiceCommand.Rewind(seconds), confirmedHandsFreeRewind(seconds, "Chit-Chat Notes rewind $seconds"))
+        }
+        assertEquals(VoiceCommand.Rewind(20), confirmedHandsFreeRewind(20, "Chit Chat Back twenty"))
+        listOf(
+            "Chit-Chat Back", "Chit-Chat Back 30", "Chit-Chat Back 15", "Chit-Chat Back 0",
+            "Chit-Chat Back 70", "Chit-Chat Back twenty five", "Chit-Chat Back one hundred twenty",
+            "Chit-Chat Back 20 and then play", "Please Chit-Chat Back 20", "arbitrary text twenty"
+        ).forEach { transcript -> assertNull(transcript, confirmedHandsFreeRewind(20, transcript)) }
+        assertNull(confirmedHandsFreeRewind(15, "Chit-Chat Back fifteen"))
+        assertNull(confirmedHandsFreeRewind(10, "Chit-Chat Back"))
     }
 }
 

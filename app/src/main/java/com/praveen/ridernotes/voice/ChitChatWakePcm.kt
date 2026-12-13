@@ -40,15 +40,21 @@ internal class ChitChatWakePcm(
     }
     var decodedFrames = 0L
         private set
+    var lastMatchedKeyword: String? = null
+        private set
     private var closed = false
 
     fun accept(samples: ShortArray, count: Int): Boolean {
+        lastMatchedKeyword = null
         if (closed || count <= 0) return false
         stream.acceptWaveform(FloatArray(count) { samples[it] / 32768f }, 16000)
         while (spotter.isReady(stream)) {
             spotter.decode(stream)
             decodedFrames++
-            if (spotter.getResult(stream).keyword == target.resultKeyword) {
+            val keyword = spotter.getResult(stream).keyword
+            if (keyword == target.resultKeyword ||
+                (target == Target.Wake && keyword == BACK_SHORTCUT_KEYWORD)) {
+                lastMatchedKeyword = keyword
                 spotter.reset(stream)
                 return true
             }
@@ -59,12 +65,17 @@ internal class ChitChatWakePcm(
     fun reset() {
         if (!closed) spotter.reset(stream)
         decodedFrames = 0
+        lastMatchedKeyword = null
     }
 
     override fun close() {
         if (closed) return
         closed = true
         try { stream.release() } finally { spotter.release() }
+    }
+
+    companion object {
+        const val BACK_SHORTCUT_KEYWORD = "chit_chat_back"
     }
 }
 

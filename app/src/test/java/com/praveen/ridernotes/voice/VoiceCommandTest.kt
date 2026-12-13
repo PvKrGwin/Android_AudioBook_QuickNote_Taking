@@ -13,7 +13,8 @@ class VoiceCommandTest {
             "pause" to VoiceCommand.Pause,
             "play" to VoiceCommand.Play,
             "stop" to VoiceCommand.Stop,
-            "rewind" to VoiceCommand.Rewind(10)
+            "rewind" to VoiceCommand.Rewind(10),
+            "back" to VoiceCommand.Rewind(10)
         )
         for (prefix in listOf("Chit-Chat Notes", "chit chat notes", "CHITCHAT NOTES", "Chit-Chat Nodes", "chit chat nuts")) {
             for ((words, command) in commands) {
@@ -55,6 +56,96 @@ class VoiceCommandTest {
     }
 
     @Test
+    fun shortChitChatBackDefaultsToTenAndAcceptsEverySupportedAmount() {
+        val amounts = listOf(
+            10 to "ten", 20 to "twenty", 30 to "thirty",
+            40 to "forty", 50 to "fifty", 60 to "sixty"
+        )
+        for (prefix in listOf("Chit-Chat", "chit chat", "CHITCHAT", "Chit‑Chat")) {
+            assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parse("$prefix Back"))
+            assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parseShortBack("$prefix Back"))
+            for ((seconds, word) in amounts) {
+                for (amount in listOf(seconds.toString(), word)) {
+                    for (unit in listOf("", " seconds", " second", " sec", "s")) {
+                        val phrase = " $prefix, Back $amount$unit! "
+                        assertEquals(phrase, VoiceCommand.Rewind(seconds), VoiceCommand.parse(phrase))
+                        assertEquals(phrase, VoiceCommand.Rewind(seconds), VoiceCommand.parseShortBack(phrase))
+                        assertEquals(phrase, VoiceCommand.Rewind(seconds), VoiceCommand.parseAfterWake(phrase))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun bareBackRequiresWakeAndFullAddressBackAndRewindStayCompatible() {
+        for (command in listOf("Back", "Back 20", "Back twenty", "Back twenty seconds")) {
+            val expected = VoiceCommand.Rewind(if (command == "Back") 10 else 20)
+            assertNull(command, VoiceCommand.parse(command))
+            assertNull(command, VoiceCommand.parseShortBack(command))
+            assertEquals(command, expected, VoiceCommand.parseAfterWake(command))
+            for (prefix in listOf("Chit-Chat Notes", "ChitChat Nodes", "Chit Chat Nuts")) {
+                val phrase = "$prefix $command"
+                assertEquals(phrase, expected, VoiceCommand.parse(phrase))
+                assertEquals(phrase, expected, VoiceCommand.parseAfterWake(phrase))
+                assertNull(phrase, VoiceCommand.parseShortBack(phrase))
+            }
+        }
+        for (seconds in 10..60 step 10) {
+            assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("Chit-Chat Notes Rewind $seconds"))
+            assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parseAfterWake("Rewind $seconds"))
+        }
+    }
+
+    @Test
+    fun shortAddressDoesNotAuthorizeOtherCommands() {
+        for (prefix in listOf("Chit-Chat", "ChitChat", "chit chat")) {
+            for (command in listOf("", "Record", "Record a standalone note", "Pause", "Play", "Stop", "Stop recording", "Rewind", "Rewind 20")) {
+                val phrase = "$prefix $command"
+                assertNull(phrase, VoiceCommand.parse(phrase))
+                assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+                assertNull(phrase, VoiceCommand.parseShortBack(phrase))
+            }
+        }
+    }
+
+    @Test
+    fun malformedBackAmountsNeverFallBackToTenSeconds() {
+        val malformed = listOf(
+            "0", "15", "70", "120", "twenty five", "twenty-one", "twenty ten",
+            "one hundred ten", "twenty point five", "20.5", "20 30", "-20", "+20", "−20",
+            "minus twenty", "seconds", "20 minutes", "20 second seconds",
+            "twenty seconds please", "20 and then stop", "twenty and continue"
+        )
+        for (amount in malformed) {
+            val bare = "Back $amount"
+            assertNull(bare, VoiceCommand.parseAfterWake(bare))
+            for (prefix in listOf("Chit-Chat", "ChitChat", "Chit-Chat Notes")) {
+                val phrase = "$prefix $bare"
+                assertNull(phrase, VoiceCommand.parse(phrase))
+                assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+                assertNull(phrase, VoiceCommand.parseShortBack(phrase))
+            }
+        }
+    }
+
+    @Test
+    fun backShortcutRequiresItsWholeUtteranceAndWordBoundaries() {
+        listOf(
+            "Please Chit-Chat Back 20", "I said Chit-Chat Back", "Chit-Chat Back and stop",
+            "Chit-Chat Back 20 then play", "Chit-Chat Background 20", "Chit-Chat Backward 20",
+            "ChitChatBack 20", "Chit-Chat Back20", "Chit Back 20", "Chat Back 20",
+            "Ganesha Back 20", "Rider Notes Back 20", "Hey Jarvis Back 20", "Notes Back 20",
+            "Back 20 please", "go Back 20", "", "unrelated speech"
+        ).forEach { phrase ->
+            assertNull(phrase, VoiceCommand.parse(phrase))
+            assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+            assertNull(phrase, VoiceCommand.parseShortBack(phrase))
+        }
+        assertNull(VoiceCommand.parseShortBack(null))
+    }
+
+    @Test
     fun acceptsBareOrAddressedCommandsOnlyInsideTheWakeWindow() {
         val commands = listOf(
             "Record" to VoiceCommand.Record,
@@ -62,7 +153,8 @@ class VoiceCommandTest {
             "Pause" to VoiceCommand.Pause,
             "Play" to VoiceCommand.Play,
             "Stop" to VoiceCommand.Stop,
-            "Rewind 20 seconds" to VoiceCommand.Rewind(20)
+            "Rewind 20 seconds" to VoiceCommand.Rewind(20),
+            "Back 20" to VoiceCommand.Rewind(20)
         )
         for ((words, command) in commands) {
             assertNull(words, VoiceCommand.parse(words))

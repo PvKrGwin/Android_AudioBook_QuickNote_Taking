@@ -29,6 +29,7 @@ internal class HandsFreeCommandCapture(
     private val onDiagnostics: (String) -> Unit = {},
     private val onWakeStatus: (String) -> Unit = {}
 ) {
+    private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
@@ -53,46 +54,98 @@ internal class HandsFreeCommandCapture(
     @Volatile private var commandUntil = 0L
     @Volatile private var commandAfter = 0L
     @Volatile private var submitted = false
+    @Volatile private var directBackWindow = false
+    private val windowLock = Any()
+    private var windowGeneration = 0L
+    private var scribProbe: ScribCommandProbe? = null // Main-thread-owned, one per submission.
     private val commandAudio = RecentVoiceSamples(16000 * 4)
+    private val inlineBackAudio = InlineBackCommandCapture()
     private var speechStart = -1L
     private var quiet = 0
     private val expiry = Runnable {
         endWindow()
-        if (!paused.get() && !closed.get()) onWakeStatus("Waiting for “Chit-Chat Notes”.")
+        if (!paused.get() && !closed.get()) onWakeStatus("Waiting for “Chit-Chat Notes” or “Chit-Chat Back”.")
     }
-    private val scribProbe = ScribCommandProbe(context) { text ->
-        scribText = text
-        if (!closed.get() && !paused.get() && submitted && SystemClock.elapsedRealtime() <= commandUntil) {
-            if (text == "Scrib: decoding…") return@ScribCommandProbe
-            val command = VoiceCommand.parseAfterWake(text)
-            endWindow()
-            if (paused.compareAndSet(false, true)) {
-                if (command != null) onResult(LockScreenVoiceCommandDetector.Result.Command(command))
-                else onResult(LockScreenVoiceCommandDetector.Result.Unclear)
-            }
+
+    private fun beginWindow(directBack: Boolean, after: Long, until: Long): Long? =
+        synchronized(windowLock) {
+            if (closed.get() || paused.get() || commandUntil != 0L) return@synchronized null
+            windowGeneration++
+            directBackWindow = directBack
+            commandAfter = after
+            commandUntil = until
+            submitted = false
+            windowGeneration
         }
+
+    private fun isCurrentWindow(generation: Long): Boolean = synchronized(windowLock) {
+        windowGeneration == generation && commandUntil != 0L &&
+            !closed.get() && !paused.get() && SystemClock.elapsedRealtime() <= commandUntil
+    }
+
+    private fun finishCommand(generation: Long, command: VoiceCommand?) {
+        if (!isCurrentWindow(generation) || !paused.compareAndSet(false, true)) return
+        endWindow()
+        if (command != null) onResult(LockScreenVoiceCommandDetector.Result.Command(command))
+        else onResult(LockScreenVoiceCommandDetector.Result.Unclear)
+    }
+
+    private fun submitAudio(samples: FloatArray, directBack: Boolean) {
+        val generation = synchronized(windowLock) {
+            if (closed.get() || paused.get() || submitted || commandUntil == 0L ||
+                directBackWindow != directBack) return
+            submitted = true
+            windowGeneration
+        }
+        postIfOpen {
+            if (!isCurrentWindow(generation) || !submitted) return@postIfOpen
+            // A callback belongs to exactly this window. Closing/recreating the probe also
+            // prevents its old 12-second lease from silently swallowing a later request.
+            scribProbe?.close()
+            val probe = ScribCommandProbe(appContext) { text ->
+                if (!isCurrentWindow(generation) || !submitted) return@ScribCommandProbe
+                scribText = text
+                if (text == "Scrib: decoding…") return@ScribCommandProbe
+                val command = if (directBack) VoiceCommand.parseShortBack(text)
+                    else VoiceCommand.parseAfterWake(text)
+                finishCommand(generation, command)
+            }
+            scribProbe = probe
+            probe.submit(samples)
+        }
+    }
+
+    private fun rejectIncompleteCommand(directBack: Boolean) {
+        val generation = synchronized(windowLock) {
+            if (closed.get() || paused.get() || submitted || commandUntil == 0L ||
+                directBackWindow != directBack) return
+            // Claim completion before posting to the main thread, just as a PCM
+            // submission does. Later chunks cannot queue duplicate failures.
+            submitted = true
+            windowGeneration
+        }
+        postIfOpen { finishCommand(generation, null) }
     }
 
     private fun wake() {
         postIfOpen {
-            if (paused.get() || commandUntil != 0L) return@postIfOpen
             // Do not feed the acknowledgement sound into command recognition.
-            commandAfter = Long.MAX_VALUE
-            commandUntil = SystemClock.elapsedRealtime() + 20000L
-            submitted = false
+            val generation = beginWindow(false, Long.MAX_VALUE, SystemClock.elapsedRealtime() + 20000L)
+                ?: return@postIfOpen
             resetRequested.set(true)
             focusHeld = runCatching { manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
             wakeCueStatus = "Playing wake cue"
             onWakeStatus("Wake detected · playing acknowledgement")
             wakePrompt.playResource(
                 R.raw.cue_hands_free_wake_beep,
-                onFinished = { openCommandWindow("Wake cue playback completed", 80L) },
+                onFinished = { openCommandWindow(generation, "Wake cue playback completed", 80L) },
                 onFailure = {
                     val started = runCatching {
                         tone = ToneGenerator(AudioManager.STREAM_MUSIC, 100)
                         tone?.startTone(ToneGenerator.TONE_PROP_ACK, 300) == true
                     }.getOrDefault(false)
                     openCommandWindow(
+                        generation,
                         if (started) "Fallback tone started" else "Wake cue unavailable",
                         if (started) 350L else 0L
                     )
@@ -101,8 +154,28 @@ internal class HandsFreeCommandCapture(
         }
     }
 
-    private fun openCommandWindow(cue: String, delayMs: Long) {
-        if (closed.get() || paused.get() || commandUntil == 0L) return
+    /** Called on the PCM thread: retain the spoken prefix before posting any UI work. */
+    private fun beginInlineBack() {
+        val now = SystemClock.elapsedRealtime()
+        val generation = beginWindow(true, now, now + 18000L) ?: return
+        if (!inlineBackAudio.begin()) {
+            postIfOpen { finishCommand(generation, null) }
+            return
+        }
+        // No acknowledgement beep or reset here: Back 20 may still be being spoken.
+        wakeCueStatus = "Inline Back shortcut · retaining complete phrase"
+        scribText = "Finishing Chit-Chat Back phrase"
+        postIfOpen {
+            if (!isCurrentWindow(generation)) return@postIfOpen
+            focusHeld = runCatching { manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
+            onWakeStatus("Chit-Chat Back detected · finishing the command.")
+            main.removeCallbacks(expiry)
+            main.postDelayed(expiry, (commandUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        }
+    }
+
+    private fun openCommandWindow(generation: Long, cue: String, delayMs: Long) {
+        if (!isCurrentWindow(generation)) return
         wakeCueStatus = cue
         commandAfter = SystemClock.elapsedRealtime() + delayMs
         commandUntil = commandAfter + 15000L
@@ -114,10 +187,16 @@ internal class HandsFreeCommandCapture(
     }
 
     private fun endWindow() {
-        commandUntil = 0L
-        commandAfter = 0L
+        synchronized(windowLock) {
+            windowGeneration++
+            commandUntil = 0L
+            commandAfter = 0L
+            submitted = false
+            directBackWindow = false
+        }
         wakePrompt.cancel()
-        submitted = false
+        scribProbe?.close()
+        scribProbe = null
         resetRequested.set(true)
         main.removeCallbacks(expiry)
         runCatching { tone?.release() }
@@ -135,9 +214,12 @@ internal class HandsFreeCommandCapture(
             if (speechStart < 0) speechStart = (commandAudio.sampleCount - count - 3200).coerceAtLeast(0)
             quiet = 0
         } else if (speechStart >= 0) quiet += count
-        if (speechStart >= 0 && (quiet >= 8000 || commandAudio.sampleCount - speechStart >= 48000)) {
-            submitted = true
-            scribProbe.submit(commandAudio.since(speechStart))
+        if (speechStart >= 0) {
+            when (commandUtteranceDecision(commandAudio.sampleCount - speechStart, quiet)) {
+                CommandUtteranceDecision.Complete -> submitAudio(commandAudio.since(speechStart), directBack = false)
+                CommandUtteranceDecision.TooLong -> rejectIncompleteCommand(directBack = false)
+                CommandUtteranceDecision.KeepListening -> Unit
+            }
         }
     }
     private var detector: ChitChatWakePcm? = null
@@ -148,7 +230,10 @@ internal class HandsFreeCommandCapture(
         onRoute = { label ->
             microphoneLabel = label
             resetRequested.set(true)
-            postIfOpen { onDiagnostics(label + " · route changed") }
+            postIfOpen {
+                if (directBackWindow) endWindow()
+                onDiagnostics(label + " · route changed")
+            }
         },
         onReady = {
             detector = ChitChatWakePcm(context, wakeOptions.threshold)
@@ -157,7 +242,7 @@ internal class HandsFreeCommandCapture(
         onFailure = { message -> postIfOpen { onFailure(message) } },
         onClosed = {
             main.post { endWindow() }
-            scribProbe.close()
+            inlineBackAudio.close()
             runCatching { detector?.close() }
             main.post(onClosed)
         }
@@ -186,6 +271,7 @@ internal class HandsFreeCommandCapture(
         if (resetRequested.getAndSet(false)) {
             active.reset()
             commandAudio.clear()
+            inlineBackAudio.reset()
             speechStart = -1L
             quiet = 0
             energy = 0.0
@@ -201,15 +287,30 @@ internal class HandsFreeCommandCapture(
         sampleCount += count
         sessionPeak = maxOf(sessionPeak, peak)
         // Report the scores after inference, not before the latest audio chunk.
-        if (commandUntil != 0L) captureCommand(samples, count)
-        else if (active.accept(samples, count)) wake()
+        when {
+            directBackWindow -> {
+                if (!submitted) when (val result = inlineBackAudio.accept(samples, count)) {
+                    is InlineBackCommandCapture.Result.Audio -> submitAudio(result.samples, directBack = true)
+                    InlineBackCommandCapture.Result.TooLong -> rejectIncompleteCommand(directBack = true)
+                    null -> Unit
+                }
+            }
+            commandUntil != 0L -> captureCommand(samples, count)
+            else -> {
+                inlineBackAudio.accept(samples, count)
+                if (active.accept(samples, count)) {
+                    if (active.lastMatchedKeyword == ChitChatWakePcm.BACK_SHORTCUT_KEYWORD) beginInlineBack()
+                    else wake()
+                }
+            }
+        }
         val now = SystemClock.elapsedRealtime()
         if (now - lastDiagnosticAt >= 500L && sampleCount > 0) {
             val rms = sqrt(energy / sampleCount.toDouble()) / 32768.0
             val db = (20 * log10(rms.coerceAtLeast(0.000001))).toInt()
             val info = "$microphoneLabel\nRMS $db dBFS · PCM peak $peak / 32768 · session peak $sessionPeak\n" +
                 "Chit-Chat keyword spotter · decoded frames: ${active.decodedFrames} · threshold: ${active.threshold}\n" +
-                "Mode: ${if (commandUntil == 0L) "Waiting for Chit-Chat Notes" else "Command window"}\nWake cue: $wakeCueStatus\nScrib: $scribText"
+                "Mode: ${if (directBackWindow) "Inline Back phrase" else if (commandUntil == 0L) "Waiting for Chit-Chat Notes / Chit-Chat Back" else "Command window"}\nWake cue: $wakeCueStatus\nScrib: $scribText"
             postIfOpen { if (!paused.get()) onDiagnostics(info) }
             lastDiagnosticAt = now
             energy = 0.0
@@ -221,5 +322,14 @@ internal class HandsFreeCommandCapture(
     private fun postIfOpen(action: () -> Unit) {
         main.post { if (!closed.get()) action() }
     }
+}
+
+internal enum class CommandUtteranceDecision { KeepListening, Complete, TooLong }
+
+/** A time cap is a refusal, never an endpoint that can cut Back 20 into default Back. */
+internal fun commandUtteranceDecision(utteranceSamples: Long, quietSamples: Int): CommandUtteranceDecision = when {
+    quietSamples >= 8_000 -> CommandUtteranceDecision.Complete
+    utteranceSamples >= 48_000 -> CommandUtteranceDecision.TooLong
+    else -> CommandUtteranceDecision.KeepListening
 }
 

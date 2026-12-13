@@ -17,10 +17,37 @@ the alternative `▁NO D ES`; the build checks that the canonical path is presen
 STOP's existing `▁ST O P` sequence is canonical for this model.
 
 In hands-free listening, say the address, wait for the beep, then say Record,
-Play, Pause or Rewind. A full addressed command is also accepted inside the wake
+Play, Pause or Back. A full addressed command is also accepted inside the wake
 window. During a voice recording, say **Chit-Chat Notes Stop** directly; Nodes
 and Nuts work here too. A bare Stop or the address on its own does not stop the
 recording.
+
+## Short Back command
+
+For rewind, **Chit-Chat Back** is a complete shortcut that omits Notes. Say the
+command and its optional number together:
+
+| Say | Result |
+| --- | --- |
+| Chit-Chat Back | Rewind 10 seconds |
+| Chit-Chat Back 20 | Rewind 20 seconds |
+| Chit-Chat Back thirty | Rewind 30 seconds |
+| Chit-Chat Notes, then Back 20 after the wake beep | Rewind 20 seconds |
+
+Supported amounts remain 10, 20, 30, 40, 50 and 60 seconds. Digits and their
+spoken number words are accepted; the word seconds is optional. The usual full
+addresses also accept Back, including Chit-Chat Nodes Back 20 and Chit-Chat Nuts
+Back 20. Existing addressed Rewind commands continue to work. A number on its
+own is not a command, and an invalid or extra duration is rejected rather than
+being reduced to the 10-second default.
+
+The idle local detector recognizes the exact Chit-Chat Back shortcut separately
+from the normal Notes wake phrase. It retains the current utterance and waits
+for its ending, including a following number, before asking Scrib to interpret
+the complete shortcut. It does not insert a wake beep or clear the phrase in
+the middle. Only a complete addressed Back command can trigger this shortcut;
+bare Chit-Chat is not a general wake phrase. Recording Stop keeps its separate
+full addressed local grammar.
 
 ## Direct local recording Stop
 
@@ -58,9 +85,12 @@ recognized the Stop command; the Last voice stop line does.
 
 ## Verification
 
-Unit tests cover all accepted address forms, commands and rewind ranges; strict
-recording Stop parsing; fallback grace, cancellation, availability, cooldown and
-closure. The Android build validates generated keyword tokens and APK packaging.
+Unit tests cover all accepted address forms, commands and rewind ranges; the
+short Back shortcut and optional duration units; strict recording Stop parsing;
+fallback grace, cancellation, availability, cooldown and closure. Shortcut
+capture tests check that a following number stays in the same utterance and
+that the prefix alone cannot trigger an action before the utterance ends.
+The Android build validates generated keyword tokens and APK packaging.
 On-device recognition quality, route noise and response latency still require a
 microphone test. A useful check is to record a short note, say Chit-Chat Nodes
 Stop, then read the Last voice stop line after the note is saved.

@@ -278,8 +278,8 @@ class VoiceRecordingService : Service() {
             },
             onReady = {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
-                    HandsFreeSession.updateMessage("Waiting for “Chit-Chat Notes”.")
-                    updateNotification("Hands-free listening · say “Chit-Chat Notes”")
+                    HandsFreeSession.updateMessage("Say “Chit-Chat Notes” or “Chit-Chat Back 20”.")
+                    updateNotification("Hands-free · Chit-Chat Notes or Chit-Chat Back 20")
                     if (handsFreeReminderPending && capture.pauseForAnnouncement()) announceHandsFreeReminder(capture)
                 }
             },

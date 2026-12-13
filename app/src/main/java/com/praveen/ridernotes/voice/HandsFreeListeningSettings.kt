@@ -50,6 +50,10 @@ internal fun HandsFreeListeningSettings(
             )
             Text("“Chit-Chat Nodes” and “Chit-Chat Nuts” also work, including with Stop.",
                 style = MaterialTheme.typography.bodySmall)
+            Text("For rewind, say “Chit-Chat Back” for 10 seconds, or “Chit-Chat Back 20” for 20 seconds, as one phrase. Choose 10, 20, 30, 40, 50 or 60.",
+                style = MaterialTheme.typography.bodySmall)
+            Text("After the normal wake beep, you can also say “Back 20”. The word “seconds” is optional.",
+                style = MaterialTheme.typography.bodySmall)
             Text("During recording, the local keyword listener handles the full Stop phrase directly. Scrib checks a short utterance only if needed.",
                 style = MaterialTheme.typography.bodySmall)
             Text(

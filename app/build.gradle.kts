@@ -123,6 +123,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             return paths.last().map { it.joinToString(" ") }
         }
         val prefixes = linkedSetOf<String>()
+        val shortPrefixes = linkedSetOf<String>()
         // Encode each spoken word separately so both CHIT and CHAT keep their word boundary.
         // Also cover the joined spelling emitted by some speech recognizers.
         val nameVariants = listOf(listOf("CHIT", "CHAT"), listOf("CHITCHAT"))
@@ -135,6 +136,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                     alternatives.map { tokenPath -> if (prefix.isEmpty()) tokenPath else "$prefix $tokenPath" }
                 }
             }
+            shortPrefixes.addAll(namePaths)
             for (note in noteVariants) {
                 // The pinned model's SentencePiece encoding for NODES is ▁NO DE S;
                 // it ranks after the equally vocabulary-valid ▁NO D ES in this search.
@@ -148,7 +150,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         check(prefixes.isNotEmpty() && listOf("CHIT", "CHAT", "NOTES").all { encodings(it).isNotEmpty() }) {
             "The speech model cannot encode Chit-Chat Notes"
         }
-        fun lines(suffix: String, label: String) = prefixes.map {
+        fun lines(suffix: String, label: String, addresses: Collection<String> = prefixes) = addresses.map {
             if (suffix.isBlank()) "$it @$label" else "$it $suffix @$label"
         }
         fun write(name: String, lines: List<String>) {
@@ -157,12 +159,18 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             }
             folder.resolve(name).writeText(lines.distinct().joinToString("\n", postfix = "\n"))
         }
-        write("chit_chat_wake.txt", lines("", "chit_chat_wake"))
+        // Verified with the pinned model's SentencePiece BPE: BACK is the single token ▁BACK.
+        val back = "▁BACK"
+        check(encodings("BACK", 1).singleOrNull() == back) { "Missing the model's canonical BACK keyword path" }
+        // This is a wake/intent tag only. Capture the complete utterance before deciding
+        // whether Back means the default ten seconds or has a number following it.
+        write("chit_chat_wake.txt", lines("", "chit_chat_wake") + lines(back, "chit_chat_back", shortPrefixes))
         // Retain the established token sequence for STOP and the other command words.
         val stop = "▁ST O P"
         val rewind = "▁RE W IN D"
         write("chit_chat_stop.txt", lines(stop, "chit_chat_notes_stop"))
-        write("chit_chat_rewind.txt", lines(rewind, "rewind"))
+        val backPrefixes = prefixes + shortPrefixes
+        write("chit_chat_rewind.txt", lines(rewind, "rewind") + lines(back, "rewind", backPrefixes))
         val commandLines = mutableListOf<String>()
         for ((suffix, label) in listOf(
             "▁RE C OR D" to "record", stop to "stop", "▁PA U SE" to "pause", "▁PLAY" to "play",
@@ -173,9 +181,12 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             val label = if (duration == 15) "reject" else "rewind_$duration"
             commandLines.addAll(lines("$rewind $word", label))
             commandLines.addAll(lines("$rewind $word ▁SECOND S", label))
+            commandLines.addAll(lines("$back $word", label, backPrefixes))
+            commandLines.addAll(lines("$back $word ▁SECOND S", label, backPrefixes))
         }
         write("chit_chat_commands.txt", commandLines)
         println("Rider Notes: generated ${prefixes.size} Chit-Chat Notes keyword paths")
+        println("Rider Notes: generated ${shortPrefixes.size} short Chit-Chat Back wake paths")
     }
 }
 

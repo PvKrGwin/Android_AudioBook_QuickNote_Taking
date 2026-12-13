@@ -36,7 +36,7 @@ internal fun VoiceCommandSettings(
                 Text("For spoken opening and closing prompts, you can also say “Hey Google, open Rider Notes Voice.”")
                 Text("Say “Chit-Chat Notes” before “Pause,” “Play,” “Record,” or “Stop.”")
                 Text("“Chit-Chat Nodes” and “Chit-Chat Nuts” are also accepted.")
-                Text("“Chit-Chat Notes, Rewind” goes back 10 seconds. Say “Chit-Chat Notes, Rewind 20 seconds” to choose a time from 10 to 60 seconds in steps of ten.")
+                Text("“Chit-Chat Back” goes back 10 seconds. Say “Chit-Chat Back 20” to go back 20 seconds. Choose 10, 20, 30, 40, 50 or 60; the word “seconds” is optional.")
                 Text("During a recording, say “Chit-Chat Notes, Stop” directly. A warning sounds at 36 seconds.")
                 if (microphoneEnabled) {
                     TactileButton(onClick = onListen, enabled = canListen) { Text("Listen for a command") }

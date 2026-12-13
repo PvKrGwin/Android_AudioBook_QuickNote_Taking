@@ -125,8 +125,9 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
         if (found?.keyword == BARE_REWIND) {
             val phraseStart = phraseStart(found)
             val phrase = history.since(phraseStart)
-            // Replay only when a bare rewind matched. The second grammar omits
-            // the bare keyword so it cannot hide a number spoken after it.
+            // Rewind and Back share this default tag. Replay only when the bare
+            // command matched; the second grammar omits both bare forms so they
+            // cannot hide a number spoken after the command.
             replaceStream(spotter.createStream())
             stream.acceptWaveform(phrase, SAMPLE_RATE)
             rewindDeadline = history.sampleCount + REWIND_FOLLOW_UP_SAMPLES
@@ -239,30 +240,16 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
     }
 }
 
-private val rewindDurationWords = mapOf(
-    10 to "TEN", 20 to "TWENTY", 30 to "THIRTY", 40 to "FORTY", 50 to "FIFTY", 60 to "SIXTY"
-)
-private val rewindUnitWords = setOf("SEC", "SECS", "SECOND", "SECONDS")
-private val rewindNumberWords = setOf(
-    "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN",
-    "ELEVEN", "TWELVE", "THIRTEEN", "FOURTEEN", "FIFTEEN", "SIXTEEN", "SEVENTEEN", "EIGHTEEN",
-    "NINETEEN", "TWENTY", "THIRTY", "FORTY", "FIFTY", "SIXTY", "SEVENTY", "EIGHTY", "NINETY",
-    "HUNDRED", "THOUSAND", "HALF", "POINT"
-)
 private val rewindWordPattern = Regex("[A-Z0-9]+")
 
 internal fun confirmedHandsFreeRewind(seconds: Int?, transcript: String): VoiceCommand.Rewind? {
-    val words = rewindWordPattern.findAll(transcript.uppercase(Locale.ROOT)).map { it.value }.toList()
-    if (words.isEmpty()) return null
-    if (seconds == null) {
-        val attemptedDuration = words.any { it in rewindUnitWords || it in rewindNumberWords || it.any(Char::isDigit) }
-        return if (attemptedDuration) null else VoiceCommand.Rewind(10)
-    }
-    val expected = rewindDurationWords[seconds] ?: return null
-    val withoutUnits = words.dropLastWhile { it in rewindUnitWords }
-    val last = withoutUnits.lastOrNull()
-    val previous = withoutUnits.getOrNull(withoutUnits.lastIndex - 1)
-    return if (last == expected && previous !in rewindNumberWords) VoiceCommand.Rewind(seconds) else null
+    // A native keyword match alone is insufficient: validate the entire decoded
+    // command, including bare commands decoded from a bounded replay after a match.
+    val parsed = VoiceCommand.parseAfterWake(transcript) as? VoiceCommand.Rewind ?: return null
+    val finalWord = rewindWordPattern.findAll(transcript.uppercase(Locale.ROOT)).lastOrNull()?.value
+    val usesDefault = finalWord == "REWIND" || finalWord == "BACK"
+    return if (seconds == null) parsed.takeIf { usesDefault && it.seconds == 10 }
+    else parsed.takeIf { !usesDefault && it.seconds == seconds }
 }
 
 internal fun resultForHandsFreeKeyword(
