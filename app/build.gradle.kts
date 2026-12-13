@@ -136,7 +136,12 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                 }
             }
             for (note in noteVariants) {
-                val notePaths = encodings(note, if (note == "NOTES") 2 else 1)
+                // The pinned model's SentencePiece encoding for NODES is ▁NO DE S;
+                // it ranks after the equally vocabulary-valid ▁NO D ES in this search.
+                val notePaths = encodings(note, if (note == "NOTES" || note == "NODES") 2 else 1)
+                if (note == "NODES") check("▁NO DE S" in notePaths) {
+                    "Missing the model's canonical NODES keyword path"
+                }
                 for (namePath in namePaths) for (notePath in notePaths) prefixes.add("$namePath $notePath")
             }
         }

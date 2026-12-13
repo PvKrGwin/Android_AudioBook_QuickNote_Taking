@@ -11,6 +11,11 @@ and rewind keyword grammars. Each word is encoded against the actual model token
 inventory during the build; the two words CHIT and CHAT keep separate word
 boundaries. The prior Ganesha/Rider/Hey Jarvis addresses are not active commands.
 
+The token paths were also checked with the pinned model's actual SentencePiece
+tokenizer. In particular, NODES retains the canonical `▁NO DE S` path as well as
+the alternative `▁NO D ES`; the build checks that the canonical path is present.
+STOP's existing `▁ST O P` sequence is canonical for this model.
+
 In hands-free listening, say the address, wait for the beep, then say Record,
 Play, Pause or Rewind. A full addressed command is also accepted inside the wake
 window. During a voice recording, say **Chit-Chat Notes Stop** directly; Nodes
