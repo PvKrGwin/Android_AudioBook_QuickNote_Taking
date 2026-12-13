@@ -22,7 +22,7 @@ internal sealed interface VoiceCommand {
     companion object {
         private const val PREFIX = "chit chat notes "
         private val addressedPrefixes = listOf("chit chat", "chitchat")
-            .flatMap { name -> listOf("notes", "nots", "nuts", "note").map { "$name $it " } }.distinct()
+            .flatMap { name -> listOf("notes", "nodes", "nots", "nuts", "note").map { "$name $it " } }.distinct()
         private val separators = Regex("[\\p{P}\\s]+")
         private val duration = Regex("(10|20|30|40|50|60|ten|twenty|thirty|forty|fifty|sixty)(?: ?(?:s|secs?|seconds?))?")
         private val spokenSeconds = mapOf(

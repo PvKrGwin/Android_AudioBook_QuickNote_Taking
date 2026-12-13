@@ -35,6 +35,7 @@ internal fun VoiceCommandSettings(
                 Text("With the phone unlocked, say “Hey Google, open Rider Notes” to start listening.")
                 Text("For spoken opening and closing prompts, you can also say “Hey Google, open Rider Notes Voice.”")
                 Text("Say “Chit-Chat Notes” before “Pause,” “Play,” “Record,” or “Stop.”")
+                Text("“Chit-Chat Nodes” and “Chit-Chat Nuts” are also accepted.")
                 Text("“Chit-Chat Notes, Rewind” goes back 10 seconds. Say “Chit-Chat Notes, Rewind 20 seconds” to choose a time from 10 to 60 seconds in steps of ten.")
                 Text("During a recording, say “Chit-Chat Notes, Stop” directly. A warning sounds at 36 seconds.")
                 if (microphoneEnabled) {

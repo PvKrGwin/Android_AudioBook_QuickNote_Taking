@@ -48,6 +48,8 @@ internal fun HandsFreeListeningSettings(
                 "Start before locking the phone. The connected Bluetooth headset mic is preferred; otherwise the phone mic checks for commands on this device. " +
                     "Say “Chit-Chat Notes”, wait for the beep, then say “Record”. Voice stop during recording still uses Chit-Chat Notes Stop."
             )
+            Text("“Chit-Chat Nodes” and “Chit-Chat Nuts” also work, including with Stop.",
+                style = MaterialTheme.typography.bodySmall)
             Text(
                 "Listening ends when you stop the session or the battery drops below 15%. " +
                     "One reminder plays after 30 minutes, once any active command or recording finishes."

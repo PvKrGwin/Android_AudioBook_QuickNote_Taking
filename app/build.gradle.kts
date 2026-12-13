@@ -126,7 +126,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         // Encode each spoken word separately so both CHIT and CHAT keep their word boundary.
         // Also cover the joined spelling emitted by some speech recognizers.
         val nameVariants = listOf(listOf("CHIT", "CHAT"), listOf("CHITCHAT"))
-        val noteVariants = listOf("NOTES", "NOTS", "NUTS", "NOTE")
+        val noteVariants = listOf("NOTES", "NODES", "NOTS", "NUTS", "NOTE")
         for (nameWords in nameVariants) {
             var namePaths = listOf("")
             for (word in nameWords) {

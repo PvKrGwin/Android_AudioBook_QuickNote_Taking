@@ -15,7 +15,7 @@ class VoiceCommandTest {
             "stop" to VoiceCommand.Stop,
             "rewind" to VoiceCommand.Rewind(10)
         )
-        for (prefix in listOf("Chit-Chat Notes", "chit chat notes", "CHITCHAT NOTES")) {
+        for (prefix in listOf("Chit-Chat Notes", "chit chat notes", "CHITCHAT NOTES", "Chit-Chat Nodes", "chit chat nuts")) {
             for ((words, command) in commands) {
                 assertEquals("$prefix $words", command, VoiceCommand.parse(" $prefix, $words! "))
             }
@@ -47,7 +47,7 @@ class VoiceCommandTest {
     @Test
     fun recognizesJoinedSpacedHyphenatedAndNotePronunciationVariants() {
         for (name in listOf("Chit-Chat", "chit chat", "ChitChat", "CHIT‑CHAT")) {
-            for (note in listOf("notes", "nots", "nuts", "note")) {
+            for (note in listOf("notes", "nodes", "nots", "nuts", "note")) {
                 assertEquals(VoiceCommand.Record, VoiceCommand.parse("$name $note record"))
                 assertEquals(VoiceCommand.Stop, VoiceCommand.parse("$name $note stop"))
             }

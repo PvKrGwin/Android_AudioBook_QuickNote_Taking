@@ -7,7 +7,7 @@ import org.junit.Test
 class RecordingStopFallbackTest {
     @Test fun requiresFullAddressedStopPhrase() {
         for (name in listOf("Chit-Chat", "chit chat", "CHITCHAT", "Chit‑Chat")) {
-            for (note in listOf("notes", "nots", "nuts", "note")) {
+            for (note in listOf("notes", "nodes", "nots", "nuts", "note")) {
                 assertTrue("$name $note stop", isHandsFreeStopTranscript("$name $note, Stop!"))
                 assertTrue("$name $note stop recording", isHandsFreeStopTranscript("$name $note stop recording"))
             }
