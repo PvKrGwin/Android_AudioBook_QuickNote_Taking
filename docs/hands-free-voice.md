@@ -138,8 +138,11 @@ STOP's existing `▁ST O P` sequence and PAN's `▁PA N` sequence are canonical 
 this model. PAN also retains the valid alternate path `▁P AN`.
 
 In hands-free listening, say any address, wait for the beep, then say Record,
-Play, Pause or Back. **Bus, Bose, Boss, Browse and Puss** also mean Pause inside
-that window or as part of a complete addressed command. They do not execute as
+Play, Pause, Stop or Back. **Clay, Pray and Prey** also mean Play. **Wait, Weight,
+Way, Eight, Ate, Bus, Bose, Boss, Browse and Puss** also mean Pause inside
+that window or as part of a complete addressed command; the ASR rendering `8`
+is accepted for Eight. Stop maps to Pause when no recording is active. During
+recording, Stop retains its recording-ending meaning. These aliases do not execute as
 bare ambient commands while the app is waiting for a wake phrase. A full
 addressed command is also accepted inside the wake window.
 
@@ -157,14 +160,19 @@ announcement before any requested media action:
 | Command after the wake beep | Media-linked recording | Individual recording |
 | --- | --- | --- |
 | Stop or End | Save, announce ended, then keep the existing automatic media-resume behavior | Save and announce ended; no media action |
-| Pause, Bus, Bose, Boss, Browse or Puss | Save, announce ended, then leave the linked media paused | Save and announce ended; no media action |
-| Play or Resume | Save, announce ended, then play the original linked media item | Save and announce ended; no media action |
-| Back or Rewind | Save, announce ended, rewind the linked item by 10 seconds, then play | Save and announce ended; no media action |
+| Pause or any accepted Pause alias | Save, announce ended, then leave the linked media paused | Save and announce ended; no media action |
+| Play, Resume, Clay, Pray or Prey | Save, announce ended, then play the original linked media item | Save and announce ended; no media action |
+| Back or Rewind without a number | Keep recording while asking for seconds; after the number, save, announce ended, rewind that amount and play | Save and announce ended immediately; no duration question or media action |
 | Back 20, or another supported amount | Save, announce ended, rewind the linked item by that amount, then play | Save and announce ended; no media action |
 
-Back supports 10, 20, 30, 40, 50 and 60, with optional "seconds". Speak the number
-in the same short utterance as Back. The app waits for the full utterance before
-choosing a duration. A changed or unavailable original media item produces the
+Back supports 10, 20, 30, 40, 50 and 60, with optional "seconds". The number can
+be in the same short utterance as Back, or spoken after the **How many seconds?**
+prompt. A bare Back no longer chooses 10 seconds. A media-linked recording continues
+during the duration question; its independent six-minute limit still applies.
+An individual recording ends on Back without asking for an unused media duration.
+During a recording's amount window, explicit Stop or End can still finish the
+note immediately; Pause aliases such as Eight are not treated as amounts.
+A changed or unavailable original media item produces the
 appropriate failure response; it does not select an unrelated item. If the media
 app exposes only its native rewind action, its own rewind interval still applies.
 Record and RecordStandalone are not recording-ending commands.
@@ -209,26 +217,31 @@ delivered. Recording ownership and the two-hour/app-open exit rules still apply.
 
 For rewind, **Panda Back** is a complete shortcut that omits Notes. The same form
 works with Chit-Chat, Tik-Tik and Hey, including the Panda pronunciation aliases
-Ponda, Pound and Pan. Say the
-command and its optional number together:
+Ponda, Pound and Pan. Include the number in the command, or wait for the duration
+question and then say only the number:
 
 | Say | Result |
 | --- | --- |
-| Chit-Chat Back | Rewind 10 seconds |
+| Chit-Chat Back | Ask How many seconds?, then wait for the number |
 | Chit-Chat Back 20 | Rewind 20 seconds |
 | Chit-Chat Back thirty | Rewind 30 seconds |
 | Tik-Tik Back 20 | Rewind 20 seconds |
 | Panda Back forty | Rewind 40 seconds |
 | Pan Back 20 | Rewind 20 seconds |
-| Hey Back | Rewind 10 seconds |
+| Hey Back | Ask How many seconds?, then wait for the number |
 | Chit-Chat Notes, then Back 20 after the wake beep | Rewind 20 seconds |
+| Panda Notes, then Back after the wake beep, then twenty after the question | Rewind 20 seconds |
 
 Supported amounts remain 10, 20, 30, 40, 50 and 60 seconds. Digits and their
 spoken number words are accepted; the word seconds is optional. The usual full
 addresses also accept Back, including Panda Nodes Back 20 and Tik-Tik Nuts
 Back 20. Existing addressed Rewind commands continue to work. A number on its
-own is not a command, and an invalid or extra duration is rejected rather than
-being reduced to the 10-second default.
+own is accepted only in the pending-duration stage. The app holds the same input
+reservation through the spoken question and opens a fresh 15-second window after
+the prompt and its acoustic tail. Say the number without repeating the wake phrase.
+Silence expires that window with **Wake-up suspended**, without rewinding.
+Invalid or extra durations are rejected; Eight/8 is not a supported amount and
+cannot become a Pause action inside this duration stage.
 
 The idle local detector recognizes each exact short Back address separately
 from the normal Notes wake phrase. It retains the current utterance and waits
@@ -236,7 +249,8 @@ for its ending, including a following number, before interpreting the complete
 shortcut locally or using Scrib as a fallback. It does not insert a wake beep or clear the phrase in
 the middle. Only a complete addressed Back command can trigger this shortcut;
 the short family name alone is not a general wake phrase. During recording,
-use the full wake phrase, wait for the beep, then say Back and its number.
+use the full wake phrase, wait for the beep, then say Back and its number, or Back
+alone followed by the number after the question.
 
 ## Playback confirmation and prompt volume
 
@@ -255,14 +269,15 @@ pausing media apps that do not duck for transient announcements. Other cues keep
 their existing temporary pause and same-item restoration behavior. An explicit
 Pause still cancels any older pending automatic resume.
 
-The preferred **media note taking mode started** announcement, `cue_start_media`,
-is the loudness reference and remains byte-identical at -18.01 LUFS. The other
-25 spoken prompts, including Playing, Pause, Back, recording status, retry,
-battery and storage warnings, target -17.01 LUFS: approximately 1 dB above that
-reference. Their measured outputs range from -17.06 to -16.98 LUFS. Nineteen
-clips use ordinary gain adjustment; six need mild peak limiting. All remain
-below -1 dBTP, with no clipped samples and no changes to sample count, rate,
-channels or bit depth.
+All 29 spoken prompts, including **media note taking mode started**, Playing,
+Pause, Back, recording status, retry, battery/storage warnings and the new
+**How many seconds?** question, now target -14.01 LUFS. The existing prompts
+gain 2.95–4.00 LU over the previous assets. A 70 Hz high-pass filter removes low
+rumble and a gentle 2 dB presence lift at 2.8 kHz emphasizes speech clarity.
+Oversampled peak limiting keeps headroom. Measured outputs range from -14.05 to
+-13.97 LUFS, with a maximum true peak of -1.14 dBTP and no clipped samples.
+All original prompts retain their sample count, rate, channels and bit depth;
+the new question is 1.474 seconds long.
 
 Service announcements use the active Bluetooth communication output when
 present and preserve their ordinary media output otherwise. The recording
@@ -272,8 +287,9 @@ separate alarm-volume setting. The app does not change any global volume.
 The bundled assets are packaged directly by Android builds. Reproduce the
 normalization with [normalize_voice_prompts.py](../scripts/normalize_voice_prompts.py),
 which requires FFmpeg and writes to a separate output directory. Its explicit
-speech whitelist, pinned reference hash and fixed target prevent repeated gain
-increases. See [voice-prompt-levels.json](voice-prompt-levels.json) for all
+speech whitelist, fixed loudness target and manifest-verified processed hashes
+prevent cumulative gain or equalization on repeat runs. A second processing pass
+produced identical WAVs and manifest. See [voice-prompt-levels.json](voice-prompt-levels.json) for all
 before/after measurements and hashes. Wake/stop beeps, Bluetooth melodies and
 UI effects are outside the speech-normalization set.
 

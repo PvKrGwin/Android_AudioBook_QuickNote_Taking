@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -17,6 +18,7 @@ internal sealed interface VoiceCommand {
     data object Pause : VoiceCommand
     data object Play : VoiceCommand
     data object Stop : VoiceCommand
+    data object RequestRewindDuration : VoiceCommand
     data class Rewind(val seconds: Int) : VoiceCommand
 
     companion object {
@@ -35,8 +37,9 @@ internal sealed interface VoiceCommand {
 
         private fun parseCommandWords(words: String): VoiceCommand? =
             when (words) {
-                "pause", "pause playback", "bus", "bose", "boss", "browse", "puss" -> Pause
-                "play", "resume", "resume playback" -> Play
+                "pause", "pause playback", "bus", "bose", "boss", "browse", "puss",
+                "wait", "weight", "way", "eight", "ate", "8" -> Pause
+                "play", "clay", "pray", "prey", "resume", "resume playback" -> Play
                 "record", "record a note", "record note" -> Record
                 "record a standalone note", "record a stand alone note" -> RecordStandalone
                 "stop", "stop recording", "end", "end recording" -> Stop
@@ -44,7 +47,7 @@ internal sealed interface VoiceCommand {
             }
 
         /** The shorter address is a dedicated Back shortcut, never a general command prefix. */
-        fun parseShortBack(phrase: String?): Rewind? {
+        fun parseShortBack(phrase: String?): VoiceCommand? {
             val normalized = normalizedWords(phrase) ?: return null
             val prefix = VoiceWakeAddress.shortBackPrefixes.firstOrNull { normalized.startsWith(it) } ?: return null
             return parseRewindWords(normalized.removePrefix(prefix), "back")
@@ -53,6 +56,15 @@ internal sealed interface VoiceCommand {
         /** Inside a confirmed wake window, accept either the bare command or a full addressed phrase. */
         fun parseAfterWake(phrase: String?): VoiceCommand? {
             return parse(phrase) ?: normalizedWords(phrase)?.let(::parseCommandWords)
+        }
+
+        /** A pending Back amount accepts only a complete supported duration. */
+        fun parseRewindDuration(phrase: String?): Rewind? {
+            val words = normalizedWords(phrase) ?: return null
+            parseSeconds(words)?.let { return Rewind(it) }
+            // Repeating "Back twenty" or its address is also safe. Other command
+            // aliases (especially Eight/Wait) never escape this duration stage.
+            return parseAfterWake(phrase) as? Rewind
         }
 
         private fun addressedWords(phrase: String?): String? {
@@ -68,8 +80,8 @@ internal sealed interface VoiceCommand {
             return text.lowercase(Locale.ROOT).replace(separators, " ").trim()
         }
 
-        private fun parseRewindWords(words: String, verb: String): Rewind? = when {
-            words == verb -> Rewind(seconds = 10)
+        private fun parseRewindWords(words: String, verb: String): VoiceCommand? = when {
+            words == verb -> RequestRewindDuration
             words.startsWith("$verb ") -> words.removePrefix("$verb ")
                 .let(::parseSeconds)?.let(::Rewind)
             else -> null
@@ -85,11 +97,13 @@ internal class VoiceCommandListener(private val context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var timeout: Runnable? = null
+    private var silentRetry: Runnable? = null
 
     fun listen(
         onResult: (VoiceCommand?) -> Unit,
         onTimeout: () -> Unit,
-        onFailure: (String) -> Unit
+        onFailure: (String) -> Unit,
+        durationOnly: Boolean = false
     ) {
         cancel()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !isAvailable(context)) {
@@ -103,22 +117,65 @@ internal class VoiceCommandListener(private val context: Context) {
             return
         }
         recognizer = active
+        val deadline = SystemClock.elapsedRealtime() + if (durationOnly) 15_000L else LISTEN_MS
+        var heardSpeech = false
+        val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
 
         fun finish() {
             if (recognizer === active) cancel()
+        }
+
+        fun retrySilentDurationWindow(): Boolean {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (!durationOnly || remaining <= 0L || recognizer !== active) return false
+            silentRetry?.let(handler::removeCallbacks)
+            silentRetry = Runnable {
+                silentRetry = null
+                if (recognizer !== active) return@Runnable
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    finish()
+                    onTimeout()
+                    return@Runnable
+                }
+                heardSpeech = false
+                try {
+                    active.startListening(request)
+                } catch (_: RuntimeException) {
+                    finish()
+                    onFailure("On-device voice commands could not restart.")
+                }
+            }.also { handler.postDelayed(it, minOf(100L, remaining)) }
+            return true
         }
 
         try {
             active.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
                     if (recognizer !== active) return
+                    if (SystemClock.elapsedRealtime() >= deadline) {
+                        finish()
+                        onTimeout()
+                        return
+                    }
                     val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                     finish()
-                    onResult(VoiceCommand.parse(phrase))
+                    onResult(if (durationOnly) VoiceCommand.parseRewindDuration(phrase) else VoiceCommand.parse(phrase))
                 }
 
                 override fun onError(error: Int) {
                     if (recognizer !== active) return
+                    if (SystemClock.elapsedRealtime() >= deadline) {
+                        finish()
+                        onTimeout()
+                        return
+                    }
+                    if ((error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                            (error == SpeechRecognizer.ERROR_NO_MATCH && !heardSpeech)) &&
+                        retrySilentDurationWindow()) return
                     finish()
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH -> onResult(null)
@@ -134,18 +191,13 @@ internal class VoiceCommandListener(private val context: Context) {
                 }
 
                 override fun onReadyForSpeech(params: Bundle?) = Unit
-                override fun onBeginningOfSpeech() = Unit
+                override fun onBeginningOfSpeech() { heardSpeech = true }
                 override fun onRmsChanged(rmsdB: Float) = Unit
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEndOfSpeech() = Unit
                 override fun onPartialResults(partialResults: Bundle?) = Unit
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
             })
-            val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
-                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             active.startListening(request)
             if (recognizer === active) {
                 timeout = Runnable {
@@ -153,7 +205,7 @@ internal class VoiceCommandListener(private val context: Context) {
                         finish()
                         onTimeout()
                     }
-                }.also { handler.postDelayed(it, LISTEN_MS) }
+                }.also { handler.postDelayed(it, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) }
             }
         } catch (_: RuntimeException) {
             finish()
@@ -162,6 +214,8 @@ internal class VoiceCommandListener(private val context: Context) {
     }
 
     fun cancel() {
+        silentRetry?.let(handler::removeCallbacks)
+        silentRetry = null
         timeout?.let(handler::removeCallbacks)
         timeout = null
         val active = recognizer ?: return

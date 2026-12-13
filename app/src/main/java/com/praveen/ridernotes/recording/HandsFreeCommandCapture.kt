@@ -69,6 +69,7 @@ internal class HandsFreeCommandCapture(
     @Volatile private var commandAfter = 0L
     @Volatile private var submitted = false
     @Volatile private var directBackWindow = false
+    @Volatile private var awaitingRewindDuration = false
     private val windowLock = Any()
     private var windowGeneration = 0L
     private var windowLease: ControlLease? = null
@@ -121,6 +122,7 @@ internal class HandsFreeCommandCapture(
             windowGeneration++
             windowLease = lease
             directBackWindow = directBack
+            awaitingRewindDuration = false
             commandAfter = after
             commandUntil = until
             submitted = false
@@ -172,7 +174,11 @@ internal class HandsFreeCommandCapture(
         }.orEmpty()
         val decodeMs = SystemClock.elapsedRealtime() - decodeStartedAt
         if (text.isNotBlank()) localWords = text
-        val command = if (directBack) VoiceCommand.parseShortBack(text) else VoiceCommand.parseAfterWake(text)
+        val command = when {
+            directBack -> VoiceCommand.parseShortBack(text)
+            awaitingRewindDuration -> VoiceCommand.parseRewindDuration(text)
+            else -> VoiceCommand.parseAfterWake(text)
+        }
         localStatus = when {
             command != null -> "Local command accepted · final decode ${decodeMs} ms"
             commandRecognizer != null -> "Local words were not a complete command · trying Scrib fallback"
@@ -205,7 +211,11 @@ internal class HandsFreeCommandCapture(
                 onCommandDecoded(text, "Scrib fallback", SystemClock.elapsedRealtime() - decodeStartedAt)
             }
             onDiagnostics(commandDiagnostics())
-            val command = if (directBack) VoiceCommand.parseShortBack(text) else VoiceCommand.parseAfterWake(text)
+            val command = when {
+                directBack -> VoiceCommand.parseShortBack(text)
+                awaitingRewindDuration -> VoiceCommand.parseRewindDuration(text)
+                else -> VoiceCommand.parseAfterWake(text)
+            }
             finishCommand(generation, command)
         }
         scribProbe = probe
@@ -329,6 +339,7 @@ internal class HandsFreeCommandCapture(
             commandAfter = 0L
             submitted = false
             directBackWindow = false
+            if (releaseLease) awaitingRewindDuration = false
             previous
         }
         wakeCueGate.cancel()
@@ -432,6 +443,7 @@ internal class HandsFreeCommandCapture(
     fun continueListening() {
         if (closed.get() || ControlOwnership.snapshot.lease != null) return
         if (paused.get() && Looper.myLooper() == Looper.getMainLooper()) endWindow()
+        awaitingRewindDuration = false
         resetRequested.set(true)
         paused.set(false)
     }
@@ -441,7 +453,7 @@ internal class HandsFreeCommandCapture(
      * the same input reservation so another loop cannot take control between
      * "please repeat" and the user's next command. No second wake is required.
      */
-    fun retryAfterUnclear(lease: ControlLease): Boolean {
+    fun retryAfterUnclear(lease: ControlLease, durationOnly: Boolean = awaitingRewindDuration): Boolean {
         if (Looper.myLooper() != Looper.getMainLooper()) return false
         val generation = synchronized(windowLock) {
             if (!canRetryHandsFreeCommand(
@@ -452,6 +464,7 @@ internal class HandsFreeCommandCapture(
             windowGeneration++
             windowLease = lease
             directBackWindow = false
+            awaitingRewindDuration = durationOnly
             submitted = false
             commandAfter = SystemClock.elapsedRealtime() + 80L
             commandUntil = commandAfter + 15000L
@@ -467,8 +480,10 @@ internal class HandsFreeCommandCapture(
             endWindow(expectedGeneration = generation)
             return false
         }
-        scribText = "Retry ready · say the command without another wake phrase"
-        onWakeStatus("Please say the command again · no wake phrase needed.")
+        scribText = if (durationOnly) "Back amount ready · say a number without another wake phrase"
+            else "Retry ready · say the command without another wake phrase"
+        onWakeStatus(if (durationOnly) "Say 10, 20, 30, 40, 50 or 60 · no wake phrase needed."
+            else "Please say the command again · no wake phrase needed.")
         onDiagnostics(commandDiagnostics())
         if (isCurrentWindow(generation)) scheduleWindowExpiry(generation)
         return true

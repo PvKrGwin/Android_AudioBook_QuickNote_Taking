@@ -2,7 +2,7 @@ package com.praveen.ridernotes.recording
 
 /**
  * A command is complete after 500 ms of quiet. The 3-second cap rejects an
- * utterance instead of turning a partial Back into the default 10-second action.
+ * utterance instead of treating a partial Back amount as a complete command.
  * After rejection, drain the rest of that utterance before accepting new speech.
  */
 internal class RecordingCommandUtterance {

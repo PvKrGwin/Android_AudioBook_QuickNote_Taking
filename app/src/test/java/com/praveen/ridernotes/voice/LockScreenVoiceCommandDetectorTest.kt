@@ -36,9 +36,9 @@ class LockScreenVoiceCommandDetectorTest {
         assertEquals(Result.Unclear, resultForHandsFreeKeyword("rewind") { null })
         val bareRewind = resultForHandsFreeKeyword("rewind") { seconds ->
             assertNull(seconds)
-            VoiceCommand.Rewind(10)
+            VoiceCommand.RequestRewindDuration
         }
-        assertEquals(Result.Command(VoiceCommand.Rewind(10)), bareRewind)
+        assertEquals(Result.Command(VoiceCommand.RequestRewindDuration), bareRewind)
     }
 
     @Test
@@ -67,11 +67,11 @@ class LockScreenVoiceCommandDetectorTest {
     }
 
     @Test
-    fun bareRewindDefaultsOnlyWithoutCluesOfASpokenDuration() {
-        assertEquals(VoiceCommand.Rewind(10), confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind"))
-        assertEquals(VoiceCommand.Rewind(10), confirmedHandsFreeRewind(null, "Chit-Chat Back!"))
-        assertEquals(VoiceCommand.Rewind(10), confirmedHandsFreeRewind(null, "Back"))
-        assertEquals(VoiceCommand.Rewind(10), confirmedHandsFreeRewind(null, "Chit-Chat Nodes back"))
+    fun bareRewindRequestsAnAmountOnlyWithoutCluesOfASpokenDuration() {
+        assertEquals(VoiceCommand.RequestRewindDuration, confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind"))
+        assertEquals(VoiceCommand.RequestRewindDuration, confirmedHandsFreeRewind(null, "Chit-Chat Back!"))
+        assertEquals(VoiceCommand.RequestRewindDuration, confirmedHandsFreeRewind(null, "Back"))
+        assertEquals(VoiceCommand.RequestRewindDuration, confirmedHandsFreeRewind(null, "Chit-Chat Nodes back"))
         assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind twenty"))
         assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind seconds"))
         assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind 20"))

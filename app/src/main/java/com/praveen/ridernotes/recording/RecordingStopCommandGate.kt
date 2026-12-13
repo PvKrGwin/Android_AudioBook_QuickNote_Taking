@@ -13,6 +13,7 @@ internal class RecordingStopCommandGate {
     sealed interface Event {
         data class WakeDetected(val generation: Long, val words: String) : Event
         data class CueRequested(val generation: Long, val words: String) : Event
+        data class RewindAmountRequested(val generation: Long, val words: String) : Event
         data class Stop(
             val words: String,
             val command: VoiceCommand = VoiceCommand.Stop,
@@ -24,6 +25,8 @@ internal class RecordingStopCommandGate {
     var phase: Phase = Phase.WAITING_WAKE
         private set
     var generation: Long = 0L
+        private set
+    var awaitingRewindDuration: Boolean = false
         private set
     private var wakeWords = ""
     private var wakeAtMs = 0L
@@ -54,6 +57,7 @@ internal class RecordingStopCommandGate {
         val suspensionExpired = phase == Phase.SUSPENSION_CUE && nowMs - suspensionAtMs >= MAX_CUE_HOLD_MS
         if (!commandExpired && !cueExpired && !suspensionExpired) return null
         generation++
+        awaitingRewindDuration = false
         if (commandExpired) {
             phase = Phase.SUSPENSION_CUE
             suspensionAtMs = nowMs
@@ -70,6 +74,7 @@ internal class RecordingStopCommandGate {
         if (keyword == Keyword.WAKE) {
             generation++
             phase = Phase.WAITING_CUE
+            awaitingRewindDuration = false
             wakeWords = words
             wakeAtMs = nowMs
             quietSamples = 0
@@ -89,10 +94,24 @@ internal class RecordingStopCommandGate {
         words: String,
         expectedGeneration: Long,
         nowMs: Long
-    ): Event.Stop? {
-        if (!isRecordingEndCommand(command) || bareCommandGeneration(nowMs) != expectedGeneration) return null
+    ): Event? {
+        if (bareCommandGeneration(nowMs) != expectedGeneration) return null
+        if (awaitingRewindDuration && command !is VoiceCommand.Rewind && command != VoiceCommand.Stop) return null
+        if (command == VoiceCommand.RequestRewindDuration) return requestRewindDuration(words, nowMs)
+        if (!isRecordingEndCommand(command)) return null
         phase = Phase.STOPPED
         return Event.Stop(words, command, "Local command decoder")
+    }
+
+    /** Hold this recording open while its Back amount is requested. */
+    fun requestRewindDuration(words: String, nowMs: Long): Event.RewindAmountRequested? {
+        if (!acceptsAudio(nowMs)) return null
+        generation++
+        awaitingRewindDuration = true
+        phase = Phase.CUE_PLAYING
+        cueAtMs = nowMs
+        quietSamples = 0
+        return Event.RewindAmountRequested(generation, words)
     }
 
     /** Decode first, then consider the speech boundary so a one-shot Stop wins. */
@@ -128,6 +147,7 @@ internal class RecordingStopCommandGate {
 
     fun close() {
         generation++
+        awaitingRewindDuration = false
         phase = Phase.CLOSED
     }
 

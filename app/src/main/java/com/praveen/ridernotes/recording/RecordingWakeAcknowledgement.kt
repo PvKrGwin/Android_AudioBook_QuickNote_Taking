@@ -25,6 +25,15 @@ internal class RecordingWakeAcknowledgement(context: Context) {
         "Recording wake cue", ToneGenerator.TONE_PROP_ACK, isCurrent, onReady
     )
 
+    fun playRewindAmount(
+        generation: Long,
+        isCurrent: () -> Boolean,
+        onReady: (tailMs: Long, diagnostic: String) -> Unit
+    ) = playCue(
+        generation, R.raw.cue_hands_free_rewind_amount, 4_500L,
+        "Recording Back amount cue", ToneGenerator.TONE_PROP_ACK, isCurrent, onReady
+    )
+
     fun playSuspended(
         generation: Long,
         isCurrent: () -> Boolean,

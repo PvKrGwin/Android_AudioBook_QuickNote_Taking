@@ -166,4 +166,45 @@ class RecordingStopCommandGateTest {
         assertNull(gate.expire(15_980L))
         assertFalse(gate.finishSuspensionCue(gate.generation, 16_000L, 0L))
     }
+
+    @Test fun backKeepsRecordingOpenThroughAmountCueAndFreshWindow() {
+        val gate = RecordingStopCommandGate()
+        gate.match(Keyword.WAKE, "PANDA NOTES", 100L)
+        val wake = gate.afterAudio(false, 8_000, 600L) as Event.CueRequested
+        gate.finishCue(wake.generation, 900L, 80L)
+        val amount = gate.acceptCommand(VoiceCommand.RequestRewindDuration, "back",
+            wake.generation, 1_100L) as Event.RewindAmountRequested
+        assertTrue(gate.awaitingRewindDuration)
+        assertEquals(Phase.CUE_PLAYING, gate.phase)
+        assertTrue(amount.generation > wake.generation)
+        assertTrue(gate.suppressesCueAudio(1_200L))
+        assertNull(gate.bareCommandGeneration(1_200L))
+        assertFalse(gate.finishCue(wake.generation, 1_300L, 0L))
+        assertTrue(gate.finishCue(amount.generation, 2_500L, 80L))
+        assertNull(gate.acceptCommand(VoiceCommand.Rewind(20), "twenty", amount.generation, 2_579L))
+        assertNull(gate.acceptCommand(VoiceCommand.Rewind(20), "twenty", wake.generation, 2_600L))
+        assertNull(gate.acceptCommand(VoiceCommand.Pause, "eight", amount.generation, 2_600L))
+        assertEquals(Phase.COMMAND_WINDOW, gate.phase)
+        assertEquals(Event.Stop("twenty", VoiceCommand.Rewind(20), "Local command decoder"),
+            gate.acceptCommand(VoiceCommand.Rewind(20), "twenty", amount.generation, 2_700L))
+        assertEquals(Phase.STOPPED, gate.phase)
+    }
+
+    @Test fun missingBackAmountSuspendsWithoutEndingOrDefaultRewind() {
+        val gate = RecordingStopCommandGate()
+        val amount = gate.requestRewindDuration("Panda Back", 100L)!!
+        assertTrue(gate.finishCue(amount.generation, 1_500L, 80L))
+        assertNull(gate.expire(16_579L))
+        val expired = gate.expire(16_580L) as Event.Expired
+        assertTrue(expired.announceSuspended)
+        assertFalse(gate.awaitingRewindDuration)
+        assertEquals(Phase.SUSPENSION_CUE, gate.phase)
+        assertNull(gate.acceptCommand(VoiceCommand.Rewind(10), "ten", amount.generation, 16_600L))
+        assertTrue(gate.finishSuspensionCue(expired.generation, 18_000L, 80L))
+        assertEquals(Phase.WAITING_WAKE, gate.phase)
+        assertNull(gate.bareCommandGeneration(18_100L))
+        gate.close()
+        assertNull(gate.requestRewindDuration("Panda Back", 18_200L))
+        assertFalse(gate.finishCue(amount.generation, 18_200L, 0L))
+    }
 }

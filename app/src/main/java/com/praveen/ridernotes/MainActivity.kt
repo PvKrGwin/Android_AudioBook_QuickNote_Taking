@@ -1079,25 +1079,35 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onTimeout = {
-                if (canContinueVoiceCommand(session)) completeVoiceCommand("No voice command heard.")
+                if (canContinueVoiceCommand(session)) {
+                    if (session.awaitingRewindDuration) {
+                        completeVoiceCommand("Wake-up suspended. No rewind duration received.", VoiceCommandFeedback.Cue.WAKE_SUSPENDED)
+                    } else completeVoiceCommand("No voice command heard.")
+                }
             },
             onFailure = { message ->
                 if (canContinueVoiceCommand(session)) completeVoiceCommand(message)
-            }
+            },
+            durationOnly = session.awaitingRewindDuration
         )
     }
 
     private fun handleVoiceCommand(command: VoiceCommand?, session: VoiceCommandSession) {
         if (command == null) {
-            val message = "Command not clear. Please repeat the command again."
+            val message = if (session.awaitingRewindDuration) {
+                "Say 10, 20, 30, 40, 50 or 60. You do not need to say the wake phrase again."
+            } else "Command not clear. Please repeat the command again."
             if (session.retryAvailable) {
                 session.retryAvailable = false
                 voiceCommandMessage.value = message
-                playVoiceFeedback(VoiceCommandFeedback.Cue.UNCLEAR) {
+                val cue = if (session.awaitingRewindDuration) VoiceCommandFeedback.Cue.REWIND_AMOUNT else VoiceCommandFeedback.Cue.UNCLEAR
+                playVoiceFeedback(cue) {
                     if (canContinueVoiceCommand(session)) {
-                        voiceCommandHandler.post { listenInVoiceCommandSession(session) }
+                        voiceCommandHandler.postDelayed({ listenInVoiceCommandSession(session) }, 80L)
                     }
                 }
+            } else if (session.awaitingRewindDuration) {
+                completeVoiceCommand("Wake-up suspended. No valid rewind duration received.", VoiceCommandFeedback.Cue.WAKE_SUSPENDED)
             } else {
                 completeVoiceCommand(message, VoiceCommandFeedback.Cue.UNCLEAR)
             }
@@ -1108,7 +1118,8 @@ class MainActivity : ComponentActivity() {
 
     private fun executeVoiceCommand(command: VoiceCommand, session: VoiceCommandSession) {
         if (!canContinueVoiceCommand(session)) return
-        if (command == VoiceCommand.Pause || command == VoiceCommand.Play || command is VoiceCommand.Rewind) {
+        if (command == VoiceCommand.Pause || command == VoiceCommand.Stop ||
+            command == VoiceCommand.Play || command is VoiceCommand.Rewind) {
             if (!ControlOwnership.promote(session.lease, ControlOperation.PLAYBACK)) return
             ControlOwnership.markActive(session.lease)
         }
@@ -1127,15 +1138,23 @@ class MainActivity : ComponentActivity() {
                 assistantRecordingSessionId = session.assistantId.takeIf { voiceRecordingActive.value }
                 voiceCommandMessage.value = result.takeUnless { voiceRecordingActive.value }
             }
-            VoiceCommand.Pause -> completeVoicePlaybackCommand(
+            VoiceCommand.Pause, VoiceCommand.Stop -> completeVoicePlaybackCommand(
                 MediaControlGateway.pausePlayback(this, session.playbackTarget, lease = session.lease), session
             )
             VoiceCommand.Play -> completeVoicePlaybackCommand(
                 MediaControlGateway.resumePlayback(this, session.playbackTarget, lease = session.lease), session
             )
-            VoiceCommand.Stop -> completeVoiceCommand(
-                "No recording is active.", VoiceCommandFeedback.Cue.NO_RECORDING
-            )
+            VoiceCommand.RequestRewindDuration -> {
+                session.awaitingRewindDuration = true
+                session.retryAvailable = true
+                voiceCommandMessage.value = "How many seconds? Say 10, 20, 30, 40, 50 or 60."
+                playVoiceFeedback(VoiceCommandFeedback.Cue.REWIND_AMOUNT) {
+                    if (canContinueVoiceCommand(session)) {
+                        // Keep the reservation through the prompt and its acoustic tail.
+                        voiceCommandHandler.postDelayed({ listenInVoiceCommandSession(session) }, 80L)
+                    }
+                }
+            }
             is VoiceCommand.Rewind -> completeVoicePlaybackCommand(
                 MediaControlGateway.rewindPlayback(this, command.seconds, session.playbackTarget, lease = session.lease), session
             )
@@ -2173,6 +2192,7 @@ class MainActivity : ComponentActivity() {
         val assistantId: String?
     ) {
         var retryAvailable = true
+        var awaitingRewindDuration = false
     }
 
     private data class CloudResolutionFailure(

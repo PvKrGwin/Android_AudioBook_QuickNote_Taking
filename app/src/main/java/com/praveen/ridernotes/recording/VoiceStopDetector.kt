@@ -14,7 +14,10 @@ import com.praveen.ridernotes.voice.WakeListeningPreferences
  * completed acknowledgement. It waits for the full utterance before accepting
  * Play/Pause/Back, including a Back amount. Neither path opens a second microphone.
  */
-internal class VoiceStopDetector(context: Context) : AutoCloseable {
+internal class VoiceStopDetector(
+    context: Context,
+    private val linkedMedia: Boolean = true
+) : AutoCloseable {
     private val detector = ChitChatWakePcm(
         context,
         threshold = WakeListeningPreferences.read(context).threshold,
@@ -23,6 +26,7 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
     private var closed = false
     private val gate = RecordingStopCommandGate()
     private var resetPending = false
+    private var pendingRewindRequest: Pair<Long, String>? = null
     private var commandStatus = "Local recording command decoder ready"
     private var finalCommandWords = "No recording command words decoded yet"
     private var commandRecognizer: CommandWindowPcm? = runCatching { CommandWindowPcm(context) }
@@ -35,6 +39,7 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
     val decodedFrames: Long get() = synchronized(this) { detector.decodedFrames }
     val phase: RecordingStopCommandGate.Phase get() = synchronized(this) { gate.phase }
     val generation: Long get() = synchronized(this) { gate.generation }
+    val awaitingRewindDuration: Boolean get() = synchronized(this) { gate.awaitingRewindDuration }
     val lastCommandWords: String get() = synchronized(this) { finalCommandWords }
     val commandDiagnostics: String get() = synchronized(this) {
         "Local recording command words: $finalCommandWords\n$commandStatus"
@@ -49,6 +54,13 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
             resetCommandCapture()
             resetPending = false
             return it
+        }
+        pendingRewindRequest?.let { (expected, words) ->
+            pendingRewindRequest = null
+            if (gate.generation == expected) gate.requestRewindDuration(words, now)?.let {
+                resetPending = true
+                return it
+            }
         }
         if (!gate.acceptsAudio(now)) return null
         if (resetPending) {
@@ -80,7 +92,7 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
         count: Int,
         speech: Boolean,
         nowMs: Long
-    ): RecordingStopCommandGate.Event.Stop? {
+    ): RecordingStopCommandGate.Event? {
         val generation = gate.bareCommandGeneration(nowMs) ?: return null
         if (generation != commandGeneration) resetCommandCapture(generation)
         val recognizer = commandRecognizer ?: return null
@@ -92,7 +104,12 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
                 val text = runCatching { recognizer.finish().trim() }
                     .onFailure(::disableCommandRecognizer).getOrNull() ?: return null
                 if (text.isNotBlank()) finalCommandWords = text
-                val command = VoiceCommand.parseAfterWake(text)?.takeIf(::isRecordingEndCommand)
+                val decodedCommand = if (gate.awaitingRewindDuration) {
+                    VoiceCommand.parseRewindDuration(text) ?: VoiceCommand.parseAfterWake(text)?.takeIf { it == VoiceCommand.Stop }
+                } else VoiceCommand.parseAfterWake(text)?.takeIf {
+                        isRecordingEndCommand(it) || it == VoiceCommand.RequestRewindDuration
+                    }
+                val command = decodedCommand?.let { recordingCommandForMediaContext(it, linkedMedia) }
                 val completedAtMs = SystemClock.elapsedRealtime()
                 val windowStillOpen = gate.bareCommandGeneration(completedAtMs) == generation
                 val event = command?.let {
@@ -136,6 +153,13 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
     }
 
     @Synchronized
+    fun queueRewindDuration(words: String): Boolean {
+        if (closed || !gate.acceptsAudio(SystemClock.elapsedRealtime())) return false
+        pendingRewindRequest = gate.generation to words
+        return true
+    }
+
+    @Synchronized
     fun isCurrentCue(generation: Long): Boolean = !closed && gate.isCurrentCue(generation)
 
     @Synchronized
@@ -169,6 +193,7 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
     override fun close() {
         if (closed) return
         closed = true
+        pendingRewindRequest = null
         gate.close()
         try {
             commandRecognizer?.close()

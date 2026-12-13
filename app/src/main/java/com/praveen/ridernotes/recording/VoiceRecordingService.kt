@@ -592,18 +592,19 @@ class VoiceRecordingService : Service() {
                         lease = lease, topic = false, useVoiceControl = true, assistantSessionId = null)
                 }
             }
-            VoiceCommand.Stop -> {
-                HandsFreeSession.updateMessage("No recording is active.")
-                announceHandsFreeCue(VoiceCommandFeedback.Cue.NO_RECORDING, lease)
+            VoiceCommand.RequestRewindDuration -> {
+                HandsFreeSession.updateMessage("Back · how many seconds?")
+                announceHandsFreeCue(VoiceCommandFeedback.Cue.REWIND_AMOUNT, lease,
+                    retryCapture = handsFreeCapture)
             }
-            VoiceCommand.Pause, VoiceCommand.Play, is VoiceCommand.Rewind -> {
+            VoiceCommand.Stop, VoiceCommand.Pause, VoiceCommand.Play, is VoiceCommand.Rewind -> {
                 if (!ControlOwnership.promote(lease, ControlOperation.PLAYBACK)) {
                     finishHandsFreeCommand(lease)
                     return
                 }
                 ControlOwnership.markActive(lease)
                 try {
-                    handsFreePlayback.perform(command, lease) { result ->
+                    handsFreePlayback.perform(if (command == VoiceCommand.Stop) VoiceCommand.Pause else command, lease) { result ->
                         if (handsFreeCommandLease == lease && ControlOwnership.isCurrent(lease)) {
                             HandsFreeSession.updateMessage(result.message)
                         }
@@ -625,7 +626,9 @@ class VoiceRecordingService : Service() {
         fun completeCue() {
             if (handsFreeCommandLease != lease) return
             if (retryCapture != null && handsFreeCapture === retryCapture &&
-                canHandleHandsFreeCommand() && retryCapture.retryAfterUnclear(lease)) {
+                canHandleHandsFreeCommand() && (if (cue == VoiceCommandFeedback.Cue.REWIND_AMOUNT)
+                        retryCapture.retryAfterUnclear(lease, durationOnly = true)
+                    else retryCapture.retryAfterUnclear(lease))) {
                 // The capture adopted the same reservation. Do not release it
                 // between the retry prompt and the next bare command.
                 handsFreeCommandLease = null
@@ -786,7 +789,8 @@ class VoiceRecordingService : Service() {
             return
         }
         if (voiceControlled) {
-            voiceStopDetector = runCatching { VoiceStopDetector(this) }.getOrElse { error ->
+            voiceStopDetector = runCatching { VoiceStopDetector(this,
+                linkedMedia = !topicOnly && MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false) }.getOrElse { error ->
                 val message = "Offline voice stop could not start. Use Rider Record for a standard note."
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
                 failRecordingStart("$message ${error.javaClass.simpleName}")
@@ -958,6 +962,7 @@ class VoiceRecordingService : Service() {
     private fun startVoiceRecorder(file: File, lease: ControlLease) {
         val preferredInput = prepareBluetoothInput()
         val detector = checkNotNull(voiceStopDetector)
+        val linkedMedia = !topicOnly && MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false
         val detectorFinished = AtomicBoolean(false)
         val stopRequested = AtomicBoolean(false)
         val localStatus = AtomicReference("Recording · local wake and end-command listener ready · threshold: ${detector.threshold}")
@@ -992,13 +997,22 @@ class VoiceRecordingService : Service() {
         }
         val fallback = if (handsFreeRecording) RecordingStopFallback(
             this,
-            onMatch = { command, words -> requestVoiceStop("Scrib fallback", words, command) },
+            onMatch = { command, words ->
+                val resolved = recordingCommandForMediaContext(command, linkedMedia)
+                if (resolved == VoiceCommand.RequestRewindDuration) {
+                    if (!detector.queueRewindDuration(words)) {
+                        fallbackStatus.set("Back amount question unavailable · say your full wake phrase plus Back 20 or Stop, or tap Stop and save.")
+                        publishStopDiagnostics()
+                    }
+                } else requestVoiceStop("Scrib fallback", words, resolved)
+            },
             onDiagnostic = { details ->
                 fallbackStatus.set(details)
                 publishStopDiagnostics()
             },
             primaryAvailable = { !detectorFinished.get() },
             commandWindowGeneration = { detector.bareCommandGeneration() },
+            awaitingRewindDuration = { detector.awaitingRewindDuration },
             acceptsResult = { detectorFinished.get() || detector.acceptsFallbackResult() }
         ) else null
         handsFreeStopFallback = fallback
@@ -1041,6 +1055,29 @@ class VoiceRecordingService : Service() {
                                                     localStatus.set("Recording · say Stop, End, Pause, Play or Back within 15 seconds\n$details")
                                                     HandsFreeSession.updateMessage("Recording · say Stop, End, Pause, Play or Back; no wake phrase needed.")
                                                     updateNotification("Recording · say Stop, Pause, Play or Back")
+                                                    publishStopDiagnostics()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                is RecordingStopCommandGate.Event.RewindAmountRequested -> {
+                                    // A duration question opens a new generation. Remove old
+                                    // local/fallback audio before the prompt can reach the mic.
+                                    fallback?.discardForTimeout()
+                                    handler.post {
+                                        fun currentAmountCue(): Boolean = isCurrentRecording(lease) &&
+                                            voiceStopDetector === detector && recordingStarted && !stopping &&
+                                            !stopRequested.get() && detector.isCurrentCue(event.generation)
+                                        if (currentAmountCue()) {
+                                            HandsFreeSession.recordCommandWords(event.words, "Back amount request")
+                                            HandsFreeSession.updateMessage("Recording continues · how many seconds back?")
+                                            updateNotification("Recording · Back amount requested")
+                                            recordingWakeCue.playRewindAmount(event.generation, ::currentAmountCue) { tailMs, details ->
+                                                if (currentAmountCue() && detector.finishWakeCue(event.generation, tailMs)) {
+                                                    localStatus.set("Recording · say 10, 20, 30, 40, 50 or 60 within 15 seconds\n$details")
+                                                    HandsFreeSession.updateMessage("Say 10, 20, 30, 40, 50 or 60 · recording continues until the amount is recognized.")
+                                                    updateNotification("Recording · say the Back amount")
                                                     publishStopDiagnostics()
                                                 }
                                             }
@@ -1119,7 +1156,9 @@ class VoiceRecordingService : Service() {
                                 RecordingStopCommandGate.Phase.WAITING_CUE -> "wake detected · finishing phrase"
                                 RecordingStopCommandGate.Phase.CUE_PLAYING -> "playing wake acknowledgement"
                                 RecordingStopCommandGate.Phase.SUSPENSION_CUE -> "playing wake-up suspended announcement"
-                                RecordingStopCommandGate.Phase.COMMAND_WINDOW -> "listening for Stop, End, Pause, Play or Back"
+                                RecordingStopCommandGate.Phase.COMMAND_WINDOW -> if (detector.awaitingRewindDuration)
+                                    "listening for Back amount: 10, 20, 30, 40, 50 or 60"
+                                    else "listening for Stop, End, Pause, Play or Back"
                                 else -> "stopping"
                             }
                             localStatus.set("Recording · $listening\n" +

@@ -41,8 +41,9 @@ internal fun VoiceCommandSettings(
                 Text("With the phone unlocked, say “Hey Google, open Rider Notes” to start listening.")
                 Text("For spoken opening and closing prompts, you can also say “Hey Google, open Rider Notes Voice.”")
                 Text("Say “Chit-Chat Notes,” “Tik-Tik Notes,” “Panda Notes,” or “Hey Notes” before Pause, Play, Record, Stop or End.")
-                Text("Nodes and Nuts are also accepted in place of Notes. Panda also accepts Ponda, Pound and Pan; Pause also accepts Bus, Bose, Boss, Browse or Puss after a wake phrase.")
-                Text("“Panda Back” goes back 10 seconds; “Panda Back 20” goes back 20 seconds. The same shortcut works with Chit-Chat, Tik-Tik and Hey. Choose 10, 20, 30, 40, 50 or 60; the word “seconds” is optional.")
+                Text("Nodes and Nuts are also accepted in place of Notes. Panda also accepts Ponda, Pound and Pan. Play also accepts Clay, Pray or Prey after a wake phrase.")
+                Text("Pause also accepts Wait, Weight, Way, Eight, Ate, Bus, Bose, Boss, Browse or Puss. Stop pauses media when no recording is active; during recording it ends and saves the note.")
+                Text("Say “Back” after the wake beep, or “Panda Back”. After “How many seconds?”, say 10, 20, 30, 40, 50 or 60 within 15 seconds, without another wake phrase. “Panda Back 20” also works as one phrase. The same shortcut works with Chit-Chat, Tik-Tik and Hey; “seconds” is optional.")
                 Text("During a voice recording, say your wake phrase, wait for the beep to finish, then promptly say Stop, End, Pause, Play or Back with an optional number. Finish within the 15-second command window. “Panda Notes End” also works as one phrase. A warning sounds at 36 seconds.")
                 Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. An individual recording simply ends without controlling media.")
                 if (microphoneEnabled) {
@@ -88,7 +89,7 @@ internal fun VoiceCommandStatus(
     }
     if (!listening && message == null) return
     val label = when {
-        listening -> "Listening · say your wake phrase + Record"
+        listening -> message?.takeIf { it.isNotBlank() } ?: "Listening · say your wake phrase + Record"
         else -> message.orEmpty()
     }
     Row(

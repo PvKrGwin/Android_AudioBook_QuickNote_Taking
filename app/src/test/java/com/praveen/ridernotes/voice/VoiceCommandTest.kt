@@ -83,7 +83,7 @@ class VoiceCommandTest {
     @Test
     fun allShortBackFamiliesRequireCompleteValidDurationsAndNeverAuthorizeBareStop() {
         for (name in listOf("Chit-Chat", "Tik-Tik", "TickTic", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
-            assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parseShortBack("$name Back"))
+            assertEquals(VoiceCommand.RequestRewindDuration, VoiceCommand.parseShortBack("$name Back"))
             for (seconds in 10..60 step 10) {
                 assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("$name Back $seconds"))
             }
@@ -109,8 +109,8 @@ class VoiceCommandTest {
             "pause" to VoiceCommand.Pause,
             "play" to VoiceCommand.Play,
             "stop" to VoiceCommand.Stop,
-            "rewind" to VoiceCommand.Rewind(10),
-            "back" to VoiceCommand.Rewind(10)
+            "rewind" to VoiceCommand.RequestRewindDuration,
+            "back" to VoiceCommand.RequestRewindDuration
         )
         for (prefix in listOf("Chit-Chat Notes", "chit chat notes", "CHITCHAT NOTES", "Chit-Chat Nodes", "chit chat nuts")) {
             for ((words, command) in commands) {
@@ -127,8 +127,8 @@ class VoiceCommandTest {
     }
 
     @Test
-    fun rewindDefaultsToTenAndAcceptsAmountsInTheSameUtterance() {
-        assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parse("Chit-Chat Notes rewind"))
+    fun rewindRequestsAnAmountAndAcceptsAmountsInTheSameUtterance() {
+        assertEquals(VoiceCommand.RequestRewindDuration, VoiceCommand.parse("Chit-Chat Notes rewind"))
         for (seconds in 10..60 step 10) {
             assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("Chit-Chat Notes, rewind ${seconds}sec"))
         }
@@ -152,14 +152,14 @@ class VoiceCommandTest {
     }
 
     @Test
-    fun shortChitChatBackDefaultsToTenAndAcceptsEverySupportedAmount() {
+    fun shortChitChatBackRequestsAnAmountAndAcceptsEverySupportedAmount() {
         val amounts = listOf(
             10 to "ten", 20 to "twenty", 30 to "thirty",
             40 to "forty", 50 to "fifty", 60 to "sixty"
         )
         for (prefix in listOf("Chit-Chat", "chit chat", "CHITCHAT", "Chit‑Chat")) {
-            assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parse("$prefix Back"))
-            assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parseShortBack("$prefix Back"))
+            assertEquals(VoiceCommand.RequestRewindDuration, VoiceCommand.parse("$prefix Back"))
+            assertEquals(VoiceCommand.RequestRewindDuration, VoiceCommand.parseShortBack("$prefix Back"))
             for ((seconds, word) in amounts) {
                 for (amount in listOf(seconds.toString(), word)) {
                     for (unit in listOf("", " seconds", " second", " sec", "s")) {
@@ -176,7 +176,7 @@ class VoiceCommandTest {
     @Test
     fun bareBackRequiresWakeAndFullAddressBackAndRewindStayCompatible() {
         for (command in listOf("Back", "Back 20", "Back twenty", "Back twenty seconds")) {
-            val expected = VoiceCommand.Rewind(if (command == "Back") 10 else 20)
+            val expected = if (command == "Back") VoiceCommand.RequestRewindDuration else VoiceCommand.Rewind(20)
             assertNull(command, VoiceCommand.parse(command))
             assertNull(command, VoiceCommand.parseShortBack(command))
             assertEquals(command, expected, VoiceCommand.parseAfterWake(command))

@@ -123,7 +123,10 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             "STOP" to "▁ST O P", "END" to "▁EN D", "PAUSE" to "▁PA U SE",
             "BUS" to "▁BU S", "BOSE" to "▁BO SE", "BOSS" to "▁BO S S",
             "BROWSE" to "▁B ROW SE", "PUSS" to "▁P US S",
-            "PLAY" to "▁PLAY", "REPLAY" to "▁RE P LA Y", "REWIND" to "▁RE W IN D", "BACK" to "▁BACK",
+            "WAIT" to "▁WA IT", "WEIGHT" to "▁WE IGHT", "WAY" to "▁WAY",
+            "EIGHT" to "▁E IGHT", "ATE" to "▁A TE",
+            "PLAY" to "▁PLAY", "CLAY" to "▁C LA Y", "PRAY" to "▁P RA Y", "PREY" to "▁PRE Y",
+            "REPLAY" to "▁RE P LA Y", "REWIND" to "▁RE W IN D", "BACK" to "▁BACK",
             "TEN" to "▁T EN", "TWENTY" to "▁TWENTY", "THIRTY" to "▁TH IR TY",
             "FORTY" to "▁FOR TY", "FIFTY" to "▁FI F TY", "SIXTY" to "▁SIX TY",
             "FIFTEEN" to "▁FI F TE EN", "SECONDS" to "▁SECOND S"
@@ -207,7 +210,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         val recording = canonical.getValue("RECORDING")
         val rewind = canonical.getValue("REWIND")
         // Back is only a wake/intent tag. Capture the complete utterance before
-        // deciding whether it means the default ten seconds or has a number following.
+        // deciding whether it includes a duration or needs the number follow-up.
         val wakeLines = families.flatMap { family ->
             lines("", "${family.stem}_wake", familyPrefixes.getValue(family.stem)) +
                 lines(back, "${family.stem}_back", familyShortPrefixes.getValue(family.stem))
@@ -251,7 +254,8 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         for ((word, label) in listOf(
             "RECORD" to "record", "STOP" to "stop", "END" to "stop", "PAUSE" to "pause",
             "BUS" to "pause", "BOSE" to "pause", "BOSS" to "pause", "BROWSE" to "pause", "PUSS" to "pause",
-            "PLAY" to "play", "REPLAY" to "reject"
+            "WAIT" to "pause", "WEIGHT" to "pause", "WAY" to "pause", "EIGHT" to "pause", "ATE" to "pause",
+            "PLAY" to "play", "CLAY" to "play", "PRAY" to "play", "PREY" to "play", "REPLAY" to "reject"
         )) commandLines.addAll(lines(canonical.getValue(word), label))
         for ((duration, word) in listOf(10 to "TEN", 20 to "TWENTY", 30 to "THIRTY",
             40 to "FORTY", 50 to "FIFTY", 60 to "SIXTY", 15 to "FIFTEEN")) {

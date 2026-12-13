@@ -91,13 +91,15 @@ internal fun HandsFreeListeningSettings(
                 Text("Chit-Chat Notes · Tik-Tik Notes · Panda Notes · Hey Notes", fontWeight = FontWeight.SemiBold)
                 Text("Notes, Nodes and Nuts work with each phrase. Panda also accepts Ponda, Pound and Pan; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("After the beep, Pause also accepts Bus, Bose, Boss, Browse or Puss. If a command is unclear, wait for the repeat prompt and say just the command again within 15 seconds.",
+                Text("After the beep, Play also accepts Clay, Pray or Prey. Pause also accepts Wait, Weight, Way, Eight, Ate, Bus, Bose, Boss, Browse or Puss. If a command is unclear, wait for the repeat prompt and say just the command again within 15 seconds.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Stop pauses media when no recording is active. During recording, Stop ends and saves the note.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("When the command window times out, “Wake-up suspended” plays and the app waits for another wake phrase. Hands-free stays on, and an active recording continues.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("For rewind, say “Panda Back” for 10 seconds, or “Panda Back 20” for 20 seconds, as one phrase. The same shortcut works with Chit-Chat, Tik-Tik and Hey. Choose 10, 20, 30, 40, 50 or 60.",
+                Text("For rewind, say “Panda Back” or say “Back” after the wake beep. The app asks “How many seconds?” Then say 10, 20, 30, 40, 50 or 60 within 15 seconds, without another wake phrase. Silence suspends the command without rewinding.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("After the normal wake beep, you can also say “Back 20”. The word “seconds” is optional.",
+                Text("You can also say “Panda Back 20” or, after the wake beep, “Back 20” as one phrase. The shortcut works with Chit-Chat, Tik-Tik and Hey too. The word “seconds” is optional.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("To finish a voice recording, say your wake phrase, wait for the beep to finish, then say Stop, End, Pause, Play or Back with an optional number. Speak promptly and finish within the 15-second window. “Pan Notes End” also works as one phrase.",
                     style = MaterialTheme.typography.bodySmall)

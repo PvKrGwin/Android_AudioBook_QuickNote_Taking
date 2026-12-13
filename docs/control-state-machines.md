@@ -157,6 +157,24 @@ This is the full capture/recognition deadline, not another 15 seconds from the
 start of speech; the user should speak promptly after the cue finishes.
 The handoff has no idle gap. A late cue cannot reopen input once its lease was
 released, promoted or replaced.
+
+A bare Back/Rewind creates a pending-duration request, with no default seek.
+Idle capture keeps the same INPUT lease through the **How many seconds?** cue
+and opens a fresh 15-second duration window after the cue tail. That stage accepts
+only a supported amount (10, 20, 30, 40, 50 or 60); it does not interpret Eight/8
+as the normal Pause alias. Unknown-duration retries keep the duration stage, and
+timeout announces suspension without changing playback. Foreground voice input
+uses the same command intent and retains its session lease during this follow-up.
+During a media-linked recording, the duration stage belongs to the existing
+recording lease and wake generation. The note continues until a complete ending
+command is accepted or its six-minute recording limit is reached. For individual
+or topic-only recording, bare Back is normalized to Stop in the recording context
+and ends/saves immediately, without an unused duration question.
+
+Stop is parsed as its own intent. Idle/foreground playback dispatch maps it to
+Pause; a recording-owned Stop continues through the normal recording end/save
+path. Wait and its exact pronunciation aliases are Pause intents, so they also
+retain the existing pause-after-save behavior for media-linked recordings.
 The keyword detector, local command decoder, Scrib fallback and recorder failure
 callback also check the captured recording identity.
 
