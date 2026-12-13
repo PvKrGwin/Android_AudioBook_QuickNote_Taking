@@ -23,6 +23,11 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import com.praveen.ridernotes.call.CallControlGateway
 import com.praveen.ridernotes.media.MediaControlGateway
+import com.praveen.ridernotes.recording.ControlLease
+import com.praveen.ridernotes.recording.ControlOperation
+import com.praveen.ridernotes.recording.ControlOwner
+import com.praveen.ridernotes.recording.ControlOwnership
+import com.praveen.ridernotes.recording.ControlPhase
 import com.praveen.ridernotes.recording.RecordingController
 import com.praveen.ridernotes.recording.RiderRecordTileService
 
@@ -45,6 +50,18 @@ class BleButtonAccessibilityService : AccessibilityService() {
     private var indicatorReceiverRegistered = false
     private var recordingIndicator: View? = null
     private var indicatorVisible = true
+    private var serviceLease: ControlLease? = null
+    private var gestureLease: ControlLease? = null
+    private var warningLease: ControlLease? = null
+    private var callGesturePending = false
+    private var pendingRecordingStart: Runnable? = null
+    private var pendingReservationRelease: Runnable? = null
+    private var removeOwnershipListener: (() -> Unit)? = null
+    private var destroyed = false
+    private val buttonCallbackToken = Any()
+    private val screenCallbackToken = Any()
+    private val buttonTones = mutableMapOf<ToneGenerator, ControlLease>()
+    private val screenTones = mutableSetOf<ToneGenerator>()
 
     private val recordingStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -64,11 +81,14 @@ class BleButtonAccessibilityService : AccessibilityService() {
     }
 
     private val warningSinglePress = Runnable {
+        val lease = warningLease
         val shouldStop = warningPressCount == 1 &&
-            RecordingController.isRecordingOrStarting
+            lease != null && isCurrentButtonLease(lease) &&
+            RecordingController.hasAcceptedRecording(lease)
         warningPressCount = 0
-        if (shouldStop) {
-            val message = RecordingController.stop(this)
+        warningLease = null
+        if (shouldStop && lease != null) {
+            val message = RecordingController.stopFromBluetooth(this, lease)
             ButtonEventStore.record(ButtonEvent.recordingResult(message, true))
         }
     }
@@ -78,19 +98,24 @@ class BleButtonAccessibilityService : AccessibilityService() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOffObserved = true
-                    if (isConfiguredRemoteConnected()) playScreenOffTone()
+                    if (screenCuesAllowed() && isConfiguredRemoteConnected()) playScreenOffTone()
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     screenOffObserved = false
                     lastScreenWakeAt = SystemClock.elapsedRealtime()
-                    if (isConfiguredRemoteConnected()) playScreenReadyTone()
+                    if (screenCuesAllowed() && isConfiguredRemoteConnected()) playScreenReadyTone()
                 }
             }
         }
     }
 
     private val resolvePendingGesture = Runnable {
-        detector.resolve(SystemClock.uptimeMillis())?.let(::recordGesture)
+        val lease = gestureLease
+        val forCall = callGesturePending
+        detector.resolve(SystemClock.uptimeMillis())?.let { gesture ->
+            finishGestureClassification()
+            recordGesture(gesture, lease, forCall)
+        }
     }
 
     override fun onServiceConnected() {
@@ -102,168 +127,348 @@ class BleButtonAccessibilityService : AccessibilityService() {
         registerScreenOnReceiver()
         registerRecordingIndicatorReceiver()
         refreshRecordingIndicator()
-        screenTransitionChimes.preload(this)
+        if (screenCuesAllowed()) screenTransitionChimes.preload(this)
+        removeOwnershipListener?.invoke()
+        removeOwnershipListener = ControlOwnership.addListener {
+            // Admission may originate on the PCM thread. Re-read the current
+            // identity on main rather than applying an old posted snapshot.
+            handler.post { if (!destroyed) reconcileOwnership() }
+        }
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         ButtonEventStore.record(ButtonEvent.from(event, route = "Accessibility service"))
-
         if (RemoteButtonConfig.isTraining(this)) return false
+        if (!RemoteButtonConfig.matches(this, event)) return false
 
-        if (!RemoteButtonConfig.matches(this, event)) {
-            return false
+        // Consume both halves of a configured click, including ignored input,
+        // so a suspended button loop does not change the phone volume instead.
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return true
+        if (destroyed) return true
+
+        // Calls remain a priority route. A call-only gesture must never turn
+        // into a recording or media action if the call ends while it resolves.
+        if (CallControlGateway.hasOngoingCall(this)) {
+            if (!callGesturePending) {
+                cancelPendingButtonWork(releaseReservation = true)
+                callGesturePending = true
+            }
+            rememberDevice(event)
+            collectGesturePress()
+            return true
         }
+        if (callGesturePending) finishGestureClassification()
 
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            acknowledgeScreenOffPress()
-        }
-
-        if (RecordingController.isRecordingOrStarting &&
-            !CallControlGateway.hasOngoingCall(this)
-        ) {
-            if (event.action == KeyEvent.ACTION_UP) return true
-            if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return true
-
-            if (!RecordingController.isExtensionWindowOpen) {
-                handler.removeCallbacks(resolvePendingGesture)
-                detector.cancel()
-                val message = RecordingController.stop(this)
-                ButtonEventStore.record(ButtonEvent.recordingResult(message, true))
+        val state = ControlOwnership.snapshot
+        val acceptedRecording = RecordingController.currentRecordingLease
+            ?.takeIf { RecordingController.hasAcceptedRecording(it) }
+        when (bluetoothInputAdmission(state, gestureLease, acceptedRecording)) {
+            BluetoothInputAdmission.IGNORE -> {
+                // Do not cancel our own accepted start or playback because of
+                // another click. It is discarded, never queued for later.
+                if (state.lease?.owner != ControlOwner.BLUETOOTH ||
+                    state.phase == ControlPhase.FINISHING) {
+                    cancelPendingButtonWork(releaseReservation = true)
+                }
+                recordIgnoredInput()
                 return true
             }
-
-            // Handle warning-window taps separately. The second tap extends
-            // immediately instead of waiting for the normal gesture timeout.
-            RecordingController.holdAutoStopForGesture(this)
-            lastDeviceId = event.deviceId
-            lastDeviceName = event.device?.name ?: "Beauty-R1"
-            if (warningPressCount == 0) {
-                warningPressCount = 1
-                handler.removeCallbacks(warningSinglePress)
-                handler.postDelayed(warningSinglePress, WARNING_DOUBLE_PRESS_MS)
-            } else {
-                warningPressCount = 0
-                handler.removeCallbacks(warningSinglePress)
-                val message = RecordingController.extend(this)
-                ButtonEventStore.record(
-                    ButtonEvent.recordingResult(
-                        message,
-                        message.startsWith("Recording extended")
-                    )
-                )
+            BluetoothInputAdmission.CONTROL_RECORDING -> {
+                val lease = acceptedRecording ?: return true
+                handleRecordingPress(event, lease)
+                return true
             }
+            BluetoothInputAdmission.ACQUIRE_INPUT -> {
+                cancelPendingButtonWork(releaseReservation = true)
+                val lease = ControlOwnership.tryAcquire(ControlOwner.BLUETOOTH, ControlOperation.INPUT)
+                if (lease == null) {
+                    reconcileOwnership()
+                    recordIgnoredInput()
+                    return true
+                }
+                serviceLease = lease
+                gestureLease = lease
+            }
+            BluetoothInputAdmission.CONTINUE_INPUT -> Unit
+        }
+
+        val lease = gestureLease ?: return true
+        if (!isCurrentButtonLease(lease)) {
+            cancelPendingButtonWork(releaseReservation = true)
             return true
         }
-
-        // Consume both halves of Beauty-R1's volume-shaped click so the gesture
-        // does not also change the phone's volume.
-        if (event.action == KeyEvent.ACTION_UP) {
-            return true
-        }
-
-        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) {
-            return true
-        }
-
-        lastDeviceId = event.deviceId
-        lastDeviceName = event.device?.name ?: "Beauty-R1"
-
-        // Use receipt time rather than KeyEvent.eventTime. Beauty-R1 can report
-        // an event timestamp behind Android's clock, shortening the real window.
-        val receivedAt = SystemClock.uptimeMillis()
-        handler.removeCallbacks(resolvePendingGesture)
-        detector.onPress(receivedAt)?.let(::recordGesture)
-
-        detector.resolutionDeadlineMillis()?.let { deadline ->
-            handler.postAtTime(resolvePendingGesture, deadline)
-        }
-
+        // The first DOWN has reserved ownership before any sound or timer.
+        acknowledgeScreenOffPress(lease)
+        rememberDevice(event)
+        collectGesturePress()
         return true
     }
 
-    private fun recordGesture(gesture: RemotePressPatternDetector.Gesture) {
-        ButtonEventStore.record(
-            ButtonEvent.gesture(
-                gesture = gesture,
-                deviceId = lastDeviceId,
-                deviceName = lastDeviceName
-            )
-        )
-
-        if (RecordingController.isRecordingOrStarting) {
-            val message = when (gesture) {
-                RemotePressPatternDetector.Gesture.SINGLE ->
-                    RecordingController.stop(this)
-                RemotePressPatternDetector.Gesture.DOUBLE ->
-                    RecordingController.extend(this)
-                else -> "Recording warning: use single to stop or double to extend"
-            }
-            ButtonEventStore.record(
-                ButtonEvent.recordingResult(
-                    message,
-                    gesture == RemotePressPatternDetector.Gesture.SINGLE ||
-                        gesture == RemotePressPatternDetector.Gesture.DOUBLE
-                )
-            )
+    private fun handleRecordingPress(event: KeyEvent, lease: ControlLease) {
+        if (!isCurrentButtonLease(lease) || !RecordingController.hasAcceptedRecording(lease)) return
+        finishGestureClassification()
+        acknowledgeScreenOffPress(lease)
+        rememberDevice(event)
+        if (!RecordingController.isExtensionWindowOpen) {
+            clearWarningPress()
+            val message = RecordingController.stopFromBluetooth(this, lease)
+            ButtonEventStore.record(ButtonEvent.recordingResult(message, true))
             return
         }
 
-        CallControlGateway.handleGesture(this, gesture)?.let { callResult ->
+        // The second warning-window tap extends immediately. Both taps must
+        // belong to this exact recording, including the delayed single Stop.
+        if (warningLease != lease) clearWarningPress()
+        RecordingController.holdAutoStopFromBluetooth(this, lease)
+        if (warningPressCount == 0) {
+            warningLease = lease
+            warningPressCount = 1
+            handler.removeCallbacks(warningSinglePress)
+            handler.postDelayed(warningSinglePress, WARNING_DOUBLE_PRESS_MS)
+        } else {
+            clearWarningPress()
+            val message = RecordingController.extendFromBluetooth(this, lease)
             ButtonEventStore.record(
-                ButtonEvent.mediaResult(
-                    message = callResult.message,
-                    successful = callResult.successful
-                )
-            )
-            return
-        }
-
-        acknowledgeGesture(gesture)
-
-        val result = when (GestureActionConfig.actionFor(this, gesture)) {
-            GestureActionConfig.Action.PLAY_PAUSE ->
-                MediaControlGateway.togglePlayPause(this)
-            GestureActionConfig.Action.REWIND ->
-                MediaControlGateway.rewindTenSeconds(this)
-            GestureActionConfig.Action.FORWARD ->
-                MediaControlGateway.forwardTenSeconds(this)
-            GestureActionConfig.Action.RECORD_NOTE -> {
-                // Let the two acknowledgement beeps finish before the spoken
-                // recording-mode announcement begins.
-                handler.postDelayed({
-                    val message = RecordingController.start(this)
-                    ButtonEventStore.record(
-                        ButtonEvent.recordingResult(
-                            message = message,
-                            successful = message.endsWith("recording start requested") ||
-                                message.contains("needs review before recording")
-                        )
-                    )
-                }, gesturePressCount(gesture) * ACK_BEEP_INTERVAL_MS)
-                null
-            }
-            GestureActionConfig.Action.NONE -> null
-        }
-
-        result?.let {
-            ButtonEventStore.record(
-                ButtonEvent.mediaResult(
-                    message = it.message,
-                    successful = it.successful
-                )
+                ButtonEvent.recordingResult(message, message.startsWith("Recording extended"))
             )
         }
     }
 
-    private fun acknowledgeGesture(gesture: RemotePressPatternDetector.Gesture) {
-        val count = gesturePressCount(gesture)
-        val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 90)
-        repeat(count) { index ->
-            handler.postDelayed({
-                tone.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
-                if (index == count - 1) handler.postDelayed({ tone.release() }, 180L)
-            }, index * ACK_BEEP_INTERVAL_MS)
+    private fun rememberDevice(event: KeyEvent) {
+        lastDeviceId = event.deviceId
+        lastDeviceName = event.device?.name ?: "Beauty-R1"
+    }
+
+    private fun collectGesturePress() {
+        val lease = gestureLease
+        val forCall = callGesturePending
+        val receivedAt = SystemClock.uptimeMillis()
+        handler.removeCallbacks(resolvePendingGesture)
+        val resolved = detector.onPress(receivedAt)
+        if (resolved != null) {
+            // onPress may resolve an expired window and start another one.
+            // Discard that trailing press: it cannot outlive this transaction.
+            finishGestureClassification()
+            recordGesture(resolved, lease, forCall)
+        } else {
+            detector.resolutionDeadlineMillis()?.let { deadline ->
+                handler.postAtTime(resolvePendingGesture, deadline)
+            }
         }
+    }
+
+    private fun finishGestureClassification() {
+        handler.removeCallbacks(resolvePendingGesture)
+        detector.cancel()
+        gestureLease = null
+        callGesturePending = false
+    }
+
+    private fun recordGesture(
+        gesture: RemotePressPatternDetector.Gesture,
+        lease: ControlLease?,
+        forCall: Boolean
+    ) {
+        if (!forCall && (lease == null || serviceLease != lease || !isCurrentButtonLease(lease))) {
+            cancelPendingButtonWork(releaseReservation = true)
+            return
+        }
+        if (forCall || CallControlGateway.hasOngoingCall(this)) {
+            cancelPendingButtonWork(releaseReservation = true)
+            val callResult = CallControlGateway.handleGesture(this, gesture)
+            ButtonEventStore.record(
+                ButtonEvent.mediaResult(
+                    message = callResult?.message ?: "Call gesture discarded because the call ended",
+                    successful = callResult?.successful ?: false
+                )
+            )
+            return
+        }
+        if (lease == null) return
+        ButtonEventStore.record(
+            ButtonEvent.gesture(gesture = gesture, deviceId = lastDeviceId, deviceName = lastDeviceName)
+        )
+
+        val action = GestureActionConfig.actionFor(this, gesture)
+        when (action) {
+            GestureActionConfig.Action.RECORD_NOTE -> {
+                if (!ControlOwnership.promote(lease, ControlOperation.RECORDING)) {
+                    finishReservation(lease)
+                    return
+                }
+                acknowledgeGesture(gesture, lease)
+                // Keep the reservation through the acknowledgement. This named
+                // callback is cancelled on interruption or an owner transition.
+                val start = Runnable {
+                    pendingRecordingStart = null
+                    if (serviceLease != lease || !isCurrentButtonLease(lease)) return@Runnable
+                    if (CallControlGateway.hasOngoingCall(this)) {
+                        finishReservation(lease)
+                        return@Runnable
+                    }
+                    val message = runCatching { RecordingController.startBluetooth(this, lease) }
+                        .getOrElse { "Bluetooth recording start failed: ${it.javaClass.simpleName}" }
+                    ButtonEventStore.record(
+                        ButtonEvent.recordingResult(
+                            message = message,
+                            successful = RecordingController.hasAcceptedRecording(lease)
+                        )
+                    )
+                    if (RecordingController.hasAcceptedRecording(lease)) {
+                        // The controller now owns cleanup, including cloud-review
+                        // deferral. Accessibility shutdown must not release it.
+                        serviceLease = null
+                    } else {
+                        finishReservation(lease)
+                    }
+                }
+                pendingRecordingStart = start
+                handler.postAtTime(
+                    start, buttonCallbackToken,
+                    SystemClock.uptimeMillis() + gesturePressCount(gesture) * ACK_BEEP_INTERVAL_MS
+                )
+            }
+            GestureActionConfig.Action.NONE -> {
+                val acknowledgementMs = acknowledgeGesture(gesture, lease)
+                releaseReservationAfter(lease, acknowledgementMs)
+            }
+            else -> {
+                if (!ControlOwnership.promote(lease, ControlOperation.PLAYBACK) ||
+                    !ControlOwnership.markActive(lease)) {
+                    finishReservation(lease)
+                    return
+                }
+                val acknowledgementMs = acknowledgeGesture(gesture, lease)
+                try {
+                    val result = when (action) {
+                        GestureActionConfig.Action.PLAY_PAUSE -> MediaControlGateway.togglePlayPause(this, lease)
+                        GestureActionConfig.Action.REWIND -> MediaControlGateway.rewindTenSeconds(this, lease)
+                        GestureActionConfig.Action.FORWARD -> MediaControlGateway.forwardTenSeconds(this, lease)
+                        else -> null
+                    }
+                    result?.let {
+                        ButtonEventStore.record(ButtonEvent.mediaResult(message = it.message, successful = it.successful))
+                    }
+                } catch (error: RuntimeException) {
+                    ButtonEventStore.record(
+                        ButtonEvent.mediaResult(
+                            message = "Bluetooth playback failed: ${error.javaClass.simpleName}", successful = false
+                        )
+                    )
+                } finally {
+                    releaseReservationAfter(lease, acknowledgementMs)
+                }
+            }
+        }
+    }
+
+    private fun acknowledgeGesture(gesture: RemotePressPatternDetector.Gesture, lease: ControlLease): Long {
+        val count = gesturePressCount(gesture)
+        val tone = newButtonTone(lease, 90) ?: return 0L
+        repeat(count) { index ->
+            postButtonCallback(lease, index * ACK_BEEP_INTERVAL_MS) {
+                runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 90) }
+            }
+        }
+        val duration = (count - 1) * ACK_BEEP_INTERVAL_MS + 180L
+        handler.postAtTime({ releaseButtonTone(tone) }, buttonCallbackToken, SystemClock.uptimeMillis() + duration)
+        return duration
+    }
+
+    private fun newButtonTone(lease: ControlLease, volume: Int): ToneGenerator? {
+        if (!isCurrentButtonLease(lease)) return null
+        return runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, volume) }.getOrNull()?.also {
+            buttonTones[it] = lease
+        }
+    }
+
+    private fun releaseButtonTone(tone: ToneGenerator) {
+        if (buttonTones.remove(tone) != null) runCatching { tone.release() }
+    }
+
+    private fun postButtonCallback(lease: ControlLease, delayMs: Long, action: () -> Unit) {
+        handler.postAtTime({
+            if (!destroyed && isCurrentButtonLease(lease)) action()
+        }, buttonCallbackToken, SystemClock.uptimeMillis() + delayMs)
+    }
+
+    private fun isCurrentButtonLease(lease: ControlLease): Boolean {
+        val state = ControlOwnership.snapshot
+        return lease.owner == ControlOwner.BLUETOOTH && state.lease == lease &&
+            state.phase != ControlPhase.FINISHING
+    }
+
+    private fun releaseReservationAfter(lease: ControlLease, delayMs: Long) {
+        val release = Runnable {
+            if (serviceLease != lease) return@Runnable
+            pendingReservationRelease = null
+            finishReservation(lease)
+        }
+        pendingReservationRelease = release
+        handler.postAtTime(release, buttonCallbackToken, SystemClock.uptimeMillis() + delayMs)
+    }
+
+    private fun finishReservation(lease: ControlLease) {
+        if (serviceLease != lease) return
+        serviceLease = null
+        cancelPendingButtonWork(releaseReservation = false)
+        if (!RecordingController.hasAcceptedRecording(lease)) ControlOwnership.release(lease)
+    }
+
+    private fun clearWarningPress() {
+        handler.removeCallbacks(warningSinglePress)
+        warningPressCount = 0
+        warningLease = null
+    }
+
+    private fun cancelPendingButtonWork(releaseReservation: Boolean, preserveCallGesture: Boolean = false) {
+        val lease = serviceLease
+        serviceLease = null
+        if (!preserveCallGesture || !callGesturePending) finishGestureClassification()
+        clearWarningPress()
+        pendingRecordingStart?.let(handler::removeCallbacks)
+        pendingRecordingStart = null
+        pendingReservationRelease?.let(handler::removeCallbacks)
+        pendingReservationRelease = null
+        handler.removeCallbacksAndMessages(buttonCallbackToken)
+        buttonTones.keys.toList().forEach(::releaseButtonTone)
+        if (releaseReservation && lease != null && !RecordingController.hasAcceptedRecording(lease)) {
+            ControlOwnership.release(lease)
+        }
+    }
+
+    private fun reconcileOwnership() {
+        val state = ControlOwnership.snapshot
+        val reservationInvalid = serviceLease?.let { !isCurrentButtonLease(it) } == true
+        val foreignOrFinishing = state.lease?.owner?.let { it != ControlOwner.BLUETOOTH } == true ||
+            state.phase == ControlPhase.FINISHING
+        if (reservationInvalid || foreignOrFinishing) {
+            cancelPendingButtonWork(releaseReservation = true, preserveCallGesture = true)
+        }
+        warningLease?.let { lease ->
+            if (!isCurrentButtonLease(lease) || !RecordingController.hasAcceptedRecording(lease)) clearWarningPress()
+        }
+        // A recording may finish without a service-held reservation. Invalidate
+        // its remaining button acknowledgements as well as classifier work.
+        if (buttonTones.values.any { !isCurrentButtonLease(it) }) {
+            handler.removeCallbacksAndMessages(buttonCallbackToken)
+            buttonTones.keys.toList().forEach(::releaseButtonTone)
+        }
+        if (!screenCuesAllowed()) {
+            cancelScreenCues()
+        } else {
+            screenTransitionChimes.preload(this)
+        }
+    }
+
+    private fun recordIgnoredInput() {
+        val state = ControlOwnership.snapshot
+        ButtonEventStore.record(
+            ButtonEvent.recordingResult(
+                "Bluetooth input discarded: owner=${state.lease?.owner ?: "IDLE"}, phase=${state.phase}",
+                false
+            )
+        )
     }
 
     private fun gesturePressCount(gesture: RemotePressPatternDetector.Gesture): Int =
@@ -289,7 +494,8 @@ class BleButtonAccessibilityService : AccessibilityService() {
         screenReceiverRegistered = true
     }
 
-    private fun acknowledgeScreenOffPress() {
+    private fun acknowledgeScreenOffPress(lease: ControlLease) {
+        if (!isCurrentButtonLease(lease)) return
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         val now = SystemClock.elapsedRealtime()
         // Remote keys can wake the phone slightly before the accessibility callback.
@@ -298,30 +504,38 @@ class BleButtonAccessibilityService : AccessibilityService() {
         if (!screenWasOff || now - lastScreenOffBeepAt < 1200L) return
 
         lastScreenOffBeepAt = now
-        val outcome = runCatching {
-            val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 100)
-            handler.post {
-                val firstStarted = tone.startTone(ToneGenerator.TONE_PROP_BEEP, 160)
-                handler.postDelayed({
-                    val secondStarted = tone.startTone(ToneGenerator.TONE_PROP_BEEP, 160)
-                    ButtonEventStore.record(
-                        ButtonEvent.recordingResult(
-                            "SCREEN_OFF_BUTTON_BEEP: two short beeps requested (first=$firstStarted, second=$secondStarted)",
-                            firstStarted && secondStarted
-                        )
-                    )
-                    handler.postDelayed({ tone.release() }, 220L)
-                }, 320L)
-            }
+        val tone = newButtonTone(lease, 100) ?: return
+        var firstStarted = false
+        postButtonCallback(lease, 0L) {
+            firstStarted = runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 160) }.getOrDefault(false)
         }
-        if (outcome.isFailure) {
+        postButtonCallback(lease, 320L) {
+            val secondStarted = runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 160) }.getOrDefault(false)
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
-                    "SCREEN_OFF_BUTTON_BEEP failed: ${outcome.exceptionOrNull()?.javaClass?.simpleName}",
-                    false
+                    "SCREEN_OFF_BUTTON_BEEP: two short beeps requested (first=$firstStarted, second=$secondStarted)",
+                    firstStarted && secondStarted
                 )
             )
         }
+        handler.postAtTime({ releaseButtonTone(tone) }, buttonCallbackToken, SystemClock.uptimeMillis() + 540L)
+    }
+
+    private fun screenCuesAllowed(): Boolean {
+        val state = ControlOwnership.snapshot
+        return !destroyed && state.phase != ControlPhase.FINISHING &&
+            (state.lease == null || state.lease.owner == ControlOwner.BLUETOOTH)
+    }
+
+    private fun cancelScreenCues() {
+        handler.removeCallbacksAndMessages(screenCallbackToken)
+        screenTones.toList().forEach { tone ->
+            screenTones.remove(tone)
+            runCatching { tone.release() }
+        }
+        // Releasing SoundPool stops any loaded cue already playing. It is
+        // preloaded again when the button loop becomes available.
+        screenTransitionChimes.release()
     }
 
     private fun isConfiguredRemoteConnected(): Boolean {
@@ -439,53 +653,55 @@ class BleButtonAccessibilityService : AccessibilityService() {
         volume: Int,
         failureLabel: String
     ) {
+        if (!screenCuesAllowed()) return
+        val admittedRevision = ControlOwnership.snapshot.revision
         val generator = runCatching {
             ToneGenerator(AudioManager.STREAM_MUSIC, volume)
         }.getOrElse { error ->
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
-                    "$failureLabel failed: ${error.javaClass.simpleName}",
-                    false
+                    "$failureLabel failed: ${error.javaClass.simpleName}", false
                 )
             )
             return
         }
-
+        screenTones.add(generator)
         tones.forEachIndexed { index, tone ->
-            handler.postDelayed({
-                runCatching {
-                    generator.startTone(tone, SCREEN_FALLBACK_NOTE_MS)
-                }.onFailure { error ->
-                    ButtonEventStore.record(
-                        ButtonEvent.recordingResult(
-                            "$failureLabel failed: ${error.javaClass.simpleName}",
-                            false
-                        )
-                    )
+            handler.postAtTime({
+                // A cue that preceded an owner transition cannot restart after
+                // that operation finishes; each note retains its admission.
+                if (screenCuesAllowed() && ControlOwnership.snapshot.revision == admittedRevision) {
+                    runCatching { generator.startTone(tone, SCREEN_FALLBACK_NOTE_MS) }
+                        .onFailure { error ->
+                            ButtonEventStore.record(
+                                ButtonEvent.recordingResult(
+                                    "$failureLabel failed: ${error.javaClass.simpleName}", false
+                                )
+                            )
+                        }
                 }
-            }, index * SCREEN_FALLBACK_STEP_MS)
+            }, screenCallbackToken, SystemClock.uptimeMillis() + index * SCREEN_FALLBACK_STEP_MS)
         }
-        handler.postDelayed(
-            { generator.release() },
-            (tones.size * SCREEN_FALLBACK_STEP_MS) + SCREEN_FALLBACK_RELEASE_MARGIN_MS
-        )
+        handler.postAtTime({
+            if (screenTones.remove(generator)) runCatching { generator.release() }
+        }, screenCallbackToken, SystemClock.uptimeMillis() +
+            tones.size * SCREEN_FALLBACK_STEP_MS + SCREEN_FALLBACK_RELEASE_MARGIN_MS)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() {
-        handler.removeCallbacks(resolvePendingGesture)
-        handler.removeCallbacks(warningSinglePress)
+        cancelPendingButtonWork(releaseReservation = true)
+        cancelScreenCues()
         handler.removeCallbacks(blinkRecordingIndicator)
-        warningPressCount = 0
-        detector.cancel()
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(resolvePendingGesture)
-        handler.removeCallbacks(warningSinglePress)
-        warningPressCount = 0
-        detector.cancel()
+        destroyed = true
+        removeOwnershipListener?.invoke()
+        removeOwnershipListener = null
+        cancelPendingButtonWork(releaseReservation = true)
+        cancelScreenCues()
         if (screenReceiverRegistered) {
             unregisterReceiver(screenOnReceiver)
             screenReceiverRegistered = false
@@ -510,3 +726,4 @@ class BleButtonAccessibilityService : AccessibilityService() {
         private const val RECORDING_INDICATOR_BLINK_MS = 500L
     }
 }
+

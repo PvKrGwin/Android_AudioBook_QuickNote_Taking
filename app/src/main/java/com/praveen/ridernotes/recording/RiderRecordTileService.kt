@@ -24,7 +24,7 @@ class RiderRecordTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val now = SystemClock.elapsedRealtime()
-        if (!RecordingController.isMicrophoneRecording && lastHandledClickElapsedMs != 0L &&
+        if (RecordingController.currentRecordingLease == null && lastHandledClickElapsedMs != 0L &&
             now - lastHandledClickElapsedMs < DUPLICATE_CLICK_GUARD_MS
         ) {
             ButtonEventStore.record(
@@ -39,9 +39,10 @@ class RiderRecordTileService : TileService() {
         lastHandledClickElapsedMs = now
         val result = when {
             RecordingController.isRecordingOrStarting &&
-                RecordingController.isExtensionWindowOpen ->
+                RecordingController.isExtensionWindowOpen &&
+                RecordingController.currentRecordingLease?.owner == ControlOwner.MANUAL ->
                 RecordingController.extend(this)
-            RecordingController.isRecordingOrStarting ->
+            RecordingController.currentRecordingLease != null ->
                 RecordingController.stop(this)
             else -> RecordingController.start(this)
         }
@@ -86,8 +87,9 @@ class RiderRecordTileService : TileService() {
             }
             label = when {
                 RecordingController.isFinishingRecording -> "Finishing Rider Note"
-                RecordingController.isExtensionWindowOpen -> "Extend Rider Note"
-                RecordingController.isRecordingOrStarting -> "Stop Rider Note"
+                RecordingController.isExtensionWindowOpen &&
+                    RecordingController.currentRecordingLease?.owner == ControlOwner.MANUAL -> "Extend Rider Note"
+                RecordingController.currentRecordingLease != null -> "Stop Rider Note"
                 else -> "Start Rider Note"
             }
             updateTile()
@@ -115,3 +117,4 @@ class RiderRecordTileService : TileService() {
         private var lastHandledClickElapsedMs = 0L
     }
 }
+

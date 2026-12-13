@@ -17,6 +17,11 @@ import android.service.notification.StatusBarNotification
 import com.praveen.ridernotes.call.CallControlGateway
 import com.praveen.ridernotes.input.ButtonEvent
 import com.praveen.ridernotes.input.ButtonEventStore
+import com.praveen.ridernotes.recording.ControlAction
+import com.praveen.ridernotes.recording.ControlLease
+import com.praveen.ridernotes.recording.ControlOperation
+import com.praveen.ridernotes.recording.ControlOwner
+import com.praveen.ridernotes.recording.ControlOwnership
 import com.praveen.ridernotes.recording.RecordingController
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import java.util.concurrent.ConcurrentHashMap
@@ -133,6 +138,18 @@ object MediaControlGateway {
     private var voiceNoteCommandMedia: VoiceCommandMedia? = null
     private val resumeHandler by lazy { Handler(Looper.getMainLooper()) }
     private var pendingVoiceNoteResume: VoiceNoteResume? = null
+    private var resumeApplicationContext: Context? = null
+    private val resumeOwnershipListener by lazy {
+        ControlOwnership.addListener { state ->
+            if (state.lease == null) resumeHandler.post {
+                // Input reservations and announcements can outlive a resume timer.
+                // Retry only after their owner has actually released the operation.
+                if (ControlOwnership.snapshot.lease == null) {
+                    resumeApplicationContext?.let(::scheduleVoiceNoteResume)
+                }
+            }
+        }
+    }
 
     private class VoiceNoteResume(
         val packageName: String,
@@ -581,6 +598,8 @@ object MediaControlGateway {
     }
 
     private fun scheduleVoiceNoteResume(context: Context) {
+        resumeApplicationContext = context.applicationContext
+        resumeOwnershipListener
         val resume = pendingVoiceNoteResume ?: return
         if (resume.scheduled != null || recordingBlocksMediaResume()) return
         val appContext = context.applicationContext
@@ -603,8 +622,11 @@ object MediaControlGateway {
         resumeHandler.postDelayed(callback, if (resume.nextAttempt == 1) resume.firstDelayMs else 1_500L)
     }
 
-    private fun recordingBlocksMediaResume(): Boolean =
-        RecordingController.isRecordingOrStarting ||
+    private fun recordingBlocksMediaResume(performingPlayback: ControlLease? = null): Boolean =
+        (ControlOwnership.snapshot.lease != null &&
+            (performingPlayback == null || !ControlOwnership.allows(
+                performingPlayback.owner, ControlAction.PLAYBACK, performingPlayback
+            ))) || RecordingController.isRecordingOrStarting ||
             RecordingController.isFinishingRecording ||
             RecordingController.hasDeferredStart()
 
@@ -690,7 +712,12 @@ object MediaControlGateway {
         scheduleVoiceNoteResume(context)
     }
 
-    fun togglePlayPause(context: Context): Result {
+    fun togglePlayPause(context: Context): Result = manualPlaybackResult { togglePlayPauseUnchecked(context) }
+
+    internal fun togglePlayPause(context: Context, lease: ControlLease): Result =
+        ownedPlaybackResult(lease) { togglePlayPauseUnchecked(context) }
+
+    private fun togglePlayPauseUnchecked(context: Context): Result {
         val controller = controllerOrResult(context)
         if (controller.second != null) return controller.second!!
         val mediaController = controller.first!!
@@ -742,13 +769,28 @@ object MediaControlGateway {
 
     internal fun pausePlayback(
         context: Context,
-        target: VoicePlaybackTarget = voicePlaybackTarget(context)
-    ): VoicePlaybackResult = setPlaying(context, target, playing = false)
+        target: VoicePlaybackTarget = voicePlaybackTarget(context),
+        lease: ControlLease? = null
+    ): VoicePlaybackResult {
+        // The player can already be paused because a completed note has queued
+        // an automatic resume. Capture that same-item intent before admission
+        // cancels the old resume, so an explicit Pause still acknowledges success.
+        val pauseTarget = if (target is VoicePlaybackTarget.Available &&
+            pendingVoiceNoteResume?.commandMedia?.hasSameItem(target.media) == true) {
+            target.copy(wasPlaying = true)
+        } else target
+        return scopedVoicePlayback(lease) { setPlaying(context, pauseTarget, playing = false) }
+    }
 
     internal fun resumePlayback(
         context: Context,
-        target: VoicePlaybackTarget = voicePlaybackTarget(context)
-    ): VoicePlaybackResult = setPlaying(context, target, playing = true)
+        target: VoicePlaybackTarget = voicePlaybackTarget(context),
+        lease: ControlLease? = null
+    ): VoicePlaybackResult = scopedVoicePlayback(lease) {
+        if (CallControlGateway.hasOngoingCall(context)) {
+            VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback is held for a call")
+        } else setPlaying(context, target, playing = true)
+    }
 
     internal fun holdHandsFreeMedia(context: Context, keepPaused: Boolean = false): HandsFreeMediaHold {
         val target = voicePlaybackTarget(context)
@@ -881,11 +923,18 @@ object MediaControlGateway {
         return setPlaying(context, target.copy(wasPlaying = true), playing = false)
     }
 
-    internal fun handsFreePlayFailure(context: Context, target: VoicePlaybackTarget): VoicePlaybackResult? =
-        withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, _ ->
+    internal fun handsFreePlayFailure(
+        context: Context,
+        target: VoicePlaybackTarget,
+        lease: ControlLease? = null
+    ): VoicePlaybackResult? {
+        if (lease == null || !ControlOwnership.allows(lease.owner, ControlAction.PLAYBACK, lease)) {
+            return playbackOwnershipFailure()
+        }
+        return withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, _ ->
             val label = appLabel(context, controller.packageName)
             when {
-                recordingBlocksMediaResume() || CallControlGateway.hasOngoingCall(context) ->
+                recordingBlocksMediaResume(lease) || CallControlGateway.hasOngoingCall(context) ->
                     VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback is held for a call or recording")
                 state.actions and (PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE) != 0L ||
                     isPlayingState(state) ->
@@ -893,9 +942,14 @@ object MediaControlGateway {
                 else -> voicePlaybackCommandResult(VoicePlaybackStatus.UNSUPPORTED, label, playing = true)
             }
         }.takeUnless { it.status == VoicePlaybackStatus.SUCCESS }
+    }
 
-    internal fun resumeHandsFreeMedia(context: Context, target: VoicePlaybackTarget): VoicePlaybackResult {
-        handsFreePlayFailure(context, target)?.let { return it }
+    internal fun resumeHandsFreeMedia(
+        context: Context,
+        target: VoicePlaybackTarget,
+        lease: ControlLease? = null
+    ): VoicePlaybackResult {
+        handsFreePlayFailure(context, target, lease)?.let { return it }
         return setPlaying(context, target, playing = true, rejectCompetingPlayback = true)
     }
 
@@ -1002,6 +1056,46 @@ object MediaControlGateway {
         return true
     }
 
+    /** A new explicit playback decision supersedes any older automatic restoration. */
+    internal fun cancelPendingResumeForPlayback(lease: ControlLease): Boolean {
+        if (!ControlOwnership.allows(lease.owner, ControlAction.PLAYBACK, lease)) return false
+        val resume = pendingVoiceNoteResume
+        pendingVoiceNoteResume = null
+        resume?.scheduled?.let(resumeHandler::removeCallbacks)
+        return true
+    }
+
+    private fun playbackOwnershipFailure() =
+        VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback command is no longer active")
+
+    private fun <T> withPlaybackOwnership(
+        suppliedLease: ControlLease?,
+        unavailable: () -> T,
+        action: () -> T
+    ): T {
+        val lease = suppliedLease ?: ControlOwnership.tryAcquire(ControlOwner.MANUAL, ControlOperation.PLAYBACK)
+            ?: return unavailable()
+        try {
+            if (!cancelPendingResumeForPlayback(lease)) return unavailable()
+            if (suppliedLease == null && !ControlOwnership.markActive(lease)) return unavailable()
+            return action()
+        } finally {
+            if (suppliedLease == null) {
+                ControlOwnership.markFinishing(lease)
+                ControlOwnership.release(lease)
+            }
+        }
+    }
+
+    private fun manualPlaybackResult(action: () -> Result): Result =
+        withPlaybackOwnership(null, { Result(false, "Another control operation is active") }, action)
+
+    private fun ownedPlaybackResult(lease: ControlLease, action: () -> Result): Result =
+        withPlaybackOwnership(lease, { Result(false, "Playback command is no longer active") }, action)
+
+    private fun scopedVoicePlayback(lease: ControlLease?, action: () -> VoicePlaybackResult): VoicePlaybackResult =
+        withPlaybackOwnership(lease, ::playbackOwnershipFailure, action)
+
     internal fun canToggleVoicePlayback(state: Int, actions: Long, playing: Boolean): Boolean {
         val requiredState = if (playing) PlaybackState.STATE_PAUSED else PlaybackState.STATE_PLAYING
         return state == requiredState && actions and PlaybackState.ACTION_PLAY_PAUSE != 0L
@@ -1010,9 +1104,18 @@ object MediaControlGateway {
     internal fun rewindPlayback(
         context: Context,
         seconds: Int,
-        target: VoicePlaybackTarget = voicePlaybackTarget(context)
+        target: VoicePlaybackTarget = voicePlaybackTarget(context),
+        lease: ControlLease? = null
     ): VoicePlaybackResult {
         require(seconds in 10..60 && seconds % 10 == 0)
+        return scopedVoicePlayback(lease) { rewindPlaybackUnchecked(context, seconds, target) }
+    }
+
+    private fun rewindPlaybackUnchecked(
+        context: Context,
+        seconds: Int,
+        target: VoicePlaybackTarget
+    ): VoicePlaybackResult {
         return withVoicePlayback(context, target) { controller, state, _ ->
             rememberPauseBeforeSeek(controller, state)
             val label = appLabel(context, controller.packageName)
@@ -1100,7 +1203,12 @@ object MediaControlGateway {
         VoicePlaybackStatus.FAILED, "Media control failed: ${error.javaClass.simpleName}"
     )
 
-    fun rewindTenSeconds(context: Context): Result {
+    fun rewindTenSeconds(context: Context): Result = manualPlaybackResult { rewindTenSecondsUnchecked(context) }
+
+    internal fun rewindTenSeconds(context: Context, lease: ControlLease): Result =
+        ownedPlaybackResult(lease) { rewindTenSecondsUnchecked(context) }
+
+    private fun rewindTenSecondsUnchecked(context: Context): Result {
         val controller = controllerOrResult(context)
         if (controller.second != null) return controller.second!!
         val mediaController = controller.first!!
@@ -1127,7 +1235,12 @@ object MediaControlGateway {
         }
     }
 
-    fun forwardTenSeconds(context: Context): Result {
+    fun forwardTenSeconds(context: Context): Result = manualPlaybackResult { forwardTenSecondsUnchecked(context) }
+
+    internal fun forwardTenSeconds(context: Context, lease: ControlLease): Result =
+        ownedPlaybackResult(lease) { forwardTenSecondsUnchecked(context) }
+
+    private fun forwardTenSecondsUnchecked(context: Context): Result {
         val controller = controllerOrResult(context)
         if (controller.second != null) return controller.second!!
         val mediaController = controller.first!!
@@ -1525,3 +1638,4 @@ object MediaControlGateway {
         "com.udemy.android.ufb"
     )
 }
+

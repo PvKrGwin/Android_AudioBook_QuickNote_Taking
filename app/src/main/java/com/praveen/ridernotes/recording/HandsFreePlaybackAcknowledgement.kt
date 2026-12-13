@@ -29,9 +29,14 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         .setOnAudioFocusChangeListener { }.build()
     private var focusHeld = false
     private var activeHold: HandsFreeMediaHold? = null
+    private var activeLease: ControlLease? = null
 
-    fun announce(cue: VoiceCommandFeedback.Cue, onFinished: () -> Unit) {
-        afterTemporaryPause(keepPaused = false) { hold ->
+    fun announce(cue: VoiceCommandFeedback.Cue, lease: ControlLease, onFinished: () -> Unit) {
+        if (lease.owner != ControlOwner.HANDS_FREE || !ControlOwnership.isCurrent(lease)) {
+            onFinished()
+            return
+        }
+        afterTemporaryPause(lease, keepPaused = false) { hold ->
             playCue(hold, cue.resourceId) { played ->
                 if (!played) onFeedback("Voice acknowledgement could not play")
                 finish(hold, restore = true, onFinished)
@@ -39,8 +44,15 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         }
     }
 
-    fun perform(command: VoiceCommand, onFinished: (VoicePlaybackResult) -> Unit) {
-        afterTemporaryPause(keepPaused = command == VoiceCommand.Pause) { hold ->
+    fun perform(command: VoiceCommand, lease: ControlLease, onFinished: (VoicePlaybackResult) -> Unit) {
+        if (!ControlOwnership.allows(ControlOwner.HANDS_FREE, ControlAction.PLAYBACK, lease)) {
+            onFinished(VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback command no longer owns control."))
+            return
+        }
+        afterTemporaryPause(lease, keepPaused = command == VoiceCommand.Pause) { hold ->
+            // Capture an intentionally cancelled pending resume in the hold first,
+            // so Pause can acknowledge it even when the player is already quiet.
+            MediaControlGateway.cancelPendingResumeForPlayback(lease)
             val target = hold.target
             if (target is VoicePlaybackTarget.Unavailable) {
                 reportFailure(hold, target.result, onFinished)
@@ -65,19 +77,25 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         prompt.cancel()
         releaseFocus()
         val hold = activeHold
+        val lease = activeLease
         activeHold = null
-        if (hold != null) MediaControlGateway.restoreHandsFreeMedia(context, hold)
+        activeLease = null
+        if (hold != null && lease != null && ControlOwnership.isCurrent(lease)) {
+            MediaControlGateway.restoreHandsFreeMedia(context, hold)
+        }
     }
 
-    private fun afterTemporaryPause(keepPaused: Boolean, onReady: (HandsFreeMediaHold) -> Unit) {
+    private fun afterTemporaryPause(lease: ControlLease, keepPaused: Boolean, onReady: (HandsFreeMediaHold) -> Unit) {
         cancel()
+        if (!ControlOwnership.isCurrent(lease)) return
+        activeLease = lease
         val hold = MediaControlGateway.holdHandsFreeMedia(context, keepPaused)
         activeHold = hold
         focusHeld = runCatching { audioManager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
         val deadline = SystemClock.elapsedRealtime() + PAUSE_WAIT_MS
         val pauseCheck = object : Runnable {
             override fun run() {
-                if (activeHold !== hold) return
+                if (!owns(hold)) return
                 if (hold.pauseRequested && SystemClock.elapsedRealtime() < deadline &&
                     MediaControlGateway.handsFreeMediaIsStillPlaying(context, hold)
                 ) {
@@ -122,13 +140,14 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
     }
 
     private fun acknowledgePlay(hold: HandsFreeMediaHold, onFinished: (VoicePlaybackResult) -> Unit) {
+        val lease = activeLease ?: return
         val target = hold.target
-        val failure = MediaControlGateway.handsFreePlayFailure(context, target)
+        val failure = MediaControlGateway.handsFreePlayFailure(context, target, lease)
         if (failure != null) {
             reportFailure(hold, failure, onFinished)
         } else {
             runAfterCue(hold, R.raw.cue_hands_free_playing, restore = false, onFinished) {
-                MediaControlGateway.resumeHandsFreeMedia(context, target)
+                MediaControlGateway.resumeHandsFreeMedia(context, target, lease)
             }
         }
     }
@@ -141,14 +160,16 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         operation: () -> VoicePlaybackResult
     ) {
         playCue(hold, cue) { played ->
-                if (activeHold !== hold) return@playCue
+                if (!owns(hold)) return@playCue
                 if (!played) onFeedback("Voice acknowledgement unavailable; applying command")
                 if (CallControlGateway.hasOngoingCall(context) || HandsFreeSession.batteryTooLow(context)) {
                     val result = VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Hands-free command interrupted.")
                     finish(hold, restore = true) { onFinished(result) }
                     return@playCue
                 }
-                val result = operation()
+                val result = runCatching { operation() }.getOrElse {
+                    VoicePlaybackResult(VoicePlaybackStatus.FAILED, "The media command could not finish.")
+                }
                 when {
                     result.status == VoicePlaybackStatus.SUCCESS -> finish(hold, restore) { onFinished(result) }
                     result.canUseDefaultRewind -> runAfterCue(
@@ -179,11 +200,11 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
     // error as a successful acknowledgement.
     private fun playCue(hold: HandsFreeMediaHold, @RawRes resource: Int, done: (Boolean) -> Unit) {
         fun attempt(retry: Boolean) {
-            if (activeHold !== hold) return
+            if (!owns(hold)) return
             prompt.playResource(resource,
-                onFinished = { if (activeHold === hold) done(true) },
+                onFinished = { if (owns(hold)) done(true) },
                 onFailure = {
-                    if (activeHold === hold) {
+                    if (owns(hold)) {
                         if (retry) handler.postDelayed({ attempt(false) }, 200L)
                         else done(false)
                     }
@@ -199,12 +220,16 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
     }
 
     private fun finish(hold: HandsFreeMediaHold, restore: Boolean, onFinished: () -> Unit) {
-        if (activeHold !== hold) return
+        if (!owns(hold)) return
         activeHold = null
+        activeLease = null
         releaseFocus()
         if (restore) MediaControlGateway.restoreHandsFreeMedia(context, hold)
         onFinished()
     }
+
+    private fun owns(hold: HandsFreeMediaHold): Boolean = activeHold === hold &&
+        activeLease?.let(ControlOwnership::isCurrent) == true
 
     @RawRes
     private fun rewindCue(seconds: Int): Int = when (seconds) {
@@ -222,3 +247,4 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         const val PAUSE_CHECK_MS = 75L
     }
 }
+

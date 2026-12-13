@@ -15,7 +15,11 @@ When no recording or call operation is active:
 - triple press within 800 ms: rewind by 10 seconds, or use the app's default rewind;
 - four presses within 800 ms: forward by 10 seconds, or use the app's default forward.
 
-During recording, any received press stops and saves the recording immediately.
+During a Bluetooth-button-owned recording, that button controls Stop and the
+configured warning-window extension gesture. Button events cannot control a
+voice-owned or manual recording. Voice controls likewise cannot affect another
+owner's recording. Explicit manual Stop and save and safety interruptions remain
+available. See [Independent control state machines](control-state-machines.md).
 The app must save audio before attempting transcription.
 
 If supported media is active or paused, double press captures the source app,
@@ -44,7 +48,8 @@ instead of reimplementing the workflows.
 4. Pause the active compatible media session when creating a linked voice note.
 5. Play a start acknowledgement.
 6. Record Praveen's voice in a foreground service with a visible indicator.
-7. Stop on another remote press or after 40 seconds.
+7. Stop on the owning control loop's stop command or the applicable recording
+   deadline, while preserving manual Stop and save and safety interruptions.
 8. Save the original audio first, then play a stop acknowledgement.
 9. Resume only the media session Rider Notes paused after about 1.5 seconds.
 10. Create a transcript for every recording and retain failed work for retry.

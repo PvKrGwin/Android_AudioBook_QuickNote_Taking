@@ -1,5 +1,9 @@
 # Chit-Chat Notes voice controls
 
+Bluetooth, voice and manual commands use independent input state and one exclusive
+operation owner. See [Independent control state machines](control-state-machines.md)
+for the ownership, suspend/resume and manual Stop behavior.
+
 ## Spoken address
 
 The displayed address is **Chit-Chat Notes**. Spaced `chit chat` and joined

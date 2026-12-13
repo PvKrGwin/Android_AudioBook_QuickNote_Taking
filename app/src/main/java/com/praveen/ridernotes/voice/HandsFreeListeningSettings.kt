@@ -27,6 +27,7 @@ import com.praveen.ridernotes.appearance.TactileButton
 import com.praveen.ridernotes.appearance.TactileTextButton
 import com.praveen.ridernotes.appearance.adaptiveStatusColor
 import com.praveen.ridernotes.recording.HandsFreeSession
+import com.praveen.ridernotes.recording.ControlOwner
 
 @Composable
 internal fun HandsFreeListeningSettings(
@@ -55,6 +56,8 @@ internal fun HandsFreeListeningSettings(
             Text("After the normal wake beep, you can also say “Back 20”. The word “seconds” is optional.",
                 style = MaterialTheme.typography.bodySmall)
             Text("During recording, the local keyword listener handles the full Stop phrase directly. Scrib checks a short utterance only if needed.",
+                style = MaterialTheme.typography.bodySmall)
+            Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
                 style = MaterialTheme.typography.bodySmall)
             Text(
                 "Listening ends when you stop the session or the battery drops below 15%. " +
@@ -103,7 +106,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
         ) {
             Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                 Text(
-                    "Hands-free mode is on",
+                    if (state.suspendedForOwner) "Hands-free mode is waiting" else "Hands-free mode is on",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -129,6 +132,13 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
             if (expanded) {
                 Text(state.diagnostics ?: "Waiting for microphone samples…")
                 Text("Last command: " + (state.lastCommand ?: "None detected"))
+                Text("Control owner: " + when (state.controlOwner) {
+                    ControlOwner.BLUETOOTH -> "Bluetooth buttons"
+                    ControlOwner.HANDS_FREE -> "Voice"
+                    ControlOwner.MANUAL -> "Manual controls"
+                    null -> "None · ready"
+                })
+                if (state.suspendedForOwner) Text("Voice listening resumes after the current operation finishes.")
                 state.lastVoiceStopSource?.let { Text("Last voice stop: $it") }
                 Text("Wake and recording stop: local keyword listener · other commands: Scrib")
                 Text("Status: " + (state.message ?: "Starting"))

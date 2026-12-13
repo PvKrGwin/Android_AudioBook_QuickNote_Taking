@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Waits for a command without writing microphone samples to a file. */
 internal class HandsFreeCommandCapture(
     context: Context,
-    private val onResult: (LockScreenVoiceCommandDetector.Result) -> Unit,
+    private val onResult: (LockScreenVoiceCommandDetector.Result, ControlLease) -> Unit,
     private val onReady: () -> Unit,
     private val onFailure: (String) -> Unit,
     private val onClosed: () -> Unit,
@@ -57,6 +57,7 @@ internal class HandsFreeCommandCapture(
     @Volatile private var directBackWindow = false
     private val windowLock = Any()
     private var windowGeneration = 0L
+    private var windowLease: ControlLease? = null
     private var scribProbe: ScribCommandProbe? = null // Main-thread-owned, one per submission.
     private val commandAudio = RecentVoiceSamples(16000 * 4)
     private val inlineBackAudio = InlineBackCommandCapture()
@@ -70,7 +71,10 @@ internal class HandsFreeCommandCapture(
     private fun beginWindow(directBack: Boolean, after: Long, until: Long): Long? =
         synchronized(windowLock) {
             if (closed.get() || paused.get() || commandUntil != 0L) return@synchronized null
+            val lease = ControlOwnership.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT)
+                ?: return@synchronized null
             windowGeneration++
+            windowLease = lease
             directBackWindow = directBack
             commandAfter = after
             commandUntil = until
@@ -80,14 +84,18 @@ internal class HandsFreeCommandCapture(
 
     private fun isCurrentWindow(generation: Long): Boolean = synchronized(windowLock) {
         windowGeneration == generation && commandUntil != 0L &&
+            windowLease?.let(ControlOwnership::isCurrent) == true &&
             !closed.get() && !paused.get() && SystemClock.elapsedRealtime() <= commandUntil
     }
 
     private fun finishCommand(generation: Long, command: VoiceCommand?) {
         if (!isCurrentWindow(generation) || !paused.compareAndSet(false, true)) return
-        endWindow()
-        if (command != null) onResult(LockScreenVoiceCommandDetector.Result.Command(command))
-        else onResult(LockScreenVoiceCommandDetector.Result.Unclear)
+        val lease = synchronized(windowLock) { windowLease } ?: return
+        // The service keeps this exact input lease through command acknowledgement
+        // or promotes it into a recording. Closing this window must not release it.
+        endWindow(releaseLease = false)
+        if (command != null) onResult(LockScreenVoiceCommandDetector.Result.Command(command), lease)
+        else onResult(LockScreenVoiceCommandDetector.Result.Unclear, lease)
     }
 
     private fun submitAudio(samples: FloatArray, directBack: Boolean) {
@@ -186,13 +194,16 @@ internal class HandsFreeCommandCapture(
         main.postDelayed(expiry, delayMs + 15000L)
     }
 
-    private fun endWindow() {
-        synchronized(windowLock) {
+    private fun endWindow(releaseLease: Boolean = true) {
+        val lease = synchronized(windowLock) {
+            val previous = windowLease
             windowGeneration++
+            windowLease = null
             commandUntil = 0L
             commandAfter = 0L
             submitted = false
             directBackWindow = false
+            previous
         }
         wakePrompt.cancel()
         scribProbe?.close()
@@ -203,6 +214,7 @@ internal class HandsFreeCommandCapture(
         tone = null
         if (focusHeld) runCatching { manager.abandonAudioFocusRequest(focus) }
         focusHeld = false
+        if (releaseLease && lease != null) ControlOwnership.release(lease)
     }
 
     private fun captureCommand(samples: ShortArray, count: Int) {
@@ -257,8 +269,13 @@ internal class HandsFreeCommandCapture(
     }
 
     fun continueListening() {
+        if (closed.get() || ControlOwnership.snapshot.lease != null) return
         resetRequested.set(true)
         paused.set(false)
+    }
+
+    fun ownsLease(lease: ControlLease): Boolean = synchronized(windowLock) {
+        windowLease == lease && ControlOwnership.isCurrent(lease)
     }
 
     fun close() {

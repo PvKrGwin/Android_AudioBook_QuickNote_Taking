@@ -17,7 +17,10 @@ internal object HandsFreeSession {
         val message: String? = null,
         val diagnostics: String? = null,
         val lastCommand: String? = null,
-        val lastVoiceStopSource: String? = null
+        val lastVoiceStopSource: String? = null,
+        val controlOwner: ControlOwner? = null,
+        val controlPhase: ControlPhase? = null,
+        val suspendedForOwner: Boolean = false
     ) {
         val isActive: Boolean get() = startedAtElapsedMs != 0L
         val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
@@ -102,8 +105,26 @@ internal object HandsFreeSession {
     }
 
     @MainThread
+    fun updateOwnership(control: ControlState, suspended: Boolean) {
+        val session = state.value
+        if (session.isActive) current.value = session.copy(
+            controlOwner = control.lease?.owner,
+            controlPhase = control.phase,
+            suspendedForOwner = suspended
+        )
+    }
+
+    @MainThread
     fun finish(message: String? = null, expectedStartedAt: Long = state.value.startedAtElapsedMs) {
         if (state.value.startedAtElapsedMs == expectedStartedAt) current.value = State(message = message)
     }
 }
+
+/** Enabling listening is persistent session intent; another owner's operation only suspends it. */
+internal fun shouldResumeHandsFreeListening(
+    sessionActive: Boolean,
+    currentLease: ControlLease?,
+    recordingFlowActive: Boolean,
+    captureClosing: Boolean
+): Boolean = sessionActive && currentLease == null && !recordingFlowActive && !captureClosing
 

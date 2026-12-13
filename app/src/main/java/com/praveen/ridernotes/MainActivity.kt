@@ -142,6 +142,7 @@ import com.praveen.ridernotes.input.RemoteButtonConfig
 import com.praveen.ridernotes.input.GestureActionConfig
 import com.praveen.ridernotes.input.RemotePressPatternDetector
 import com.praveen.ridernotes.media.MediaControlGateway
+import com.praveen.ridernotes.media.DeferredNotePlaybackRequest
 import com.praveen.ridernotes.media.SharedMediaLinkStore
 import com.praveen.ridernotes.media.YouTubeSourceLink
 import com.praveen.ridernotes.recording.HandsFreeSession
@@ -149,6 +150,11 @@ import com.praveen.ridernotes.recording.NoteBackupRestore
 import com.praveen.ridernotes.recording.SavedVoiceNote
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import com.praveen.ridernotes.recording.RecordingController
+import com.praveen.ridernotes.recording.ControlLease
+import com.praveen.ridernotes.recording.ControlOwner
+import com.praveen.ridernotes.recording.ControlOperation
+import com.praveen.ridernotes.recording.ControlPhase
+import com.praveen.ridernotes.recording.ControlOwnership
 import com.praveen.ridernotes.recording.RiderRecordTileService
 import com.praveen.ridernotes.recording.PlaybackHighlightedTranscript
 import com.praveen.ridernotes.recording.VoiceRecordingService
@@ -191,6 +197,7 @@ class MainActivity : ComponentActivity() {
     private val voiceCommandFeedback by lazy { VoiceCommandFeedback(this) }
     private val voiceCommandHandler = Handler(Looper.getMainLooper())
     private var voiceCommandSession: VoiceCommandSession? = null
+    private var voiceFeedbackLease: ControlLease? = null
     private var voiceFeedbackPlaying = false
     private var voiceLaunchPending: VoiceLaunch? = null
     private var assistantRecordingSessionId: String? = null
@@ -212,7 +219,8 @@ class MainActivity : ComponentActivity() {
         CloudSyncManager.Status(null, CloudSyncManager.Mode.OFF, "")
     )
     private val cloudConflict = mutableStateOf<CloudRevision?>(null)
-    private var pendingTopicRecordingRequest: Pair<String, Int?>? = null
+    private data class TopicRecordingRequest(val groupId: String, val index: Int?, val lease: ControlLease)
+    private var pendingTopicRecordingRequest: TopicRecordingRequest? = null
     private val recordingBusy = mutableStateOf(recordingBlocksCloudReview())
     private val cloudSyncCompletionHandler = Handler(Looper.getMainLooper())
     private val pendingDevicePoll = object : Runnable {
@@ -381,6 +389,8 @@ class MainActivity : ComponentActivity() {
     private val mediaPlaybackMessage = mutableStateOf<String?>(null)
     private val playbackHandler = Handler(Looper.getMainLooper())
     private var notePlayer: MediaPlayer? = null
+    private var notePlaybackRequestGeneration = 0L
+    private var pendingNotePlaybackDownload: DeferredNotePlaybackRequest? = null
     private val playbackProgress = object : Runnable {
         override fun run() {
             val player = notePlayer ?: return
@@ -449,7 +459,7 @@ class MainActivity : ComponentActivity() {
                     mediaPlaybackMessage = mediaPlaybackMessage,
                     onRefreshNotes = ::refreshSavedNotes,
                     onPlayNote = ::playOrPauseNote,
-                    onStopNote = ::stopNotePlayback,
+                    onStopNote = ::stopNotePlaybackFromControl,
                     onSeekNote = ::seekNotePlayback,
                     onDeleteNotes = ::deleteNotes,
                     backupStatus = backupStatus,
@@ -821,6 +831,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         cancelVoiceCommand()
+        pendingTopicRecordingRequest?.lease?.let { lease ->
+            if (!RecordingController.hasAcceptedRecording(lease)) ControlOwnership.release(lease)
+        }
+        pendingTopicRecordingRequest = null
         stopNotePlayback()
         remoteSetupHandler.removeCallbacks(remoteTrainingTimeout)
         cloudSyncCompletionHandler.removeCallbacks(settleCloudSyncCompletion)
@@ -1012,9 +1026,15 @@ class MainActivity : ComponentActivity() {
             return
         }
         cancelVoiceCommand()
+        val lease = ControlOwnership.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT)
+        if (lease == null) {
+            voiceCommandMessage.value = "Another control operation is active. Try again when it finishes."
+            return
+        }
         voiceCommandMessage.value = null
         listeningForVoiceCommand.value = true
         val session = VoiceCommandSession(
+            lease = lease,
             playbackTarget = MediaControlGateway.voicePlaybackTarget(this),
             playingAtEntry = MediaControlGateway.snapshotVoiceCommandMedia(this),
             assistantId = if (assistantOpened) UUID.randomUUID().toString() else null
@@ -1028,7 +1048,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun canContinueVoiceCommand(session: VoiceCommandSession): Boolean =
-        voiceCommandSession === session && voiceCommandScreenReady() && !recordingBlocksCloudReview()
+        voiceCommandSession === session && ControlOwnership.isCurrent(session.lease) &&
+            ControlOwnership.snapshot.phase != ControlPhase.FINISHING &&
+            voiceCommandScreenReady() && !recordingBlocksCloudReview()
 
     private fun listenInVoiceCommandSession(session: VoiceCommandSession) {
         if (!canContinueVoiceCommand(session)) return
@@ -1068,30 +1090,37 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun executeVoiceCommand(command: VoiceCommand, session: VoiceCommandSession) {
+        if (!canContinueVoiceCommand(session)) return
+        if (command == VoiceCommand.Pause || command == VoiceCommand.Play || command is VoiceCommand.Rewind) {
+            if (!ControlOwnership.promote(session.lease, ControlOperation.PLAYBACK)) return
+            ControlOwnership.markActive(session.lease)
+        }
         when (command) {
             VoiceCommand.Record, VoiceCommand.RecordStandalone -> {
-                cancelVoiceCommand()
+                closeVoiceCommand(releaseOwnership = false)
                 val result = RecordingController.startVoice(
                     this,
                     standalone = command == VoiceCommand.RecordStandalone,
                     voiceCommandMedia = session.playingAtEntry,
-                    assistantSessionId = session.assistantId
+                    assistantSessionId = session.assistantId,
+                    lease = session.lease
                 )
+                if (!RecordingController.hasAcceptedRecording(session.lease)) ControlOwnership.release(session.lease)
                 voiceRecordingActive.value = RecordingController.isVoiceRecordingActive
                 assistantRecordingSessionId = session.assistantId.takeIf { voiceRecordingActive.value }
                 voiceCommandMessage.value = result.takeUnless { voiceRecordingActive.value }
             }
             VoiceCommand.Pause -> completeVoicePlaybackCommand(
-                MediaControlGateway.pausePlayback(this, session.playbackTarget), session
+                MediaControlGateway.pausePlayback(this, session.playbackTarget, lease = session.lease), session
             )
             VoiceCommand.Play -> completeVoicePlaybackCommand(
-                MediaControlGateway.resumePlayback(this, session.playbackTarget), session
+                MediaControlGateway.resumePlayback(this, session.playbackTarget, lease = session.lease), session
             )
             VoiceCommand.Stop -> completeVoiceCommand(
                 "No recording is active.", VoiceCommandFeedback.Cue.NO_RECORDING
             )
             is VoiceCommand.Rewind -> completeVoicePlaybackCommand(
-                MediaControlGateway.rewindPlayback(this, command.seconds, session.playbackTarget), session
+                MediaControlGateway.rewindPlayback(this, command.seconds, session.playbackTarget, lease = session.lease), session
             )
         }
     }
@@ -1105,9 +1134,9 @@ class MainActivity : ComponentActivity() {
             MediaControlGateway.VoicePlaybackStatus.NO_MEDIA -> VoiceCommandFeedback.Cue.NO_MEDIA
             else -> VoiceCommandFeedback.Cue.MEDIA_ACTION_UNAVAILABLE
         }
-        completeVoiceCommand(result.message, cue)
-        if (result.status == MediaControlGateway.VoicePlaybackStatus.SUCCESS && session.assistantId != null) {
-            playVoiceFeedback(VoiceCommandFeedback.Cue.SESSION_CLOSE, ::returnFromAssistantSession)
+        val closeAssistant = result.status == MediaControlGateway.VoicePlaybackStatus.SUCCESS && session.assistantId != null
+        completeVoiceCommand(result.message, cue ?: if (closeAssistant) VoiceCommandFeedback.Cue.SESSION_CLOSE else null) {
+            if (closeAssistant) returnFromAssistantSession()
         }
     }
 
@@ -1115,10 +1144,25 @@ class MainActivity : ComponentActivity() {
         if (voiceCommandScreenReady() && !recordingBlocksCloudReview()) moveTaskToBack(true)
     }
 
-    private fun completeVoiceCommand(message: String, cue: VoiceCommandFeedback.Cue? = null) {
-        cancelVoiceCommand()
+    private fun completeVoiceCommand(message: String, cue: VoiceCommandFeedback.Cue? = null, onComplete: () -> Unit = {}) {
+        val lease = voiceCommandSession?.lease ?: voiceFeedbackLease
+        closeVoiceCommand(releaseOwnership = false)
         voiceCommandMessage.value = message
-        if (cue != null) playVoiceFeedback(cue)
+        if (lease == null || !ControlOwnership.isCurrent(lease)) return
+        ControlOwnership.markFinishing(lease)
+        if (cue != null) {
+            voiceFeedbackLease = lease
+            playVoiceFeedback(cue) {
+                if (voiceFeedbackLease == lease && ControlOwnership.isCurrent(lease)) {
+                    voiceFeedbackLease = null
+                    ControlOwnership.release(lease)
+                    onComplete()
+                }
+            }
+        } else {
+            ControlOwnership.release(lease)
+            onComplete()
+        }
     }
 
     private fun playVoiceFeedback(cue: VoiceCommandFeedback.Cue, onComplete: () -> Unit = {}) {
@@ -1129,13 +1173,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun cancelVoiceCommand() {
+    private fun cancelVoiceCommand() = closeVoiceCommand(releaseOwnership = true)
+
+    private fun closeVoiceCommand(releaseOwnership: Boolean) {
         voiceCommandHandler.removeCallbacksAndMessages(null)
+        val sessionLease = voiceCommandSession?.lease
+        val feedbackLease = voiceFeedbackLease
         voiceCommandSession = null
+        voiceFeedbackLease = null
         if (listeningForVoiceCommand.value) voiceCommandListener.cancel()
         listeningForVoiceCommand.value = false
         if (voiceFeedbackPlaying) voiceCommandFeedback.cancel()
         voiceFeedbackPlaying = false
+        if (releaseOwnership) {
+            sessionLease?.let(ControlOwnership::release)
+            feedbackLease?.let(ControlOwnership::release)
+        }
     }
 
     private fun requestRecordingPermissions() {
@@ -1501,20 +1554,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startTopicRecording(groupId: String, index: Int?) {
-        if (RecordingController.isRecordingOrStarting || RecordingController.isFinishingRecording) {
-            backupStatus.value = "Recording is already active or finishing"
+        val lease = ControlOwnership.tryAcquire(ControlOwner.MANUAL, ControlOperation.RECORDING)
+        if (lease == null) {
+            backupStatus.value = "Another control operation is active. Try again when it finishes."
             return
         }
+        startTopicRecording(TopicRecordingRequest(groupId, index, lease))
+    }
+
+    private fun startTopicRecording(request: TopicRecordingRequest) {
+        val (groupId, index, lease) = request
+        if (!ControlOwnership.isCurrent(lease) || ControlOwnership.snapshot.phase != ControlPhase.ACCEPTED) return
         if (PhoneBattery.rejectRecording(this)) {
             backupStatus.value = PhoneBattery.recordingBlocked
+            ControlOwnership.release(lease)
             return
         }
         if (PhoneStorageFeedback.rejectRecording(this)) {
             backupStatus.value = DeviceStorage.retry
+            ControlOwnership.release(lease)
             return
         }
         RecordingController.blockingCloudRevision(this)?.let { revision ->
-            pendingTopicRecordingRequest = groupId to index
+            pendingTopicRecordingRequest = request
             cloudConflict.value = revision
             backupStatus.value =
                 "Cloud update from ${revision.deviceName} must be resolved before recording"
@@ -1522,7 +1584,7 @@ class MainActivity : ComponentActivity() {
         }
         pendingTopicRecordingRequest = null
         TopicLibraryRepository.setPendingRecordingGroup(this, groupId, index)
-        val result = RecordingController.startTopic(this)
+        val result = RecordingController.startTopicWithLease(this, lease)
         if (!result.contains("requested", ignoreCase = true)) {
             TopicLibraryRepository.clearPendingRecordingGroup(this)
             topicRecordingActive.value = false
@@ -1565,9 +1627,9 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        pendingTopicRecordingRequest?.let { (groupId, index) ->
+        pendingTopicRecordingRequest?.let { request ->
             pendingTopicRecordingRequest = null
-            startTopicRecording(groupId, index)
+            startTopicRecording(request)
         }
     }
 
@@ -1627,82 +1689,150 @@ class MainActivity : ComponentActivity() {
     private fun playOrPauseNote(note: SavedVoiceNote) {
         if (note.textOnly) return
         if (playingFileName.value == note.audioFile.name || note.audioFile.isFile) {
-            mediaPlaybackMessage.value = null
             playOrPauseNoteFile(note, note.audioFile)
             return
         }
         if (downloadingRecording.value != null) return
+        val state = ControlOwnership.snapshot
+        if (state.lease != null) {
+            mediaPlaybackMessage.value = "Another control operation is active. Try again when it finishes."
+            return
+        }
+        val request = DeferredNotePlaybackRequest(++notePlaybackRequestGeneration, state.revision)
+        pendingNotePlaybackDownload = request
         downloadingRecording.value = note.audioFile.name
         mediaPlaybackMessage.value = "Downloading ${note.title}…"
+        // Network transfer holds no control lease. Other operations remain usable.
         Thread {
             val result = runCatching { PhoneMediaStorage.obtain(this, note.audioFile) }
             runOnUiThread {
-                if (downloadingRecording.value != note.audioFile.name) return@runOnUiThread
+                if (pendingNotePlaybackDownload !== request) return@runOnUiThread
+                pendingNotePlaybackDownload = null
                 downloadingRecording.value = null
+                if (isDestroyed || isFinishing) return@runOnUiThread
                 result.onSuccess {
-                    mediaPlaybackMessage.value = null
-                    playOrPauseNoteFile(note, it)
+                    if (request.canRequestPlayback(notePlaybackRequestGeneration, ControlOwnership.snapshot)) {
+                        playOrPauseNoteFile(note, it, request)
+                    } else if (request.generation == notePlaybackRequestGeneration) {
+                        mediaPlaybackMessage.value = "Download complete. Tap Play when you're ready."
+                    }
                 }.onFailure {
                     PhoneStorageFeedback.report(this, it)
-                    mediaPlaybackMessage.value = it.message ?: "Download failed. Tap Play to try again."
+                    if (request.generation == notePlaybackRequestGeneration) {
+                        mediaPlaybackMessage.value = it.message ?: "Download failed. Tap Play to try again."
+                    }
                 }
             }
         }.start()
     }
 
-    private fun playOrPauseNoteFile(note: SavedVoiceNote, audio: File) {
-        if (playingFileName.value == note.audioFile.name) {
-            val player = notePlayer ?: return
-            if (player.isPlaying) {
-                player.pause()
-                playbackPaused.value = true
-                playbackHandler.removeCallbacks(playbackProgress)
+    private fun withNotePlaybackOwnership(
+        request: DeferredNotePlaybackRequest? = null,
+        operation: () -> Unit
+    ) {
+        val lease = ControlOwnership.tryAcquire(ControlOwner.MANUAL, ControlOperation.PLAYBACK)
+        if (lease == null) {
+            mediaPlaybackMessage.value = if (request == null) {
+                "Another control operation is active. Try again when it finishes."
             } else {
-                player.start()
-                playbackPaused.value = false
-                playbackHandler.post(playbackProgress)
+                "Download complete. Tap Play when you're ready."
             }
             return
         }
-
-        stopNotePlayback()
         try {
-            PhoneMediaStorage.protectPlayback(audio)
-            notePlayer = MediaPlayer().apply {
-                setDataSource(audio.absolutePath)
-                setOnCompletionListener { stopNotePlayback() }
-                setOnErrorListener { _, _, _ ->
-                    stopNotePlayback()
-                    true
+            // Revalidate after admission too: another operation could have
+            // started and finished between the completion check and this claim.
+            if (request != null && !request.matchesAdmission(
+                    notePlaybackRequestGeneration, ControlOwnership.snapshot, lease
+                )) {
+                if (request.generation == notePlaybackRequestGeneration) {
+                    mediaPlaybackMessage.value = "Download complete. Tap Play when you're ready."
                 }
-                prepare()
-                playingDurationMs.value = duration.toLong()
-                playingPositionMs.value = 0L
-                start()
+                return
             }
-            playingFileName.value = note.audioFile.name
-            playbackPaused.value = false
-            playbackHandler.removeCallbacks(playbackProgress)
-            playbackHandler.post(playbackProgress)
-        } catch (_: Exception) {
-            stopNotePlayback()
+            if (!ControlOwnership.markActive(lease) || !MediaControlGateway.cancelPendingResumeForPlayback(lease)) return
+            notePlaybackRequestGeneration++
+            mediaPlaybackMessage.value = null
+            operation()
+        } finally {
+            ControlOwnership.markFinishing(lease)
+            ControlOwnership.release(lease)
+        }
+    }
+
+    private fun playOrPauseNoteFile(
+        note: SavedVoiceNote,
+        audio: File,
+        request: DeferredNotePlaybackRequest? = null
+    ) {
+        withNotePlaybackOwnership(request) {
+            try {
+                if (playingFileName.value == note.audioFile.name) {
+                    val player = notePlayer ?: return@withNotePlaybackOwnership
+                    if (player.isPlaying) {
+                        player.pause()
+                        playbackPaused.value = true
+                        playbackHandler.removeCallbacks(playbackProgress)
+                    } else {
+                        player.start()
+                        playbackPaused.value = false
+                        playbackHandler.post(playbackProgress)
+                    }
+                    return@withNotePlaybackOwnership
+                }
+
+                stopNotePlayback(invalidatePendingRequest = false)
+                PhoneMediaStorage.protectPlayback(audio)
+                val player = MediaPlayer()
+                notePlayer = player
+                player.apply {
+                    setDataSource(audio.absolutePath)
+                    setOnCompletionListener { completed ->
+                        if (notePlayer === completed) stopNotePlayback(invalidatePendingRequest = false)
+                    }
+                    setOnErrorListener { failed, _, _ ->
+                        if (notePlayer === failed) stopNotePlayback(invalidatePendingRequest = false)
+                        true
+                    }
+                    prepare()
+                    playingDurationMs.value = duration.toLong()
+                    playingPositionMs.value = 0L
+                    start()
+                }
+                playingFileName.value = note.audioFile.name
+                playbackPaused.value = false
+                playbackHandler.removeCallbacks(playbackProgress)
+                playbackHandler.post(playbackProgress)
+            } catch (_: Exception) {
+                stopNotePlayback(invalidatePendingRequest = false)
+                mediaPlaybackMessage.value = "Audio could not play. Tap Play to try again."
+            }
         }
     }
 
     private fun seekNotePlayback(positionMs: Long) {
         val player = notePlayer ?: return
-        val bounded = positionMs.coerceIn(0L, playingDurationMs.value)
-        runCatching { player.seekTo(bounded.toInt()) }
-        playingPositionMs.value = bounded
+        withNotePlaybackOwnership {
+            val bounded = positionMs.coerceIn(0L, playingDurationMs.value)
+            runCatching { player.seekTo(bounded.toInt()) }
+                .onSuccess { playingPositionMs.value = bounded }
+                .onFailure { mediaPlaybackMessage.value = "Audio position could not change. Try again." }
+        }
     }
 
-    private fun stopNotePlayback() {
+    private fun stopNotePlaybackFromControl() {
+        withNotePlaybackOwnership { stopNotePlayback(invalidatePendingRequest = false) }
+    }
+
+    private fun stopNotePlayback(invalidatePendingRequest: Boolean = true) {
+        if (invalidatePendingRequest) notePlaybackRequestGeneration++
         playbackHandler.removeCallbacks(playbackProgress)
-        notePlayer?.runCatching {
-            if (isPlaying) stop()
-            release()
-        }
+        val player = notePlayer
         notePlayer = null
+        if (player != null) {
+            runCatching { if (player.isPlaying) player.stop() }
+            runCatching { player.release() }
+        }
         playingFileName.value = null
         playingPositionMs.value = 0L
         playingDurationMs.value = 0L
@@ -2005,6 +2135,7 @@ class MainActivity : ComponentActivity() {
     private enum class VoiceLaunch { REGULAR, ASSISTANT }
 
     private class VoiceCommandSession(
+        val lease: ControlLease,
         val playbackTarget: MediaControlGateway.VoicePlaybackTarget,
         val playingAtEntry: MediaControlGateway.VoiceCommandMedia?,
         val assistantId: String?
