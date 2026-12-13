@@ -4,6 +4,7 @@ import com.praveen.ridernotes.common.DeviceStorage
 import com.praveen.ridernotes.appearance.*
 import com.praveen.ridernotes.common.DeviceStorageDialog
 import com.praveen.ridernotes.common.DeviceStorageWarning
+import com.praveen.ridernotes.common.LocalButtonClickEffect
 import com.praveen.ridernotes.recording.PhoneStorageFeedback
 
 import com.praveen.ridernotes.recording.PhoneBattery
@@ -71,19 +72,19 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import com.praveen.ridernotes.common.ClickEffectButton as Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.material3.OutlinedButton
+import com.praveen.ridernotes.common.ClickEffectOutlinedButton as OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.praveen.ridernotes.common.ClickEffectTextButton as TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1339,8 +1340,13 @@ class MainActivity : ComponentActivity() {
                         "${cloud.label} already contains RiderNotes_Full_Backup.zip. " +
                             "Download it and use it as this device's starting copy?"
                     )
-                    .setPositiveButton("Yes, download") { _, _ -> replaceLocalFromCloud(cloud) }
-                    .setNegativeButton("No, keep local", null)
+                    .setPositiveButton("Yes, download") { dialog, which ->
+                        (dialog as? android.app.AlertDialog)?.getButton(which)?.let(::emitNativeViewStars)
+                        replaceLocalFromCloud(cloud)
+                    }
+                    .setNegativeButton("No, keep local") { dialog, which ->
+                        (dialog as? android.app.AlertDialog)?.getButton(which)?.let(::emitNativeViewStars)
+                    }
                     .show()
             }
         }.start()
@@ -1434,10 +1440,15 @@ class MainActivity : ComponentActivity() {
         val choices = available.map { it.first }.toTypedArray()
         android.app.AlertDialog.Builder(this)
             .setTitle("Replace local Rider Notes data")
-            .setItems(choices.map { it.label }.toTypedArray()) { _, index ->
+            .setItems(choices.map { it.label }.toTypedArray()) { dialog, index ->
+                (dialog as? android.app.AlertDialog)?.listView?.let { list ->
+                    list.getChildAt(index - list.firstVisiblePosition)?.let(::emitNativeViewStars)
+                }
                 confirmFullCloudRestore(choices[index])
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Cancel") { dialog, which ->
+                (dialog as? android.app.AlertDialog)?.getButton(which)?.let(::emitNativeViewStars)
+            }
             .show()
     }
 
@@ -1448,8 +1459,13 @@ class MainActivity : ComponentActivity() {
                 "Use the complete ZIP from ${cloud.label}? Current local Rider Notes content " +
                     "will be replaced after a safety backup is created."
             )
-            .setPositiveButton("Yes, replace local") { _, _ -> replaceLocalFromCloud(cloud) }
-            .setNegativeButton("No", null)
+            .setPositiveButton("Yes, replace local") { dialog, which ->
+                (dialog as? android.app.AlertDialog)?.getButton(which)?.let(::emitNativeViewStars)
+                replaceLocalFromCloud(cloud)
+            }
+            .setNegativeButton("No") { dialog, which ->
+                (dialog as? android.app.AlertDialog)?.getButton(which)?.let(::emitNativeViewStars)
+            }
             .show()
     }
 
@@ -4024,14 +4040,15 @@ private fun PendingChangeDetails(
                 Text(heading, fontWeight = FontWeight.SemiBold)
                 changes.forEach { change ->
                     val target = change.target
+                    val clickEffect = LocalButtonClickEffect.current(RoundedCornerShape(6.dp))
                     Text(
                         text = "• ${change.label}" + if (target != null) "  ›" else "",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = if (target == null) Modifier else Modifier.fillMaxWidth().clickable(
                             onClickLabel = "Go to change",
                             role = Role.Button,
-                            onClick = { onNavigate(target) }
-                        )
+                            onClick = { clickEffect.emit(); onNavigate(target) }
+                        ).then(clickEffect.modifier)
                     )
                 }
             }

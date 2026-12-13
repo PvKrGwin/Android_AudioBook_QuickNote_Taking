@@ -17,8 +17,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.4.1"
-      - name: Run Android tests and build APK
-        run: gradle :app:testDebugUnitTest :app:assembleDebug
+      - name: Check shared desktop UI, run Android tests and build APK
+        run: gradle :desktopApp:compileKotlin :app:testDebugUnitTest :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: RiderNotes-M17.1-Voice-Diagnostics

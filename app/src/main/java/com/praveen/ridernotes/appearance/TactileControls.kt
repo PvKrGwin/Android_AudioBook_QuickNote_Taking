@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,9 +74,11 @@ internal class TactileFeedback(private val scope: CoroutineScope, private val on
     val interactionSource = MutableInteractionSource()
     private val sweep = Animatable(1f)
     private var sweepJob: Job? = null
+    private var emitStars: () -> Unit = {}
 
     fun activate(action: () -> Unit) {
         onTap()
+        runCatching { emitStars() }
         if (ValueAnimator.areAnimatorsEnabled()) {
             sweepJob?.cancel()
             sweepJob = scope.launch {
@@ -88,6 +91,8 @@ internal class TactileFeedback(private val scope: CoroutineScope, private val on
 
     @Composable
     fun motion(shape: Shape, pressedScale: Float = .965f): Modifier {
+        val stars = rememberButtonStarEffect(shape)
+        SideEffect { emitStars = stars.emit }
         val pressed by interactionSource.collectIsPressedAsState()
         val animate = ValueAnimator.areAnimatorsEnabled()
         val targetScale = if (pressed && animate) pressedScale else 1f
@@ -101,7 +106,7 @@ internal class TactileFeedback(private val scope: CoroutineScope, private val on
         )
         val primary = MaterialTheme.colorScheme.primary
         val secondary = MaterialTheme.colorScheme.secondary
-        if (!animate) return Modifier
+        if (!animate) return stars.modifier
 
         return Modifier.graphicsLayer {
             // A short tap can complete between two frames, so give it a small release dip too.
@@ -141,7 +146,7 @@ internal class TactileFeedback(private val scope: CoroutineScope, private val on
                     }
                 }
             }
-        }
+        }.then(stars.modifier)
     }
 }
 

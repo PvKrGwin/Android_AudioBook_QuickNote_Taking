@@ -11,6 +11,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import com.praveen.ridernotes.common.LocalButtonClickEffect
+import com.praveen.ridernotes.common.ClickEffectOutlinedButton as OutlinedButton
+import com.praveen.ridernotes.common.ClickEffectTextButton as TextButton
+import com.praveen.ridernotes.common.ClickEffectDropdownMenuItem as DropdownMenuItem
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +79,7 @@ fun MobileAppearance(content: @Composable () -> Unit) {
     CompositionLocalProvider(
         LocalReadingPreferences provides preferences,
         LocalTapFeedbackOutput provides tapOutput,
+        LocalButtonClickEffect provides { shape -> rememberButtonStarEffect(shape) },
         LocalArtworkRevision provides revision,
         LocalThemeArtworkActive provides theme.hasArtwork
     ) {
@@ -292,14 +297,16 @@ fun AppearanceDialog(onDismiss: () -> Unit) {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 238.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(MobileThemeCatalog.themes.filter { it.category == category }, key = { it.id }) { theme ->
+                        val clickEffect = LocalButtonClickEffect.current(CardDefaults.shape)
                         Card(onClick = {
+                            clickEffect.emit()
                             if (theme.motif == ArtMotif.CUSTOM && !PersonalArtwork.file(context).isFile) {
                                 picker.launch(arrayOf("image/*"))
                             } else controller.update { it.copy(themeId = theme.id) }
                         }, border = BorderStroke(
                             if (theme.id == settings.themeId) 2.dp else 1.dp,
                             if (theme.id == settings.themeId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                        ), modifier = Modifier.fillMaxWidth()) {
+                        ), modifier = Modifier.fillMaxWidth().then(clickEffect.modifier)) {
                             Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 ThemeArtwork(theme, 1f, Modifier.size(width = 72.dp, height = 88.dp), revision.longValue, preview = true)
