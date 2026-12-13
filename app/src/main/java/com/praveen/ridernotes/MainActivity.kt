@@ -142,6 +142,7 @@ import com.praveen.ridernotes.input.RemoteButtonConfig
 import com.praveen.ridernotes.input.GestureActionConfig
 import com.praveen.ridernotes.input.RemotePressPatternDetector
 import com.praveen.ridernotes.media.MediaControlGateway
+import com.praveen.ridernotes.lifecycle.MainActivityEntryViewModel
 import com.praveen.ridernotes.media.DeferredNotePlaybackRequest
 import com.praveen.ridernotes.media.SharedMediaLinkStore
 import com.praveen.ridernotes.media.YouTubeSourceLink
@@ -185,6 +186,9 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class MainActivity : ComponentActivity() {
+    private val foregroundEntryPolicy by lazy {
+        androidx.lifecycle.ViewModelProvider(this)[MainActivityEntryViewModel::class.java].policy
+    }
     private val detectorEnabled = mutableStateOf(false)
     private val microphoneEnabled = mutableStateOf(false)
     private val voiceCommandPreferences by lazy { getSharedPreferences("rider_voice_commands", MODE_PRIVATE) }
@@ -642,8 +646,15 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) armLaunchVoiceCommand(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (foregroundEntryPolicy.onStarted()) HandsFreeSession.endOnAppOpen(this)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        foregroundEntryPolicy.onExplicitOpenIntent()
+        HandsFreeSession.endOnAppOpen(this)
         setIntent(intent)
         handleDeferredCloudWriteIntent(intent)
         handleSharedMediaIntent(intent)
@@ -827,6 +838,11 @@ class MainActivity : ComponentActivity() {
         cloudSyncCompletionHandler.removeCallbacks(pendingDevicePoll)
         diagnosticMediaSession.isActive = false
         super.onPause()
+    }
+
+    override fun onStop() {
+        foregroundEntryPolicy.onStopped(isChangingConfigurations)
+        super.onStop()
     }
 
     override fun onDestroy() {

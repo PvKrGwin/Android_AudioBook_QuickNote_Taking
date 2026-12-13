@@ -4,6 +4,26 @@ Bluetooth, voice and manual commands use independent input state and one exclusi
 operation owner. See [Independent control state machines](control-state-machines.md)
 for the ownership, suspend/resume and manual Stop behavior.
 
+## Automatic session exit
+
+Hands-free listening ends at the earlier of these events:
+
+- **Two hours after Start hands-free listening.** This uses elapsed time from
+  that session's start. Commands, recordings and temporary suspension for
+  Bluetooth/manual control do not restart the timer.
+- **Opening or returning to Rider Notes.** This includes returning from the
+  launcher, recent apps or a link that brings the app to the foreground.
+
+Starting hands-free while Rider Notes is already open still works; it stays on
+when you lock the phone or switch away. Screen rotation and UI redraws do not
+count as reopening the app. A new listening session requires another deliberate
+tap on Start hands-free listening.
+
+Automatic exit ends background command listening and prevents it from restarting
+after a recording. An already accepted recording retains its normal Stop/save
+behavior and ownership. It is not discarded by the session exit. Manual End
+listening and the existing call/battery safeguards also remain available.
+
 ## Spoken address
 
 The displayed address is **Chit-Chat Notes**. Spaced `chit chat` and joined
@@ -94,6 +114,9 @@ short Back shortcut and optional duration units; strict recording Stop parsing;
 fallback grace, cancellation, availability, cooldown and closure. Shortcut
 capture tests check that a following number stays in the same utterance and
 that the prefix alone cannot trigger an action before the utterance ends.
+Session tests check the exact two-hour boundary, time spent suspended, stale
+session identity, immediate app-open invalidation, foreground return, explicit
+open intents and configuration replacement.
 The Android build validates generated keyword tokens and APK packaging.
 On-device recognition quality, route noise and response latency still require a
 microphone test. A useful check is to record a short note, say Chit-Chat Nodes

@@ -93,6 +93,7 @@ class VoiceRecordingService : Service() {
     private var handsFreeReminderAt = 0L
     private var handsFreeReminderPending = false
     private var handsFreeBatteryStopPending = false
+    private var handsFreeExpiration: Runnable? = null
 
     private val handsFreeReminder = Runnable {
         checkHandsFreeReminder()
@@ -112,7 +113,7 @@ class VoiceRecordingService : Service() {
     }
     private val handsFreeSafetyCheck = object : Runnable {
         override fun run() {
-            if (handsFreeStartedAt == 0L) return
+            if (!hasLiveHandsFreeSession()) return
             when {
                 HandsFreeSession.batteryTooLow(this@VoiceRecordingService) -> {
                     if (handsFreeRecording) {
@@ -172,6 +173,11 @@ class VoiceRecordingService : Service() {
         callSafetyCheck = object : Runnable {
             override fun run() {
                 if (!isCurrentRecording(lease) || !recordingStarted || stopping) return
+                if (handsFreeRecording && HandsFreeSession.batteryTooLow(this@VoiceRecordingService)) {
+                    handsFreeBatteryStopPending = true
+                    stopAndSave(HANDS_FREE_BATTERY_MESSAGE, expectedLease = lease)
+                    return
+                }
                 if (DeviceStorage.recordingMustStop(filesDir)) {
                     stopAndSave("low device storage", expectedLease = lease)
                     return
@@ -274,11 +280,20 @@ class VoiceRecordingService : Service() {
                     start()
                 }
             }
-            ACTION_ARM_HANDS_FREE -> startHandsFreeListening()
+            ACTION_ARM_HANDS_FREE -> startHandsFreeListening(
+                intent.getLongExtra(EXTRA_HANDS_FREE_STARTED_AT, 0L))
             ACTION_END_HANDS_FREE -> {
                 val expectedStartedAt = intent.getLongExtra(EXTRA_HANDS_FREE_STARTED_AT, 0L)
-                if (expectedStartedAt == handsFreeStartedAt) {
-                    endHandsFreeListening("Hands-free listening ended.")
+                val reason = HandsFreeEndReason.entries.firstOrNull {
+                    it.name == intent.getStringExtra(EXTRA_HANDS_FREE_END_REASON)
+                } ?: HandsFreeEndReason.USER
+                if (HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) {
+                    endHandsFreeListening(reason.message)
+                } else if (expectedStartedAt > 0L && handsFreeStartedAt == 0L) {
+                    // END can beat ARM to the service. Invalidate only the session
+                    // it addressed, leaving a newer accepted session untouched.
+                    HandsFreeSession.finish(reason.message, expectedStartedAt)
+                    stopIdleHandsFreeService()
                 }
             }
             ACTION_EXTEND -> recordingLease?.takeIf { validRecordingIntent(intent, it, ControlAction.EXTEND) }
@@ -337,7 +352,7 @@ class VoiceRecordingService : Service() {
             (ownInput || handsFreeCommandLease == lease || (handsFreeRecording && recordingLease == lease))
         handsFreeSuspendedForOwner = lease != null && !ownOperation
         HandsFreeSession.updateOwnership(control, handsFreeSuspendedForOwner)
-        if (handsFreeStartedAt == 0L) return
+        if (!hasLiveHandsFreeSession()) return
         if (handsFreeSuspendedForOwner) {
             handsFreeCapture?.pauseForAnnouncement()
             HandsFreeSession.updateMessage("Hands-free suspended · ${ownerLabel(checkNotNull(lease).owner)} owns control.")
@@ -346,13 +361,24 @@ class VoiceRecordingService : Service() {
         if (lease == null) resumeHandsFreeCommands()
     }
 
-    private fun startHandsFreeListening() {
+    private fun startHandsFreeListening(expectedStartedAt: Long) {
         val session = HandsFreeSession.state.value
-        if (!session.isActive) {
+        if (!HandsFreeSessionLifetime.matches(expectedStartedAt, session.startedAtElapsedMs)) {
+            if (!session.isActive) stopIdleHandsFreeService()
+            return
+        }
+        if (!HandsFreeSessionLifetime.canListen(expectedStartedAt, session.startedAtElapsedMs, SystemClock.elapsedRealtime())) {
+            HandsFreeSession.finish(HandsFreeEndReason.TIMEOUT.message, expectedStartedAt)
             stopIdleHandsFreeService()
             return
         }
-        if (handsFreeStartedAt != 0L) return
+        if (handsFreeStartedAt != 0L) {
+            if (handsFreeStartedAt != expectedStartedAt) {
+                HandsFreeSession.finish("The microphone is still closing. Tap Hands-free again.", expectedStartedAt)
+                endHandsFreeListening(HandsFreeEndReason.USER.message)
+            }
+            return
+        }
         if (handsFreeCapture != null || afterHandsFreeCaptureClosed != null) {
             HandsFreeSession.finish("The microphone is still closing. Tap Hands-free again.", session.startedAtElapsedMs)
             return
@@ -365,6 +391,7 @@ class VoiceRecordingService : Service() {
         }
         handsFreeStartedAt = session.startedAtElapsedMs
         handsFreeReminderAt = session.reminderAtElapsedMs
+        scheduleHandsFreeExpiration(handsFreeStartedAt)
         try {
             startForeground(NOTIFICATION_ID, buildNotification("Starting hands-free listening…"))
             handsFreeForeground = true
@@ -378,8 +405,42 @@ class VoiceRecordingService : Service() {
         }
     }
 
+    private fun scheduleHandsFreeExpiration(expectedStartedAt: Long) {
+        cancelHandsFreeExpiration()
+        val expiry = object : Runnable {
+            override fun run() {
+                if (!HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt) ||
+                    !hasLiveHandsFreeSession()) return
+                // Handler delays use uptime; the actual admission deadline always
+                // uses elapsedRealtime, including any time the device slept.
+                handler.postDelayed(this,
+                    HandsFreeSessionLifetime.remaining(expectedStartedAt, SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+            }
+        }
+        handsFreeExpiration = expiry
+        handler.postDelayed(expiry,
+            HandsFreeSessionLifetime.remaining(expectedStartedAt, SystemClock.elapsedRealtime()))
+    }
+
+    private fun cancelHandsFreeExpiration() {
+        handsFreeExpiration?.let(handler::removeCallbacks)
+        handsFreeExpiration = null
+    }
+
+    /** Gates queued work as well as microphone rearming after another owner finishes. */
+    private fun hasLiveHandsFreeSession(): Boolean {
+        val startedAt = handsFreeStartedAt
+        if (serviceDestroyed || startedAt == 0L) return false
+        val session = HandsFreeSession.state.value
+        if (HandsFreeSessionLifetime.canListen(startedAt, session.startedAtElapsedMs, SystemClock.elapsedRealtime())) return true
+        val message = if (session.startedAtElapsedMs == startedAt) HandsFreeEndReason.TIMEOUT.message
+            else session.message?.takeIf { !session.isActive } ?: HandsFreeEndReason.USER.message
+        endHandsFreeListening(message)
+        return false
+    }
+
     private fun openHandsFreeCapture() {
-        if (handsFreeCapture != null || !shouldResumeHandsFreeListening(
+        if (!hasLiveHandsFreeSession() || handsFreeCapture != null || !shouldResumeHandsFreeListening(
                 sessionActive = handsFreeStartedAt != 0L,
                 currentLease = ControlOwnership.snapshot.lease,
                 recordingFlowActive = recordingLease != null || recordingFlowRequestedAtElapsedMs != 0L,
@@ -452,6 +513,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun canHandleHandsFreeCommand(): Boolean {
+        if (!hasLiveHandsFreeSession()) return false
         if (HandsFreeSession.batteryTooLow(this)) {
             endHandsFreeListening(HANDS_FREE_BATTERY_MESSAGE, lowBattery = true)
             return false
@@ -533,7 +595,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun resumeHandsFreeCommands() {
-        if (serviceDestroyed || !shouldResumeHandsFreeListening(
+        if (!hasLiveHandsFreeSession() || !shouldResumeHandsFreeListening(
                 sessionActive = handsFreeStartedAt != 0L,
                 currentLease = ControlOwnership.snapshot.lease,
                 recordingFlowActive = recordingLease != null || recordingFlowRequestedAtElapsedMs != 0L ||
@@ -551,6 +613,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun announceHandsFreeReminder(capture: HandsFreeCommandCapture) {
+        if (!hasLiveHandsFreeSession()) return
         val lease = ControlOwnership.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT) ?: return
         handsFreeCommandLease = lease
         handsFreeReminderPending = false
@@ -560,6 +623,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun checkHandsFreeReminder() {
+        if (!hasLiveHandsFreeSession()) return
         if (handsFreeReminderAt == 0L || SystemClock.elapsedRealtime() < handsFreeReminderAt) return
         handsFreeReminderAt = 0L
         handsFreeReminderPending = true
@@ -589,6 +653,7 @@ class VoiceRecordingService : Service() {
         handsFreeBatteryStopPending = false
         handler.removeCallbacks(handsFreeReminder)
         handler.removeCallbacks(handsFreeSafetyCheck)
+        cancelHandsFreeExpiration()
         handsFreePlayback.cancel()
         if (recordingFlowRequestedAtElapsedMs == 0L) announcement.cancel()
         val commandLease = handsFreeCommandLease
@@ -620,7 +685,8 @@ class VoiceRecordingService : Service() {
     }
 
     private fun stopIdleHandsFreeService() {
-        if (handsFreeStartedAt != 0L || recordingFlowRequestedAtElapsedMs != 0L || RecordingController.isRecordingOrStarting) return
+        if (handsFreeStartedAt != 0L || HandsFreeSession.state.value.isActive ||
+            recordingFlowRequestedAtElapsedMs != 0L || RecordingController.isRecordingOrStarting) return
         handsFreeForeground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -1600,6 +1666,7 @@ class VoiceRecordingService : Service() {
         removeOwnershipListener?.invoke()
         removeOwnershipListener = null
         finishHandsFreeSession(null)
+        cancelHandsFreeExpiration()
         handler.removeCallbacks(handsFreeHandoffTimeout)
         afterHandsFreeCaptureClosed = null
         handsFreeCapture?.close()
@@ -1637,6 +1704,7 @@ class VoiceRecordingService : Service() {
         internal const val ACTION_ARM_HANDS_FREE = "com.praveen.ridernotes.action.ARM_HANDS_FREE"
         internal const val ACTION_END_HANDS_FREE = "com.praveen.ridernotes.action.END_HANDS_FREE"
         internal const val EXTRA_HANDS_FREE_STARTED_AT = "com.praveen.ridernotes.extra.HANDS_FREE_STARTED_AT"
+        internal const val EXTRA_HANDS_FREE_END_REASON = "com.praveen.ridernotes.extra.HANDS_FREE_END_REASON"
         internal const val EXTRA_CONTROL_LEASE_ID = "com.praveen.ridernotes.extra.CONTROL_LEASE_ID"
         internal const val EXTRA_CONTROL_OWNER = "com.praveen.ridernotes.extra.CONTROL_OWNER"
         internal const val EXTRA_CONTROL_OVERRIDE = "com.praveen.ridernotes.extra.CONTROL_OVERRIDE"

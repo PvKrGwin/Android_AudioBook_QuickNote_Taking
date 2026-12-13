@@ -24,6 +24,7 @@ internal object HandsFreeSession {
     ) {
         val isActive: Boolean get() = startedAtElapsedMs != 0L
         val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
+        val expiresAtElapsedMs: Long get() = HandsFreeSessionLifetime.deadline(startedAtElapsedMs)
     }
 
     private const val REMINDER_INTERVAL_MS = 30 * 60 * 1_000L
@@ -55,6 +56,7 @@ internal object HandsFreeSession {
         current.value = State(startedAt, "Starting hands-free listening…")
         val intent = Intent(context, VoiceRecordingService::class.java)
             .setAction(VoiceRecordingService.ACTION_ARM_HANDS_FREE)
+            .putExtra(VoiceRecordingService.EXTRA_HANDS_FREE_STARTED_AT, startedAt)
         val launched = try {
             ContextCompat.startForegroundService(context, intent)
         } catch (_: RuntimeException) {
@@ -68,18 +70,28 @@ internal object HandsFreeSession {
     }
 
     @MainThread
-    fun end(context: Context) {
+    fun end(context: Context) = requestEnd(context, HandsFreeEndReason.USER, invalidateImmediately = false)
+
+    @MainThread
+    fun endOnAppOpen(context: Context) =
+        requestEnd(context, HandsFreeEndReason.APP_OPEN, invalidateImmediately = true)
+
+    private fun requestEnd(context: Context, reason: HandsFreeEndReason, invalidateImmediately: Boolean) {
         val session = state.value
         if (!session.isActive) return
+        // ARM may still be queued. Invalidate the accepted session before sending
+        // END, so neither that ARM nor an in-flight command can re-enable it.
+        if (invalidateImmediately) finish(reason.message, session.startedAtElapsedMs)
         val intent = Intent(context, VoiceRecordingService::class.java)
             .setAction(VoiceRecordingService.ACTION_END_HANDS_FREE)
             .putExtra(VoiceRecordingService.EXTRA_HANDS_FREE_STARTED_AT, session.startedAtElapsedMs)
+            .putExtra(VoiceRecordingService.EXTRA_HANDS_FREE_END_REASON, reason.name)
         val launched = try {
             context.startService(intent)
         } catch (_: RuntimeException) {
             null
         }
-        if (launched == null) {
+        if (launched == null && !invalidateImmediately) {
             updateMessage("Couldn't end hands-free listening. Tap End listening again.")
         }
     }

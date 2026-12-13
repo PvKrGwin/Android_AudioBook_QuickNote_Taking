@@ -60,7 +60,8 @@ internal fun HandsFreeListeningSettings(
             Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
                 style = MaterialTheme.typography.bodySmall)
             Text(
-                "Listening ends when you stop the session or the battery drops below 15%. " +
+                "Listening ends automatically after 2 hours or when you reopen Rider Notes. " +
+                    "You can also end it manually; the battery limit remains 15%. " +
                     "One reminder plays after 30 minutes, once any active command or recording finishes."
             )
             ToggleChoice("Echo-cancelled microphone (speaker playback)", options.echoCancelled) {
@@ -118,6 +119,10 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                Text(
+                    "Auto-exit after 2 hours or when you reopen Rider Notes.",
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
             TactileTextButton(
                 onClick = onEnd,

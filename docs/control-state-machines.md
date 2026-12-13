@@ -113,6 +113,13 @@ again if that same session is still enabled and call/battery guards permit it.
 Choosing End listening while suspended prevents automatic restart. Playback
 transactions similarly pause the other loop and return it to ready when done.
 
+The enabled session has a fixed two-hour elapsed-time deadline. Owning a command,
+recording, or waiting for another controller does not extend it. Returning Rider
+Notes to the foreground also ends the session. Both exits disable future wake
+listening without discarding an active recording. A stale timeout or end request
+cannot end a newer session. Starting from the already open app and configuration
+recreation do not count as a new foreground entry.
+
 `HandsFreeCommandCapture` binds its command window, native wake and Scrib result
 to the same lease and its existing window generation. Expiry/cancellation
 releases a window-owned INPUT lease. A result transfers its lease to the service;
