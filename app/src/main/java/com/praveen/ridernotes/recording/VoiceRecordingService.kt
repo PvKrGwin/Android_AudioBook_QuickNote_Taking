@@ -53,6 +53,7 @@ class VoiceRecordingService : Service() {
     private var voiceStopDetector: VoiceStopDetector? = null
     private var handsFreeStopFallback: RecordingStopFallback? = null
     private val recordingWakeCue by lazy { RecordingWakeAcknowledgement(this) }
+    private val recordingCueRoute by lazy { VoiceCueAudioRoute(this) }
     private var outputFile: File? = null
     private var recordingStarted = false
     private var pauseRetryDeadlineElapsedMs = 0L
@@ -197,7 +198,7 @@ class VoiceRecordingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        announcement = RecordingAnnouncement(this)
+        announcement = RecordingAnnouncement(this, audioUsage = recordingCueRoute::mediaUsage)
         createNotificationChannel()
         removeOwnershipListener = ControlOwnership.addListener {
             handler.post { if (!serviceDestroyed) reconcileControlOwnership() }
@@ -1317,7 +1318,7 @@ class VoiceRecordingService : Service() {
 
     private fun playVoiceRecordingWarning() {
         if (!voiceControlled || !recordingStarted || stopping) return
-        val tone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
+        val tone = runCatching { ToneGenerator(recordingCueRoute.stream(), 100) }.getOrNull()
         if (tone != null) {
             voiceWarningTone = tone
             runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP, WARNING_BEEP_MS) }
@@ -1350,7 +1351,7 @@ class VoiceRecordingService : Service() {
         ) return
 
         warningBeepCount += 1
-        ToneGenerator(AudioManager.STREAM_ALARM, 100).apply {
+        ToneGenerator(recordingCueRoute.stream(), 100).apply {
             startTone(ToneGenerator.TONE_PROP_BEEP, WARNING_BEEP_MS)
             handler.postDelayed({ release() }, WARNING_BEEP_MS + 50L)
         }

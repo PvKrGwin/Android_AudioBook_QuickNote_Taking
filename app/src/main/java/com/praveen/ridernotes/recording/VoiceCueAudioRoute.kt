@@ -20,6 +20,10 @@ internal class VoiceCueAudioRoute(context: Context) {
     fun usage(): Int = if (usesBluetoothCommunication()) AudioAttributes.USAGE_VOICE_COMMUNICATION
         else AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
 
+    /** Preserve ordinary announcement media routing when no headset mic route is active. */
+    fun mediaUsage(): Int = if (usesBluetoothCommunication()) AudioAttributes.USAGE_VOICE_COMMUNICATION
+        else AudioAttributes.USAGE_MEDIA
+
     fun stream(): Int = if (usesBluetoothCommunication()) AudioManager.STREAM_VOICE_CALL
         else AudioManager.STREAM_MUSIC
 

@@ -142,10 +142,27 @@ pausing media apps that do not duck for transient announcements. Other cues keep
 their existing temporary pause and same-item restoration behavior. An explicit
 Pause still cancels any older pending automatic resume.
 
-Spoken cues use the same communication-aware output routing as the wake beep.
-The Playing WAV was raised by 3.593 dB to approximately -1 dBFS peak, with no
-clipped samples; its 0.803-second duration and format are unchanged. This adjusts
-only the bundled voice prompt, not the user's system or media playback volume.
+The preferred **media note taking mode started** announcement, `cue_start_media`,
+is the loudness reference and remains byte-identical at -18.01 LUFS. The other
+25 spoken prompts, including Playing, Pause, Back, recording status, retry,
+battery and storage warnings, target -17.01 LUFS: approximately 1 dB above that
+reference. Their measured outputs range from -17.06 to -16.98 LUFS. Nineteen
+clips use ordinary gain adjustment; six need mild peak limiting. All remain
+below -1 dBTP, with no clipped samples and no changes to sample count, rate,
+channels or bit depth.
+
+Service announcements use the active Bluetooth communication output when
+present and preserve their ordinary media output otherwise. The recording
+warning tones now follow the same active media/headset stream instead of the
+separate alarm-volume setting. The app does not change any global volume.
+
+The bundled assets are packaged directly by Android builds. Reproduce the
+normalization with [normalize_voice_prompts.py](../scripts/normalize_voice_prompts.py),
+which requires FFmpeg and writes to a separate output directory. Its explicit
+speech whitelist, pinned reference hash and fixed target prevent repeated gain
+increases. See [voice-prompt-levels.json](voice-prompt-levels.json) for all
+before/after measurements and hashes. Wake/stop beeps, Bluetooth melodies and
+UI effects are outside the speech-normalization set.
 
 ## Recording wake acknowledgement and Stop/End
 

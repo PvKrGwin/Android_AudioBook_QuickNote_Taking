@@ -1,0 +1,768 @@
+{
+  "reference": {
+    "file": "cue_start_media.wav",
+    "sha256": "a88da43c4fe378ede03d16357e2b5592591db020bf7aa66ff1006c990ff7142d",
+    "integrated_lufs": -18.01,
+    "unchanged": true
+  },
+  "target_lufs": -17.01,
+  "true_peak_ceiling_dbtp": -1.0,
+  "loudness_tolerance_lu": 0.1,
+  "scope": "Bundled spoken prompts only; no system volume or user-audio changes",
+  "prompts": [
+    {
+      "file": "cue_hands_free_low_battery.wav",
+      "method": "gain with oversampled peak limiting",
+      "input_gain_db": 2.68,
+      "before": {
+        "integrated_lufs": -19.61,
+        "true_peak_dbtp": -2.85,
+        "sample_peak_dbfs": -3.0004,
+        "rms_dbfs": -18.7931,
+        "clipped_samples": 0,
+        "frames": 80402,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "615ce5fbce34a01fec029510c0c0924d5bd91aa8886c6e180e9102a1c3fb9dc2"
+      },
+      "after": {
+        "integrated_lufs": -17.02,
+        "true_peak_dbtp": -1.2,
+        "sample_peak_dbfs": -1.2258,
+        "rms_dbfs": -16.2128,
+        "clipped_samples": 0,
+        "frames": 80402,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "a1c0524ee616d8e9c4535cdc7290030f9ad1ddb89f7c8e32e22282ce19ec2f87"
+      }
+    },
+    {
+      "file": "cue_hands_free_pausing.wav",
+      "method": "linear gain",
+      "input_gain_db": 0.59,
+      "before": {
+        "integrated_lufs": -17.6,
+        "true_peak_dbtp": -3.57,
+        "sample_peak_dbfs": -3.6352,
+        "rms_dbfs": -18.5,
+        "clipped_samples": 0,
+        "frames": 20455,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "b3262fc9634955ec9dbe6e9d6551dce40f0d3e14f8b24e5b5df66ada0f0a6715"
+      },
+      "after": {
+        "integrated_lufs": -17.0,
+        "true_peak_dbtp": -2.98,
+        "sample_peak_dbfs": -3.045,
+        "rms_dbfs": -17.91,
+        "clipped_samples": 0,
+        "frames": 20455,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "c84c09abb2123db38b2abf9c14e5c218124aa6b12ebc243129eacd8940317c67"
+      }
+    },
+    {
+      "file": "cue_hands_free_playing.wav",
+      "method": "linear gain",
+      "input_gain_db": -2.83,
+      "before": {
+        "integrated_lufs": -14.18,
+        "true_peak_dbtp": -0.99,
+        "sample_peak_dbfs": -0.9999,
+        "rms_dbfs": -14.907,
+        "clipped_samples": 0,
+        "frames": 17703,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "666d27d1ebb90f493017a55f04e15bf987c37391c41ee4ca6987837d08f81047"
+      },
+      "after": {
+        "integrated_lufs": -17.02,
+        "true_peak_dbtp": -3.82,
+        "sample_peak_dbfs": -3.8299,
+        "rms_dbfs": -17.737,
+        "clipped_samples": 0,
+        "frames": 17703,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "2d29e1800f33d0a52ff2dd27610552b66f30c83cf182576850c25e5397802f99"
+      }
+    },
+    {
+      "file": "cue_hands_free_record_unavailable.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.52,
+      "before": {
+        "integrated_lufs": -18.53,
+        "true_peak_dbtp": -2.81,
+        "sample_peak_dbfs": -3.0004,
+        "rms_dbfs": -18.7098,
+        "clipped_samples": 0,
+        "frames": 68482,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "76db704890edef38bfb594cd3d6d66184ef1f3f68708eb86c277d9ad5673df70"
+      },
+      "after": {
+        "integrated_lufs": -17.0,
+        "true_peak_dbtp": -1.29,
+        "sample_peak_dbfs": -1.4804,
+        "rms_dbfs": -17.1898,
+        "clipped_samples": 0,
+        "frames": 68482,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "15a831bf2b0d55a29a48d7df362c33b17a2a16f9499bab58efc40b32c63d54b1"
+      }
+    },
+    {
+      "file": "cue_hands_free_rewinding.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.75,
+      "before": {
+        "integrated_lufs": -18.76,
+        "true_peak_dbtp": -5.35,
+        "sample_peak_dbfs": -5.3948,
+        "rms_dbfs": -18.5,
+        "clipped_samples": 0,
+        "frames": 18609,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "2fe535b7c8810fc3da03e0c77adaa4762c606d76481d0e347da83fe7ac746528"
+      },
+      "after": {
+        "integrated_lufs": -16.98,
+        "true_peak_dbtp": -3.6,
+        "sample_peak_dbfs": -3.6449,
+        "rms_dbfs": -16.75,
+        "clipped_samples": 0,
+        "frames": 18609,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "d759e04d5d436a3b80424b75e2d9007b9c011137d84f231acc3df0c0f1c25884"
+      }
+    },
+    {
+      "file": "cue_hands_free_rewinding_10.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.92,
+      "before": {
+        "integrated_lufs": -18.93,
+        "true_peak_dbtp": -3.25,
+        "sample_peak_dbfs": -3.2542,
+        "rms_dbfs": -18.5,
+        "clipped_samples": 0,
+        "frames": 36379,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "a98b6720bc2cc8c7484c6aedf8adc0d4c3320ec05550bd99645506d8ba3f90e1"
+      },
+      "after": {
+        "integrated_lufs": -16.98,
+        "true_peak_dbtp": -1.33,
+        "sample_peak_dbfs": -1.3343,
+        "rms_dbfs": -16.58,
+        "clipped_samples": 0,
+        "frames": 36379,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "4111f0f07201fec72cbbc2d2c9685f9ffb2c23c31669aa85e91390a8d6873c99"
+      }
+    },
+    {
+      "file": "cue_hands_free_rewinding_20.wav",
+      "method": "gain with oversampled peak limiting",
+      "input_gain_db": 2.52,
+      "before": {
+        "integrated_lufs": -19.53,
+        "true_peak_dbtp": -3.0,
+        "sample_peak_dbfs": -3.0,
+        "rms_dbfs": -18.7728,
+        "clipped_samples": 0,
+        "frames": 40457,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "3e7168c42e0bf9392f43eb98a481ea05e4b5ce417c206810ab0a2c3fa736f495"
+      },
+      "after": {
+        "integrated_lufs": -17.06,
+        "true_peak_dbtp": -1.2,
+        "sample_peak_dbfs": -1.1969,
+        "rms_dbfs": -16.3564,
+        "clipped_samples": 0,
+        "frames": 40457,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "33409dc74e14b1999337dfa99370aed102a5dd7f29c56c5f56afa0212623dba4"
+      }
+    },
+    {
+      "file": "cue_hands_free_rewinding_30.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.85,
+      "before": {
+        "integrated_lufs": -18.86,
+        "true_peak_dbtp": -3.56,
+        "sample_peak_dbfs": -3.6123,
+        "rms_dbfs": -18.5,
+        "clipped_samples": 0,
+        "frames": 39008,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "b32f2d27c5acf224c8d39704683d5a07d6c39d6f1848e9da3e7edb4146fe34cc"
+      },
+      "after": {
+        "integrated_lufs": -17.0,
+        "true_peak_dbtp": -1.71,
+        "sample_peak_dbfs": -1.7622,
+        "rms_dbfs": -16.65,
+        "clipped_samples": 0,
+        "frames": 39008,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "45ec236ef0bb88450955160d06a0ee08439cb802647155c4509f8b84564edafa"
+      }
+    },
+    {
+      "file": "cue_hands_free_rewinding_40.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.56,
+      "before": {
+        "integrated_lufs": -18.57,
+        "true_peak_dbtp": -2.98,
+        "sample_peak_dbfs": -3.0,
+        "rms_dbfs": -18.6787,
+        "clipped_samples": 0,
+        "frames": 44643,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "8264b9bdc4187a038b1231b828300c8f7519043ace314838ed1ecd84b5088fd0"
+      },
+      "after": {
+        "integrated_lufs": -17.0,
+        "true_peak_dbtp": -1.42,
+        "sample_peak_dbfs": -1.44,
+        "rms_dbfs": -17.1187,
+        "clipped_samples": 0,
+        "frames": 44643,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "8055f1f1bdd8d3fb2377f8c177470a536cc18c9afb1dca7afc8b9f6f0d07b158"
+      }
+    },
+    {
+      "file": "cue_hands_free_rewinding_50.wav",
+      "method": "linear gain",
+      "input_gain_db": 2.16,
+      "before": {
+        "integrated_lufs": -19.17,
+        "true_peak_dbtp": -3.39,
+        "sample_peak_dbfs": -3.3953,
+        "rms_dbfs": -18.5,
+        "clipped_samples": 0,
+        "frames": 40715,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "7c324e9dd7f2f89448ad496a0e17705489998d40c55662618b11fcd90bb60303"
+      },
+      "after": {
+        "integrated_lufs": -16.99,
+        "true_peak_dbtp": -1.23,
+        "sample_peak_dbfs": -1.2353,
+        "rms_dbfs": -16.34,
+        "clipped_samples": 0,
+        "frames": 40715,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "c5200c5753f9a3977328f1ba8e4f15a380c1442cebff2616ec74b871e249b652"
+      }
+    },
+    {
+      "file": "cue_hands_free_rewinding_60.wav",
+      "method": "gain with oversampled peak limiting",
+      "input_gain_db": 2.27,
+      "before": {
+        "integrated_lufs": -19.28,
+        "true_peak_dbtp": -3.08,
+        "sample_peak_dbfs": -3.099,
+        "rms_dbfs": -18.5,
+        "clipped_samples": 0,
+        "frames": 38578,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "3adc369fbc990a0a9252a31e2e1a750283982b038bbd4b05478d9f3ecc00cc5d"
+      },
+      "after": {
+        "integrated_lufs": -17.05,
+        "true_peak_dbtp": -1.2,
+        "sample_peak_dbfs": -1.2133,
+        "rms_dbfs": -16.2941,
+        "clipped_samples": 0,
+        "frames": 38578,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "72c142e731261c920d0b34f1738d4d9db01091fec2bd8780a47fa958cd491272"
+      }
+    },
+    {
+      "file": "cue_hands_free_still_listening.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.91,
+      "before": {
+        "integrated_lufs": -18.92,
+        "true_peak_dbtp": -5.08,
+        "sample_peak_dbfs": -5.1348,
+        "rms_dbfs": -18.5003,
+        "clipped_samples": 0,
+        "frames": 37135,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "fd9ee2a3306e1457c0a1aa862cbc28f8165122ecefb4bc2267a9cdf07b583071"
+      },
+      "after": {
+        "integrated_lufs": -17.01,
+        "true_peak_dbtp": -3.17,
+        "sample_peak_dbfs": -3.2249,
+        "rms_dbfs": -16.5903,
+        "clipped_samples": 0,
+        "frames": 37135,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "affd582e39698526ff3618ece3bc40b840bd1df73647b681e8132f0eda7331e4"
+      }
+    },
+    {
+      "file": "cue_recording_ended.wav",
+      "method": "linear gain",
+      "input_gain_db": 0.98,
+      "before": {
+        "integrated_lufs": -17.99,
+        "true_peak_dbtp": -2.81,
+        "sample_peak_dbfs": -2.9708,
+        "rms_dbfs": -18.4543,
+        "clipped_samples": 0,
+        "frames": 15295,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "060eebc5f88e9c72b39f47aca0533a07932ec9a5b440134498e59060e617dab0"
+      },
+      "after": {
+        "integrated_lufs": -16.99,
+        "true_peak_dbtp": -1.83,
+        "sample_peak_dbfs": -1.9908,
+        "rms_dbfs": -17.4743,
+        "clipped_samples": 0,
+        "frames": 15295,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "7034c99f249f6265fc12a478c3fe407fa51979e4d42c24e573c9e106cff49f95"
+      }
+    },
+    {
+      "file": "cue_recording_low_battery.wav",
+      "method": "gain with oversampled peak limiting",
+      "input_gain_db": 1.88,
+      "before": {
+        "integrated_lufs": -18.89,
+        "true_peak_dbtp": -2.54,
+        "sample_peak_dbfs": -2.6751,
+        "rms_dbfs": -18.7794,
+        "clipped_samples": 0,
+        "frames": 42936,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "5bf265b4058c9d1877c0fde0c74a84329916fa55aa658a5beaf091c7d91c100a"
+      },
+      "after": {
+        "integrated_lufs": -17.03,
+        "true_peak_dbtp": -1.2,
+        "sample_peak_dbfs": -1.2033,
+        "rms_dbfs": -16.9252,
+        "clipped_samples": 0,
+        "frames": 42936,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "efb118f0723ae3cc3ad6a40e34bb0c21a3657365b46f352e0289df98f1a0b5b3"
+      }
+    },
+    {
+      "file": "cue_recording_metadata_storage.wav",
+      "method": "linear gain",
+      "input_gain_db": 0.99,
+      "before": {
+        "integrated_lufs": -18.0,
+        "true_peak_dbtp": -4.64,
+        "sample_peak_dbfs": -4.6993,
+        "rms_dbfs": -19.2399,
+        "clipped_samples": 0,
+        "frames": 66145,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "3c67d57eaad482914312dbf6a96cc2ef7d65f3828254b231d936f525284ea035"
+      },
+      "after": {
+        "integrated_lufs": -17.02,
+        "true_peak_dbtp": -3.65,
+        "sample_peak_dbfs": -3.7093,
+        "rms_dbfs": -18.2499,
+        "clipped_samples": 0,
+        "frames": 66145,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "869437dce6eca29f0566312d59cdff44055ab80cff0f474451f4449de03775cf"
+      }
+    },
+    {
+      "file": "cue_recording_storage_full.wav",
+      "method": "linear gain",
+      "input_gain_db": 0.92,
+      "before": {
+        "integrated_lufs": -17.93,
+        "true_peak_dbtp": -4.23,
+        "sample_peak_dbfs": -4.2546,
+        "rms_dbfs": -19.1347,
+        "clipped_samples": 0,
+        "frames": 66751,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "c8c5b66564221e437ac118dfe5ab09136dc5a34181b49cc29adb116d25cc7ad7"
+      },
+      "after": {
+        "integrated_lufs": -17.0,
+        "true_peak_dbtp": -3.31,
+        "sample_peak_dbfs": -3.3347,
+        "rms_dbfs": -18.2147,
+        "clipped_samples": 0,
+        "frames": 66751,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "1daa868feeb17a24f3ec804aae87152d8d57bf13585b27517941a586d640a6be"
+      }
+    },
+    {
+      "file": "cue_recording_storage_stopped.wav",
+      "method": "gain with oversampled peak limiting",
+      "input_gain_db": 1.46,
+      "before": {
+        "integrated_lufs": -18.47,
+        "true_peak_dbtp": -2.51,
+        "sample_peak_dbfs": -2.5591,
+        "rms_dbfs": -19.0909,
+        "clipped_samples": 0,
+        "frames": 73482,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "09bc4c27b33cb0a11fe497b77d9024bed9c2bef7678c6ae842794cda0a632629"
+      },
+      "after": {
+        "integrated_lufs": -17.02,
+        "true_peak_dbtp": -1.2,
+        "sample_peak_dbfs": -1.2567,
+        "rms_dbfs": -17.6371,
+        "clipped_samples": 0,
+        "frames": 73482,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "3c829ea820d4f586093f8774e554093466516d3b15544a9be9aaa0f2bbe620fa"
+      }
+    },
+    {
+      "file": "cue_start_individual.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.25,
+      "before": {
+        "integrated_lufs": -18.26,
+        "true_peak_dbtp": -3.75,
+        "sample_peak_dbfs": -3.75,
+        "rms_dbfs": -18.4993,
+        "clipped_samples": 0,
+        "frames": 41875,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "ae666580074030fd8869248d3c3ebee80376393096af06d6d323d53981ea33a6"
+      },
+      "after": {
+        "integrated_lufs": -16.99,
+        "true_peak_dbtp": -2.5,
+        "sample_peak_dbfs": -2.4998,
+        "rms_dbfs": -17.2493,
+        "clipped_samples": 0,
+        "frames": 41875,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "38f072172f8a0455d94771717c181c395d62609e00407d1743519e4cd668ff52"
+      }
+    },
+    {
+      "file": "cue_start_media.wav",
+      "method": "reference unchanged",
+      "input_gain_db": 0.0,
+      "before": {
+        "integrated_lufs": -18.01,
+        "true_peak_dbtp": -3.25,
+        "sample_peak_dbfs": -3.6312,
+        "rms_dbfs": -18.2659,
+        "clipped_samples": 0,
+        "frames": 35890,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "a88da43c4fe378ede03d16357e2b5592591db020bf7aa66ff1006c990ff7142d"
+      },
+      "after": {
+        "integrated_lufs": -18.01,
+        "true_peak_dbtp": -3.25,
+        "sample_peak_dbfs": -3.6312,
+        "rms_dbfs": -18.2659,
+        "clipped_samples": 0,
+        "frames": 35890,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "a88da43c4fe378ede03d16357e2b5592591db020bf7aa66ff1006c990ff7142d"
+      }
+    },
+    {
+      "file": "cue_start_topic.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.01,
+      "before": {
+        "integrated_lufs": -18.02,
+        "true_peak_dbtp": -3.78,
+        "sample_peak_dbfs": -4.0896,
+        "rms_dbfs": -18.8793,
+        "clipped_samples": 0,
+        "frames": 29201,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "e04f9faea1d5a64af6798f9b2842d9f5058a9ded64d8695010e126334eb9ad0c"
+      },
+      "after": {
+        "integrated_lufs": -17.02,
+        "true_peak_dbtp": -2.77,
+        "sample_peak_dbfs": -3.0797,
+        "rms_dbfs": -17.8693,
+        "clipped_samples": 0,
+        "frames": 29201,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "8778ee6ae8196593696102254176a3e25cb286647fe9bc4552bf7325dac87e05"
+      }
+    },
+    {
+      "file": "cue_voice_command_unclear.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.8,
+      "before": {
+        "integrated_lufs": -18.81,
+        "true_peak_dbtp": -4.77,
+        "sample_peak_dbfs": -4.9127,
+        "rms_dbfs": -18.5003,
+        "clipped_samples": 0,
+        "frames": 76378,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "1886817a08da2241b7aae6310af2a91206d0769e11172c1ee1bf0b5e24d3695e"
+      },
+      "after": {
+        "integrated_lufs": -17.01,
+        "true_peak_dbtp": -2.97,
+        "sample_peak_dbfs": -3.1127,
+        "rms_dbfs": -16.7003,
+        "clipped_samples": 0,
+        "frames": 76378,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "8e7d395947a54e7d77658c611ff4e51990cb4242b083f466ca4d84ae1737c03b"
+      }
+    },
+    {
+      "file": "cue_voice_media_action_unavailable.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.64,
+      "before": {
+        "integrated_lufs": -18.65,
+        "true_peak_dbtp": -4.11,
+        "sample_peak_dbfs": -4.1258,
+        "rms_dbfs": -18.5003,
+        "clipped_samples": 0,
+        "frames": 47575,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "4b6640604f01b1e95beec622d0d5b5bc61c6b3f0590de8db491488650801c21e"
+      },
+      "after": {
+        "integrated_lufs": -17.02,
+        "true_peak_dbtp": -2.47,
+        "sample_peak_dbfs": -2.4857,
+        "rms_dbfs": -16.8603,
+        "clipped_samples": 0,
+        "frames": 47575,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "fe779d95951528e2a271a26726721aad14dc9b972584aee9c609a94f3e416318"
+      }
+    },
+    {
+      "file": "cue_voice_no_media.wav",
+      "method": "linear gain",
+      "input_gain_db": 2.46,
+      "before": {
+        "integrated_lufs": -19.47,
+        "true_peak_dbtp": -4.09,
+        "sample_peak_dbfs": -4.1548,
+        "rms_dbfs": -18.5003,
+        "clipped_samples": 0,
+        "frames": 22234,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "abf0f3ca0b4c8aa3bd95f36b532ebfd5cb72a746474773e356dec85d49ee5a5c"
+      },
+      "after": {
+        "integrated_lufs": -17.01,
+        "true_peak_dbtp": -1.63,
+        "sample_peak_dbfs": -1.6949,
+        "rms_dbfs": -16.0403,
+        "clipped_samples": 0,
+        "frames": 22234,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "be5c5f5ec10bf6cc1663f1c211a3277b25964f8c5a1904ad98d353de9128efd0"
+      }
+    },
+    {
+      "file": "cue_voice_no_recording.wav",
+      "method": "gain with oversampled peak limiting",
+      "input_gain_db": 4.98,
+      "before": {
+        "integrated_lufs": -21.35,
+        "true_peak_dbtp": -2.91,
+        "sample_peak_dbfs": -3.0004,
+        "rms_dbfs": -20.1405,
+        "clipped_samples": 0,
+        "frames": 34616,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "c40f0bcb26d7199e5ee957829aa722a97f1930ede1d08b89e97e577046554795"
+      },
+      "after": {
+        "integrated_lufs": -17.04,
+        "true_peak_dbtp": -1.19,
+        "sample_peak_dbfs": -1.1984,
+        "rms_dbfs": -16.0521,
+        "clipped_samples": 0,
+        "frames": 34616,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "eb8e45ad6b2a5d083f03d271be9200c0621dc0fe1bd32896e62dbb7eb67ad1ee"
+      }
+    },
+    {
+      "file": "cue_voice_session_close.wav",
+      "method": "linear gain",
+      "input_gain_db": 2.1,
+      "before": {
+        "integrated_lufs": -19.11,
+        "true_peak_dbtp": -4.16,
+        "sample_peak_dbfs": -4.1612,
+        "rms_dbfs": -18.5003,
+        "clipped_samples": 0,
+        "frames": 31269,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "02cfe7d4ba9f0d927dc4745a47a2c29b789c3beb0ff7e2d85548a95f1005f829"
+      },
+      "after": {
+        "integrated_lufs": -17.01,
+        "true_peak_dbtp": -2.06,
+        "sample_peak_dbfs": -2.0611,
+        "rms_dbfs": -16.4003,
+        "clipped_samples": 0,
+        "frames": 31269,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "8ca636abe37dcc9b493dd6a9bf287e0ffe89f580a9b7e667170336650ede0aad"
+      }
+    },
+    {
+      "file": "cue_voice_session_open.wav",
+      "method": "linear gain",
+      "input_gain_db": 1.77,
+      "before": {
+        "integrated_lufs": -18.78,
+        "true_peak_dbtp": -4.57,
+        "sample_peak_dbfs": -4.6597,
+        "rms_dbfs": -18.5003,
+        "clipped_samples": 0,
+        "frames": 71422,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "b6410fdbb79ad145ff72d6396bfdb8f08d659485cfc6acf6cf915e1058514ddd"
+      },
+      "after": {
+        "integrated_lufs": -16.99,
+        "true_peak_dbtp": -2.8,
+        "sample_peak_dbfs": -2.8899,
+        "rms_dbfs": -16.7303,
+        "clipped_samples": 0,
+        "frames": 71422,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "d0b7f74378d99f90e612d079edbfccb9e7b07b576bc01a4c0a642961b78f862f"
+      }
+    }
+  ]
+}
