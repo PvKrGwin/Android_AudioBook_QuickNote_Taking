@@ -74,8 +74,8 @@ internal object CloudFilePublication {
         root: DocumentFile,
         sources: List<Source>,
         beforePublish: (String) -> Unit = {},
-        checkCanContinue: () -> Unit,
-        timings: CloudUploadTimings? = null
+        timings: CloudUploadTimings? = null,
+        checkCanContinue: () -> Unit
     ) {
         val resolver = context.contentResolver
         fun <T> timed(phase: CloudUploadTimings.Phase, block: () -> T): T =

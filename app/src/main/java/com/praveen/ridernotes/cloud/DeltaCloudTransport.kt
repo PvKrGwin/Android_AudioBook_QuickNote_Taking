@@ -170,7 +170,10 @@ object DeltaCloudTransport {
                 })
             }
         }
-        CloudFilePublication.publish(context, root, publication, beforePublish, checkCanContinue, timings)
+        CloudFilePublication.publish(
+            context, root, publication, beforePublish,
+            timings = timings, checkCanContinue = checkCanContinue
+        )
         // The worker may compact only after confirming the verified checkpoint is current.
         return Stats(uploaded, unchanged, if (usingFreshCheckpoint) 1 else 0, indexHash, retired)
     }
