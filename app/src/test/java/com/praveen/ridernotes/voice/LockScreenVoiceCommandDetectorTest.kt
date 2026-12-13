@@ -59,19 +59,20 @@ class LockScreenVoiceCommandDetectorTest {
 
     @Test
     fun unsupportedAndMismatchedDurationsDoNotSeek() {
-        assertEquals(VoiceCommand.Rewind(20), confirmedHandsFreeRewind(20, "Rider Notes rewind twenty seconds"))
-        assertNull(confirmedHandsFreeRewind(30, "Rider Notes rewind forty seconds"))
-        assertNull(confirmedHandsFreeRewind(20, "Rider Notes rewind twenty five seconds"))
-        assertNull(confirmedHandsFreeRewind(50, "Rider Notes rewind fifteen seconds"))
-        assertNull(confirmedHandsFreeRewind(10, "Rider Notes rewind one hundred ten seconds"))
+        assertEquals(VoiceCommand.Rewind(20), confirmedHandsFreeRewind(20, "Chit-Chat Notes rewind twenty seconds"))
+        assertNull(confirmedHandsFreeRewind(30, "Chit-Chat Notes rewind forty seconds"))
+        assertNull(confirmedHandsFreeRewind(20, "Chit-Chat Notes rewind twenty five seconds"))
+        assertNull(confirmedHandsFreeRewind(50, "Chit-Chat Notes rewind fifteen seconds"))
+        assertNull(confirmedHandsFreeRewind(10, "Chit-Chat Notes rewind one hundred ten seconds"))
     }
 
     @Test
     fun bareRewindDefaultsOnlyWithoutCluesOfASpokenDuration() {
-        assertEquals(VoiceCommand.Rewind(10), confirmedHandsFreeRewind(null, "Rider Notes rewind"))
-        assertNull(confirmedHandsFreeRewind(null, "Rider Notes rewind twenty"))
-        assertNull(confirmedHandsFreeRewind(null, "Rider Notes rewind seconds"))
-        assertNull(confirmedHandsFreeRewind(null, "Rider Notes rewind 20"))
+        assertEquals(VoiceCommand.Rewind(10), confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind"))
+        assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind twenty"))
+        assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind seconds"))
+        assertNull(confirmedHandsFreeRewind(null, "Chit-Chat Notes rewind 20"))
         assertNull(confirmedHandsFreeRewind(null, ""))
     }
 }
+

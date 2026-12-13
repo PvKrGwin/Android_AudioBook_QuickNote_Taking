@@ -38,7 +38,7 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
             featConfig = features,
             modelConfig = model,
             maxActivePaths = 6,
-            keywordsFile = if (wakeOnly) "$MODEL/ganesha_wake.txt" else "$MODEL/$KEYWORDS",
+            keywordsFile = if (wakeOnly) "$MODEL/chit_chat_wake.txt" else "$MODEL/$KEYWORDS",
             keywordsScore = 1.5f,
             keywordsThreshold = 0.25f,
             numTrailingBlanks = 5
@@ -116,7 +116,7 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
 
         var found = decodeKeyword()
         if (wakeOnly) {
-            if (found?.keyword == "ganesha_wake") {
+            if (found?.keyword == "chit_chat_wake") {
                 reset()
                 onWake()
             }
@@ -179,7 +179,7 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
     }
 
     private fun bareRewindGrammar(): String =
-        assets.open("$MODEL/ganesha_rewind.txt").bufferedReader().useLines { lines ->
+        assets.open("$MODEL/chit_chat_rewind.txt").bufferedReader().useLines { lines ->
             lines.filter { it.isNotBlank() }.joinToString("/")
         }
 
@@ -225,7 +225,7 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
         private const val DECODER = "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
         private const val JOINER = "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
         private const val TOKENS = "tokens.txt"
-        private const val KEYWORDS = "ganesha_commands.txt"
+        private const val KEYWORDS = "chit_chat_commands.txt"
         private const val BARE_REWIND = "rewind"
         private const val REWIND_REPLAY_SAMPLES = SAMPLE_RATE * 3
         private const val REWIND_LEAD_IN_SAMPLES = SAMPLE_RATE * 450 / 1_000
@@ -233,7 +233,7 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
 
         fun isSupported(context: Context): Boolean = runCatching {
             val assets = context.assets.list(MODEL).orEmpty().toSet()
-            check(assets.containsAll(listOf(ENCODER, DECODER, JOINER, TOKENS, KEYWORDS, "ganesha_wake.txt", "ganesha_rewind.txt")))
+            check(assets.containsAll(listOf(ENCODER, DECODER, JOINER, TOKENS, KEYWORDS, "chit_chat_wake.txt", "chit_chat_rewind.txt")))
             System.loadLibrary("sherpa-onnx-jni")
         }.isSuccess
     }
@@ -321,3 +321,4 @@ internal class RecentVoiceSamples(capacity: Int) {
         sampleCount = 0L
     }
 }
+

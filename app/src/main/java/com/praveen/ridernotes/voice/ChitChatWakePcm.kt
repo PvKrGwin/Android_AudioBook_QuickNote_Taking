@@ -8,7 +8,7 @@ import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 
 /** Local streaming phrase spotter; no transcription or extra microphone while waiting. */
-internal class GaneshaWakePcm(context: Context, val threshold: Float) : AutoCloseable {
+internal class ChitChatWakePcm(context: Context, val threshold: Float) : AutoCloseable {
     private val spotter = KeywordSpotter(
         context.assets,
         KeywordSpotterConfig(
@@ -21,7 +21,7 @@ internal class GaneshaWakePcm(context: Context, val threshold: Float) : AutoClos
                 ),
                 tokens = "voice-keyword/tokens.txt", numThreads = 1, provider = "cpu", modelType = "zipformer2"
             ),
-            maxActivePaths = 12, keywordsFile = "voice-keyword/ganesha_wake.txt",
+            maxActivePaths = 12, keywordsFile = "voice-keyword/chit_chat_wake.txt",
             keywordsScore = 2.0f, keywordsThreshold = threshold, numTrailingBlanks = 2
         )
     )
@@ -39,7 +39,7 @@ internal class GaneshaWakePcm(context: Context, val threshold: Float) : AutoClos
         while (spotter.isReady(stream)) {
             spotter.decode(stream)
             decodedFrames++
-            if (spotter.getResult(stream).keyword == "ganesha_wake") {
+            if (spotter.getResult(stream).keyword == "chit_chat_wake") {
                 spotter.reset(stream)
                 return true
             }
@@ -58,3 +58,4 @@ internal class GaneshaWakePcm(context: Context, val threshold: Float) : AutoClos
         try { stream.release() } finally { spotter.release() }
     }
 }
+

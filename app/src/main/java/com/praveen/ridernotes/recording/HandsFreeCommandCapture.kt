@@ -10,7 +10,7 @@ import android.media.AudioFocusRequest
 import android.media.ToneGenerator
 import com.praveen.ridernotes.R
 import com.praveen.ridernotes.voice.VoiceCommand
-import com.praveen.ridernotes.voice.GaneshaWakePcm
+import com.praveen.ridernotes.voice.ChitChatWakePcm
 import com.praveen.ridernotes.voice.WakeListeningPreferences
 import com.praveen.ridernotes.voice.RecentVoiceSamples
 import kotlin.math.sqrt
@@ -58,7 +58,7 @@ internal class HandsFreeCommandCapture(
     private var quiet = 0
     private val expiry = Runnable {
         endWindow()
-        if (!paused.get() && !closed.get()) onWakeStatus("Waiting for “Ganesha Notes”.")
+        if (!paused.get() && !closed.get()) onWakeStatus("Waiting for “Chit-Chat Notes”.")
     }
     private val scribProbe = ScribCommandProbe(context) { text ->
         scribText = text
@@ -140,7 +140,7 @@ internal class HandsFreeCommandCapture(
             scribProbe.submit(commandAudio.since(speechStart))
         }
     }
-    private var detector: GaneshaWakePcm? = null
+    private var detector: ChitChatWakePcm? = null
     private val microphone = HandsFreeMicrophone(
         context,
         onPcm = ::accept,
@@ -151,7 +151,7 @@ internal class HandsFreeCommandCapture(
             postIfOpen { onDiagnostics(label + " · route changed") }
         },
         onReady = {
-            detector = GaneshaWakePcm(context, wakeOptions.threshold)
+            detector = ChitChatWakePcm(context, wakeOptions.threshold)
             postIfOpen(onReady)
         },
         onFailure = { message -> postIfOpen { onFailure(message) } },
@@ -208,8 +208,8 @@ internal class HandsFreeCommandCapture(
             val rms = sqrt(energy / sampleCount.toDouble()) / 32768.0
             val db = (20 * log10(rms.coerceAtLeast(0.000001))).toInt()
             val info = "$microphoneLabel\nRMS $db dBFS · PCM peak $peak / 32768 · session peak $sessionPeak\n" +
-                "Ganesha keyword spotter · decoded frames: ${active.decodedFrames} · threshold: ${active.threshold}\n" +
-                "Mode: ${if (commandUntil == 0L) "Waiting for Ganesha Notes" else "Command window"}\nWake cue: $wakeCueStatus\nScrib: $scribText"
+                "Chit-Chat keyword spotter · decoded frames: ${active.decodedFrames} · threshold: ${active.threshold}\n" +
+                "Mode: ${if (commandUntil == 0L) "Waiting for Chit-Chat Notes" else "Command window"}\nWake cue: $wakeCueStatus\nScrib: $scribText"
             postIfOpen { if (!paused.get()) onDiagnostics(info) }
             lastDiagnosticAt = now
             energy = 0.0
@@ -222,3 +222,4 @@ internal class HandsFreeCommandCapture(
         main.post { if (!closed.get()) action() }
     }
 }
+

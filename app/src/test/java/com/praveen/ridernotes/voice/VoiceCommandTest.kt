@@ -6,48 +6,99 @@ import org.junit.Test
 
 class VoiceCommandTest {
     @Test
-    fun recognizesShortCommandsAddressedToGaneshaNotes() {
-        assertEquals(VoiceCommand.Record, VoiceCommand.parse("Ganesha Notes, Record."))
-        assertEquals(VoiceCommand.RecordStandalone, VoiceCommand.parse("Ganesha Notes, record a stand-alone note"))
-        assertEquals(VoiceCommand.Pause, VoiceCommand.parse("Ganesha Notes: Pause"))
-        assertEquals(VoiceCommand.Play, VoiceCommand.parse(" GANESHA NOTES PLAY "))
-        assertEquals(VoiceCommand.Stop, VoiceCommand.parse("Ganesha Notes stop"))
+    fun recognizesAllCommandsAddressedToChitChatNotes() {
+        val commands = listOf(
+            "record" to VoiceCommand.Record,
+            "record a standalone note" to VoiceCommand.RecordStandalone,
+            "pause" to VoiceCommand.Pause,
+            "play" to VoiceCommand.Play,
+            "stop" to VoiceCommand.Stop,
+            "rewind" to VoiceCommand.Rewind(10)
+        )
+        for (prefix in listOf("Chit-Chat Notes", "chit chat notes", "CHITCHAT NOTES")) {
+            for ((words, command) in commands) {
+                assertEquals("$prefix $words", command, VoiceCommand.parse(" $prefix, $words! "))
+            }
+        }
+        assertEquals(VoiceCommand.Record, VoiceCommand.parse("Chit-Chat Notes record a note"))
+        assertEquals(VoiceCommand.Record, VoiceCommand.parse("Chit-Chat Notes record note"))
+        assertEquals(VoiceCommand.RecordStandalone, VoiceCommand.parse("Chit-Chat Notes record a stand-alone note"))
+        assertEquals(VoiceCommand.Pause, VoiceCommand.parse("Chit-Chat Notes pause playback"))
+        assertEquals(VoiceCommand.Play, VoiceCommand.parse("Chit-Chat Notes resume"))
+        assertEquals(VoiceCommand.Play, VoiceCommand.parse("Chit-Chat Notes resume playback"))
+        assertEquals(VoiceCommand.Stop, VoiceCommand.parse("Chit-Chat Notes stop recording"))
     }
 
     @Test
     fun rewindDefaultsToTenAndAcceptsAmountsInTheSameUtterance() {
-        assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parse("Ganesha Notes rewind"))
+        assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parse("Chit-Chat Notes rewind"))
         for (seconds in 10..60 step 10) {
-            assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("Ganesha Notes, rewind ${seconds}sec"))
+            assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("Chit-Chat Notes, rewind ${seconds}sec"))
         }
-        assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parse("Ganesha Notes, rewind 20 sec"))
-        assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parse("Ganesha Notes, rewind twenty seconds"))
-        assertEquals(VoiceCommand.Rewind(60), VoiceCommand.parse("Ganesha Notes rewind 60 seconds"))
-        assertNull(VoiceCommand.parse("Ganesha Notes rewind 15 seconds"))
-        assertNull(VoiceCommand.parse("Ganesha Notes rewind 70 seconds"))
-        assertNull(VoiceCommand.parse("Ganesha Notes rewind 0 seconds"))
-        assertNull(VoiceCommand.parse("Ganesha Notes 20 seconds"))
+        assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parse("Chit-Chat Notes, rewind 20 sec"))
+        assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parse("Chit Chat Notes, rewind twenty seconds"))
+        assertEquals(VoiceCommand.Rewind(60), VoiceCommand.parse("Chitchat Notes rewind 60 seconds"))
+        assertNull(VoiceCommand.parse("Chit-Chat Notes rewind 15 seconds"))
+        assertNull(VoiceCommand.parse("Chit-Chat Notes rewind 70 seconds"))
+        assertNull(VoiceCommand.parse("Chit-Chat Notes rewind 0 seconds"))
+        assertNull(VoiceCommand.parse("Chit-Chat Notes 20 seconds"))
     }
 
     @Test
-    fun recognizesPronunciationVariantsAndCommandsAfterWake() {
-        assertEquals(VoiceCommand.Record, VoiceCommand.parse("Ganesha nots record"))
-        assertEquals(VoiceCommand.Stop, VoiceCommand.parse("Ganesha nuts stop"))
-        assertEquals(VoiceCommand.Play, VoiceCommand.parseAfterWake("Ganesha Notes Play"))
-        assertEquals(VoiceCommand.Pause, VoiceCommand.parseAfterWake("Pause"))
-        assertNull(VoiceCommand.parse("Rider Notes stop"))
-        assertNull(VoiceCommand.parse("Hey Jarvis stop"))
-        assertNull(VoiceCommand.parseAfterWake("Ganesha Notes"))
+    fun recognizesJoinedSpacedHyphenatedAndNotePronunciationVariants() {
+        for (name in listOf("Chit-Chat", "chit chat", "ChitChat", "CHIT‑CHAT")) {
+            for (note in listOf("notes", "nots", "nuts", "note")) {
+                assertEquals(VoiceCommand.Record, VoiceCommand.parse("$name $note record"))
+                assertEquals(VoiceCommand.Stop, VoiceCommand.parse("$name $note stop"))
+            }
+        }
     }
 
     @Test
-    fun commandsRequireTheCompleteGaneshaNotesPrefixAndNoUnrelatedSpeech() {
+    fun acceptsBareOrAddressedCommandsOnlyInsideTheWakeWindow() {
+        val commands = listOf(
+            "Record" to VoiceCommand.Record,
+            "Record a standalone note" to VoiceCommand.RecordStandalone,
+            "Pause" to VoiceCommand.Pause,
+            "Play" to VoiceCommand.Play,
+            "Stop" to VoiceCommand.Stop,
+            "Rewind 20 seconds" to VoiceCommand.Rewind(20)
+        )
+        for ((words, command) in commands) {
+            assertNull(words, VoiceCommand.parse(words))
+            assertEquals(command, VoiceCommand.parseAfterWake(words))
+            for (prefix in listOf("Chit-Chat Notes", "chit chat notes", "chitchat notes")) {
+                assertEquals(command, VoiceCommand.parseAfterWake("$prefix, $words"))
+            }
+        }
+        listOf("Chit-Chat Notes", "Chit Chat Notes", "Chitchat Notes", "", "unrelated speech")
+            .forEach { phrase -> assertNull(phrase, VoiceCommand.parseAfterWake(phrase)) }
+        assertNull(VoiceCommand.parseAfterWake(null))
+    }
+
+    @Test
+    fun rejectsPreviousWakeNamesInBothParsingModes() {
+        for (prefix in listOf("Ganesha Notes", "Ganesh Nots", "Ganesha Nuts", "Rider Notes", "Hey Jarvis")) {
+            for (command in listOf("record", "pause", "play", "stop", "rewind 20 seconds")) {
+                val phrase = "$prefix $command"
+                assertNull(phrase, VoiceCommand.parse(phrase))
+                assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+            }
+        }
+    }
+
+    @Test
+    fun commandsRequireTheCompleteChitChatNotesPrefixAndNoUnrelatedSpeech() {
         listOf(
             "Pause", "Play", "Record", "Stop", "Rewind 20sec",
-            "Record a note", "Stop Recording Notes", "Ganesha Notes",
-            "Ganesha Notes don't record", "I need Ganesha Notes to record tomorrow",
-            "Ganesha Notes record a note for two minutes", "Ganesha Notes please play"
+            "Record a note", "Stop Recording Notes", "Chit-Chat Notes",
+            "Chit Chat stop", "Chit Notes stop", "Chat Notes stop", "Notes stop",
+            "Chit Chat Notesbook stop", "ChitChatNotes stop",
+            "Chit-Chat Notes don't record", "I need Chit-Chat Notes to record tomorrow",
+            "Chit-Chat Notes record a note for two minutes", "Chit-Chat Notes please play",
+            "Chit-Chat Notes stop and then continue", "Please Chit-Chat Notes stop"
         ).forEach { phrase -> assertNull(phrase, VoiceCommand.parse(phrase)) }
         assertNull(VoiceCommand.parse(null))
     }
 }
+

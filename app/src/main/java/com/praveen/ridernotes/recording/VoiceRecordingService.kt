@@ -277,8 +277,8 @@ class VoiceRecordingService : Service() {
             },
             onReady = {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
-                    HandsFreeSession.updateMessage("Waiting for “Ganesha Notes”.")
-                    updateNotification("Hands-free listening · say “Ganesha Notes”")
+                    HandsFreeSession.updateMessage("Waiting for “Chit-Chat Notes”.")
+                    updateNotification("Hands-free listening · say “Chit-Chat Notes”")
                     if (handsFreeReminderPending && capture.pauseForAnnouncement()) announceHandsFreeReminder(capture)
                 }
             },
@@ -490,7 +490,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun failIndividualAnnouncement() {
-        val message = if (handsFreeRecording) "Start announcement couldn't play. Say “Ganesha Notes, Record” again."
+        val message = if (handsFreeRecording) "Start announcement couldn't play. Say “Chit-Chat Notes, Record” again."
             else "Start announcement couldn't play. Tap Record again."
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         failRecordingStart(message)
@@ -536,7 +536,7 @@ class VoiceRecordingService : Service() {
                 if (voiceControlled) VOICE_RECORDING_NOTIFICATION
                 else "Recording voice note…"
             )
-            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · say “Ganesha Notes, Stop” to save.")
+            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · say “Chit-Chat Notes, Stop” to save.")
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "Recording started using $recordingInputLabel " +
@@ -631,7 +631,7 @@ class VoiceRecordingService : Service() {
             if (!stopRequested.compareAndSet(false, true)) return
             handler.post {
                 if (voiceStopDetector === detector && recordingStarted && !stopping) {
-                    if (handsFreeRecording) HandsFreeSession.updateDiagnostics("Stop recognized by $source", "Ganesha Notes Stop")
+                    if (handsFreeRecording) HandsFreeSession.updateDiagnostics("Stop recognized by $source", "Chit-Chat Notes Stop")
                     stopAndSave("voice command")
                 }
             }
@@ -664,7 +664,7 @@ class VoiceRecordingService : Service() {
                                     if (recordingStarted && !stopping) {
                                         if (fallback != null) {
                                             HandsFreeSession.updateDiagnostics("Sherpa stop failed · Scrib fallback active; manual Stop also available")
-                                            updateNotification("Recording · say Ganesha Notes Stop or tap Stop and save")
+                                            updateNotification("Recording · say Chit-Chat Notes Stop or tap Stop and save")
                                         } else {
                                             reportVoiceStopUnavailable()
                                             updateNotification("Recording voice note · tap Stop and save")
@@ -1367,7 +1367,7 @@ class VoiceRecordingService : Service() {
 
         private const val CHANNEL_ID = "rider_notes_recording"
         private const val NOTIFICATION_ID = 2001
-        private const val VOICE_RECORDING_NOTIFICATION = "Recording voice note · say “Ganesha Notes, Stop” to save"
+        private const val VOICE_RECORDING_NOTIFICATION = "Recording voice note · say “Chit-Chat Notes, Stop” to save"
         private const val WAV_HEADER_BYTES = 44L
         private const val MAX_RECORDING_MS = 40_000L
         private const val CALL_SAFETY_CHECK_MS = 500L
@@ -1392,3 +1392,4 @@ class VoiceRecordingService : Service() {
         private const val HANDS_FREE_BATTERY_MESSAGE = "Hands-free listening stopped. Battery is below 15%."
     }
 }
+

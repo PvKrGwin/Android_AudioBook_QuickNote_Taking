@@ -67,7 +67,7 @@ Prompt used:
 
 Open a fresh activity, then visit Home if a different tab was restored. Check the
 header entrance, per-letter lean and the Ganesha-to-logo transition together with
-the Ganesha Notes voice commands. Watch the bottom-to-top star trails and their
+the Chit-Chat Notes voice commands. Watch the bottom-to-top star trails and their
 complete fade. Confirm the final still, readable title/credit, and that switching
 tabs, scrolling back to the logo and returning from microphone permission do not
 restart the motion. With Android animations disabled, the settled UI should show

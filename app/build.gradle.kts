@@ -101,7 +101,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             check(destination.resolve("voice-keyword/$file").isFile) { "Voice keyword archive is missing $file" }
         }
 
-        // Generate the Ganesha grammar using the exact vocabulary shipped with the model.
+        // Generate the Chit-Chat Notes grammar using the vocabulary shipped with the model.
         // Never feed unknown token strings into Sherpa's native keyword parser.
         val folder = destination.resolve("voice-keyword")
         val tokens = folder.resolve("tokens.txt").readLines()
@@ -123,19 +123,25 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             return paths.last().map { it.joinToString(" ") }
         }
         val prefixes = linkedSetOf<String>()
-        val nameVariants = listOf("GANESHA", "GANESH", "GUNESHA", "GANESHAH")
+        // Encode each spoken word separately so both CHIT and CHAT keep their word boundary.
+        // Also cover the joined spelling emitted by some speech recognizers.
+        val nameVariants = listOf(listOf("CHIT", "CHAT"), listOf("CHITCHAT"))
         val noteVariants = listOf("NOTES", "NOTS", "NUTS", "NOTE")
-        for (name in nameVariants) {
+        for (nameWords in nameVariants) {
+            var namePaths = listOf("")
+            for (word in nameWords) {
+                val alternatives = encodings(word, 2)
+                namePaths = namePaths.flatMap { prefix ->
+                    alternatives.map { tokenPath -> if (prefix.isEmpty()) tokenPath else "$prefix $tokenPath" }
+                }
+            }
             for (note in noteVariants) {
-                // All pronunciation pairs get their best path; retain additional
-                // BPE segmentations for the intended name and normal pronunciation.
-                val n = encodings(name, if (name == "GANESHA") 3 else 1)
-                val w = encodings(note, if (note == "NOTES") 2 else 1)
-                for (a in n) for (b in w) prefixes.add("$a $b")
+                val notePaths = encodings(note, if (note == "NOTES") 2 else 1)
+                for (namePath in namePaths) for (notePath in notePaths) prefixes.add("$namePath $notePath")
             }
         }
-        check(prefixes.isNotEmpty() && encodings("GANESHA").isNotEmpty() && encodings("NOTES").isNotEmpty()) {
-            "The speech model cannot encode Ganesha Notes"
+        check(prefixes.isNotEmpty() && listOf("CHIT", "CHAT", "NOTES").all { encodings(it).isNotEmpty() }) {
+            "The speech model cannot encode Chit-Chat Notes"
         }
         fun lines(suffix: String, label: String) = prefixes.map {
             if (suffix.isBlank()) "$it @$label" else "$it $suffix @$label"
@@ -146,12 +152,12 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             }
             folder.resolve(name).writeText(lines.distinct().joinToString("\n", postfix = "\n"))
         }
-        write("ganesha_wake.txt", lines("", "ganesha_wake"))
+        write("chit_chat_wake.txt", lines("", "chit_chat_wake"))
         // Retain the established token sequence for STOP and the other command words.
         val stop = "▁ST O P"
         val rewind = "▁RE W IN D"
-        write("ganesha_stop.txt", lines(stop, "ganesha_notes_stop"))
-        write("ganesha_rewind.txt", lines(rewind, "rewind"))
+        write("chit_chat_stop.txt", lines(stop, "chit_chat_notes_stop"))
+        write("chit_chat_rewind.txt", lines(rewind, "rewind"))
         val commandLines = mutableListOf<String>()
         for ((suffix, label) in listOf(
             "▁RE C OR D" to "record", stop to "stop", "▁PA U SE" to "pause", "▁PLAY" to "play",
@@ -163,8 +169,8 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             commandLines.addAll(lines("$rewind $word", label))
             commandLines.addAll(lines("$rewind $word ▁SECOND S", label))
         }
-        write("ganesha_commands.txt", commandLines)
-        println("Rider Notes: generated ${prefixes.size} Ganesha wake pronunciations")
+        write("chit_chat_commands.txt", commandLines)
+        println("Rider Notes: generated ${prefixes.size} Chit-Chat Notes keyword paths")
     }
 }
 
@@ -425,3 +431,4 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.json)
 }
+

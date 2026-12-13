@@ -46,7 +46,7 @@ internal fun HandsFreeListeningSettings(
             Text("Hands-free listening", fontWeight = FontWeight.Bold)
             Text(
                 "Start before locking the phone. The connected Bluetooth headset mic is preferred; otherwise the phone mic checks for commands on this device. " +
-                    "Say “Ganesha Notes”, wait for the beep, then say “Record”. Voice stop during recording still uses Ganesha Notes Stop."
+                    "Say “Chit-Chat Notes”, wait for the beep, then say “Record”. Voice stop during recording still uses Chit-Chat Notes Stop."
             )
             Text(
                 "Listening ends when you stop the session or the battery drops below 15%. " +
@@ -121,9 +121,10 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
             if (expanded) {
                 Text(state.diagnostics ?: "Waiting for microphone samples…")
                 Text("Last command: " + (state.lastCommand ?: "None detected"))
-                Text("Recognition: local Ganesha keyword spotter + Scrib commands")
+                Text("Recognition: local Chit-Chat keyword spotter + Scrib commands")
                 Text("Status: " + (state.message ?: "Starting"))
             }
         }
     }
 }
+

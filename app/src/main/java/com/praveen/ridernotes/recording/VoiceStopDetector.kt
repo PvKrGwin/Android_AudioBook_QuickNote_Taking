@@ -7,7 +7,7 @@ import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 
-/** Recognizes the full Ganesha Notes stop command in the PCM already being written to the note. */
+/** Recognizes the full Chit-Chat Notes stop command in the PCM already being written to the note. */
 internal class VoiceStopDetector(context: Context) : AutoCloseable {
     private val spotter = KeywordSpotter(
         context.assets,
@@ -71,8 +71,8 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
         private const val DECODER = "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
         private const val JOINER = "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
         private const val TOKENS = "tokens.txt"
-        private const val KEYWORDS = "ganesha_stop.txt"
-        private const val STOP_KEYWORD = "ganesha_notes_stop"
+        private const val KEYWORDS = "chit_chat_stop.txt"
+        private const val STOP_KEYWORD = "chit_chat_notes_stop"
 
         fun isSupported(context: Context): Boolean = runCatching {
             val assets = context.assets.list(MODEL).orEmpty().toSet()
@@ -81,3 +81,4 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
         }.isSuccess
     }
 }
+
