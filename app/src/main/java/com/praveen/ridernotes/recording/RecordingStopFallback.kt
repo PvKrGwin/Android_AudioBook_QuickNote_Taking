@@ -16,7 +16,7 @@ import kotlin.math.sqrt
  */
 internal class RecordingStopFallback(
     context: Context,
-    private val onMatch: (String) -> Unit,
+    private val onMatch: (VoiceCommand, String) -> Unit,
     private val onDiagnostic: (String) -> Unit,
     private val primaryAvailable: () -> Boolean = { true },
     private val commandWindowGeneration: () -> Long? = { null }
@@ -36,17 +36,24 @@ internal class RecordingStopFallback(
     private val probe = ScribCommandProbe(context) { text ->
         if (!closed.get()) {
             if (text == "Scrib: decoding…") {
-                onDiagnostic("Scrib fallback · checking short utterance for Stop/End")
+                onDiagnostic("Scrib fallback · checking short utterance for recording-end command")
             } else {
                 val capturedGeneration = submittedCommandGeneration.getAndSet(null)
                 submissions.onProbeFinished()
-                if (isHandsFreeStopTranscript(text, capturedGeneration, commandWindowGeneration())) {
+                val currentGeneration = commandWindowGeneration()
+                val command = recordingEndCommandFromTranscript(text, capturedGeneration, currentGeneration)
+                if (command != null) {
                     close()
-                    onDiagnostic("Scrib fallback · exact stop command recognized")
-                    onMatch(text)
+                    onDiagnostic("Scrib fallback · recording-end command recognized: $text")
+                    onMatch(command, text)
+                } else if (capturedGeneration != null && capturedGeneration == currentGeneration &&
+                    isDecodedScribText(text)) {
+                    // This was an explicitly opened command window. Keep actual
+                    // unrecognized words visible so the user can diagnose speech.
+                    onDiagnostic("Scrib fallback words: $text\nNo complete recording-end command recognized")
                 } else {
                     // Do not display or store unrelated dictation.
-                    onDiagnostic("Scrib fallback · no stop command in last checked utterance")
+                    onDiagnostic("Scrib fallback · no recording-end command in last checked utterance")
                 }
             }
         }
@@ -116,7 +123,7 @@ internal class RecordingStopFallback(
     /**
      * Called on the PCM thread before skipping our own cue. Keep a complete
      * pre-cue addressed command available to Scrib if local keyword decoding
-     * split its wake prefix from Stop/End. Only full addressed text can match.
+     * split its wake prefix from the command. Only full addressed text can match.
      */
     fun prepareForCue() {
         val duration = lastSpeechEnd - speechStart
@@ -154,7 +161,5 @@ internal fun isHandsFreeStopTranscript(
     text: String,
     capturedCommandGeneration: Long? = null,
     currentCommandGeneration: Long? = null
-): Boolean = VoiceCommand.parse(text) == VoiceCommand.Stop ||
-    (capturedCommandGeneration != null && capturedCommandGeneration == currentCommandGeneration &&
-        VoiceCommand.parseAfterWake(text) == VoiceCommand.Stop)
+): Boolean = recordingEndCommandFromTranscript(text, capturedCommandGeneration, currentCommandGeneration) == VoiceCommand.Stop
 

@@ -305,16 +305,29 @@ object RecordingController {
     }
     internal fun markStopped(context: Context, lease: ControlLease): Boolean {
         if (currentRecordingLease != lease || !ControlOwnership.isCurrent(lease)) return false
+        clearRecordingState(lease)
+        val released = ControlOwnership.release(lease)
+        RiderRecordTileService.refresh(context)
+        MediaControlGateway.resumeAfterRecording(context)
+        return released
+    }
+
+    /** Call only after capture, saving and the recording-ended cue have completed. */
+    internal fun completeForPlayback(context: Context, lease: ControlLease): ControlLease? {
+        if (currentRecordingLease != lease) return null
+        val playback = ControlOwnership.completeRecordingForPlayback(lease) ?: return null
+        clearRecordingState(lease)
+        RiderRecordTileService.refresh(context)
+        return playback
+    }
+
+    private fun clearRecordingState(lease: ControlLease) {
         recordingRequestedAtElapsedMs = 0L
         topicRecordingStartedAtElapsedMs = null
         isExtensionWindowOpen = false
         voiceControlled = false
         if (acceptedRecordingId == lease.id) acceptedRecordingId = null
         if (deferredNoteStart?.lease == lease) deferredNoteStart = null
-        val released = ControlOwnership.release(lease)
-        RiderRecordTileService.refresh(context)
-        MediaControlGateway.resumeAfterRecording(context)
-        return released
     }
     internal fun shouldIgnoreStartupStop(microphoneRecording: Boolean, requestedAt: Long, elapsed: Long): Boolean =
         !microphoneRecording && requestedAt != 0L && elapsed < STARTUP_STOP_GUARD_MS

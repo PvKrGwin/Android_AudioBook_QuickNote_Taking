@@ -28,6 +28,7 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
     private var focus: AudioFocusRequest? = null
     private var activeHold: HandsFreeMediaHold? = null
     private var activeLease: ControlLease? = null
+    private var restoreInterruptedHold = true
 
     fun announce(cue: VoiceCommandFeedback.Cue, lease: ControlLease, onFinished: () -> Unit) {
         if (lease.owner != ControlOwner.HANDS_FREE || !ControlOwnership.isCurrent(lease)) {
@@ -43,11 +44,34 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
     }
 
     fun perform(command: VoiceCommand, lease: ControlLease, onFinished: (VoicePlaybackResult) -> Unit) {
+        perform(command, lease, target = null, afterRecording = false, onFinished)
+    }
+
+    /** The recording's accepted command stays bound to its original media item. */
+    fun performForRecordedNote(
+        command: VoiceCommand,
+        lease: ControlLease,
+        target: VoicePlaybackTarget,
+        onFinished: (VoicePlaybackResult) -> Unit
+    ) {
+        perform(command, lease, target, afterRecording = true, onFinished)
+    }
+
+    private fun perform(
+        command: VoiceCommand,
+        lease: ControlLease,
+        target: VoicePlaybackTarget?,
+        afterRecording: Boolean,
+        onFinished: (VoicePlaybackResult) -> Unit
+    ) {
         if (!ControlOwnership.allows(ControlOwner.HANDS_FREE, ControlAction.PLAYBACK, lease)) {
             onFinished(VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback command no longer owns control."))
             return
         }
-        afterTemporaryPause(lease, keepPaused = command == VoiceCommand.Pause) { hold ->
+        afterTemporaryPause(
+            lease, keepPaused = command == VoiceCommand.Pause, target = target,
+            afterRecording = afterRecording
+        ) { hold ->
             // Capture an intentionally cancelled pending resume in the hold first,
             // so Pause can acknowledge it even when the player is already quiet.
             MediaControlGateway.cancelPendingResumeForPlayback(lease)
@@ -64,7 +88,7 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
             when (command) {
                 VoiceCommand.Pause -> acknowledgePause(hold, onFinished)
                 VoiceCommand.Play -> acknowledgePlay(hold, onFinished)
-                is VoiceCommand.Rewind -> acknowledgeRewind(hold, command.seconds, onFinished)
+                is VoiceCommand.Rewind -> acknowledgeRewind(hold, command.seconds, afterRecording, onFinished)
                 else -> error("Expected a playback command")
             }
         }
@@ -76,18 +100,35 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         releaseFocus()
         val hold = activeHold
         val lease = activeLease
+        val restore = restoreInterruptedHold
         activeHold = null
         activeLease = null
-        if (hold != null && lease != null && ControlOwnership.isCurrent(lease)) {
+        restoreInterruptedHold = true
+        if (restore && hold != null && lease != null && ControlOwnership.isCurrent(lease)) {
             MediaControlGateway.restoreHandsFreeMedia(context, hold)
         }
     }
 
-    private fun afterTemporaryPause(lease: ControlLease, keepPaused: Boolean, onReady: (HandsFreeMediaHold) -> Unit) {
+    private fun afterTemporaryPause(
+        lease: ControlLease,
+        keepPaused: Boolean,
+        target: VoicePlaybackTarget? = null,
+        afterRecording: Boolean = false,
+        onReady: (HandsFreeMediaHold) -> Unit
+    ) {
         cancel()
         if (!ControlOwnership.isCurrent(lease)) return
         activeLease = lease
-        val hold = MediaControlGateway.holdHandsFreeMedia(context, keepPaused)
+        // The recording already paused its linked item. An explicit Pause/Back/
+        // Play supersedes automatic restoration even if its cue is interrupted.
+        restoreInterruptedHold = !afterRecording
+        val hold = if (target == null) {
+            MediaControlGateway.holdHandsFreeMedia(context, keepPaused)
+        } else {
+            MediaControlGateway.holdHandsFreeMedia(
+                context, keepPaused, target, acknowledgeAlreadyPaused = afterRecording
+            )
+        }
         activeHold = hold
         val deadline = SystemClock.elapsedRealtime() + PAUSE_WAIT_MS
         val pauseCheck = object : Runnable {
@@ -118,7 +159,12 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         }
     }
 
-    private fun acknowledgeRewind(hold: HandsFreeMediaHold, seconds: Int, onFinished: (VoicePlaybackResult) -> Unit) {
+    private fun acknowledgeRewind(
+        hold: HandsFreeMediaHold,
+        seconds: Int,
+        playAfterRewind: Boolean,
+        onFinished: (VoicePlaybackResult) -> Unit
+    ) {
         val target = hold.target
         val action = MediaControlGateway.handsFreeRewindAction(context, target)
         when (action) {
@@ -129,7 +175,17 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
             )
             VoiceRewindAction.SEEK, VoiceRewindAction.PLAYER_DEFAULT -> {
                 val cue = if (action == VoiceRewindAction.SEEK) rewindCue(seconds) else R.raw.cue_hands_free_rewinding
-                runAfterCue(hold, cue, restore = true, onFinished) {
+                val continueAfterRewind: ((VoicePlaybackResult) -> Unit)? = if (playAfterRewind) {
+                    { rewound ->
+                        acknowledgePlay(hold) { playing ->
+                            onFinished(playing.copy(message = "${rewound.message} · ${playing.message}"))
+                        }
+                    }
+                } else null
+                runAfterCue(
+                    hold, cue, restore = !playAfterRewind, onFinished,
+                    continueAfterSuccess = continueAfterRewind
+                ) {
                     MediaControlGateway.rewindHandsFreeMedia(context, seconds, target, action)
                 }
             }
@@ -209,6 +265,7 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         @RawRes cue: Int,
         restore: Boolean,
         onFinished: (VoicePlaybackResult) -> Unit,
+        continueAfterSuccess: ((VoicePlaybackResult) -> Unit)? = null,
         operation: () -> VoicePlaybackResult
     ) {
         playCue(hold, cue) { played ->
@@ -224,9 +281,12 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
                     VoicePlaybackResult(VoicePlaybackStatus.FAILED, "The media command could not finish.")
                 }
                 when {
-                    result.status == VoicePlaybackStatus.SUCCESS -> finish(hold, restore) { onFinished(result) }
+                    result.status == VoicePlaybackStatus.SUCCESS -> {
+                        if (continueAfterSuccess != null) continueAfterSuccess(result)
+                        else finish(hold, restore) { onFinished(result) }
+                    }
                     result.canUseDefaultRewind -> runAfterCue(
-                        hold, R.raw.cue_hands_free_rewinding, restore = true, onFinished
+                        hold, R.raw.cue_hands_free_rewinding, restore, onFinished, continueAfterSuccess
                     ) {
                         MediaControlGateway.rewindHandsFreeMedia(context, null, hold.target, VoiceRewindAction.PLAYER_DEFAULT)
                     }
@@ -291,10 +351,12 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
 
     private fun finish(hold: HandsFreeMediaHold, restore: Boolean, onFinished: () -> Unit) {
         if (!owns(hold)) return
+        val restoreMedia = restore && restoreInterruptedHold
         activeHold = null
         activeLease = null
+        restoreInterruptedHold = true
         releaseFocus()
-        if (restore) MediaControlGateway.restoreHandsFreeMedia(context, hold)
+        if (restoreMedia) MediaControlGateway.restoreHandsFreeMedia(context, hold)
         onFinished()
     }
 

@@ -36,7 +36,7 @@ class VoiceWakeAddressTest {
 
     @Test
     fun pandaPronunciationsShareOneWakeFamilyAndPreserveNoteTolerances() {
-        assertEquals(listOf("panda", "ponda", "pound"), VoiceWakeAddress.PANDA.spokenNames)
+        assertEquals(listOf("panda", "ponda", "pound", "pan"), VoiceWakeAddress.PANDA.spokenNames)
         for (name in VoiceWakeAddress.PANDA.spokenNames) {
             for (note in VoiceWakeAddress.noteVariants) {
                 assertTrue("$name $note ", "$name $note " in VoiceWakeAddress.addressedPrefixes)

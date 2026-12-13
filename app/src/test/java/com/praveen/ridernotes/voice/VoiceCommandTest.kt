@@ -15,7 +15,7 @@ class VoiceCommandTest {
             "end" to VoiceCommand.Stop, "end recording" to VoiceCommand.Stop,
             "back 20" to VoiceCommand.Rewind(20), "rewind forty seconds" to VoiceCommand.Rewind(40)
         )
-        for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TikTik", "Panda", "Ponda", "Pound", "Hey")) {
+        for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TikTik", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
             for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
                 for ((words, command) in commands) {
                     val phrase = "$name $note, $words!"
@@ -31,7 +31,7 @@ class VoiceCommandTest {
         for (alias in listOf("Pause", "Bus", "Bose", "Boss", "Browse", "Puss")) {
             assertNull(alias, VoiceCommand.parse(alias))
             assertEquals(alias, VoiceCommand.Pause, VoiceCommand.parseAfterWake(" $alias! "))
-            for (name in listOf("Chit-Chat", "Tik-Tik", "Panda", "Ponda", "Pound", "Hey")) {
+            for (name in listOf("Chit-Chat", "Tik-Tik", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
                 for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
                     val addressed = "$name $note $alias"
                     assertEquals(addressed, VoiceCommand.Pause, VoiceCommand.parse(addressed))
@@ -52,7 +52,7 @@ class VoiceCommandTest {
         for (command in listOf("End", "End recording")) {
             assertNull(command, VoiceCommand.parse(command))
             assertEquals(command, VoiceCommand.Stop, VoiceCommand.parseAfterWake(command))
-            for (name in listOf("Chit-Chat", "Tik-Tik", "Panda", "Ponda", "Pound", "Hey")) {
+            for (name in listOf("Chit-Chat", "Tik-Tik", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
                 assertNull("$name $command", VoiceCommand.parseAfterWake("$name $command"))
                 assertEquals(VoiceCommand.Stop, VoiceCommand.parse("$name Notes $command"))
             }
@@ -82,7 +82,7 @@ class VoiceCommandTest {
 
     @Test
     fun allShortBackFamiliesRequireCompleteValidDurationsAndNeverAuthorizeBareStop() {
-        for (name in listOf("Chit-Chat", "Tik-Tik", "TickTic", "Panda", "Ponda", "Pound", "Hey")) {
+        for (name in listOf("Chit-Chat", "Tik-Tik", "TickTic", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
             assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parseShortBack("$name Back"))
             for (seconds in 10..60 step 10) {
                 assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("$name Back $seconds"))

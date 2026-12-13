@@ -12,7 +12,7 @@ internal enum class VoiceWakeAddress(
     TIK_TIK("tik_tik", "Tik-Tik", listOf("tik", "tick", "tic").flatMap { first ->
         listOf("tik", "tick", "tic").flatMap { second -> listOf("$first $second", "$first$second") }
     }),
-    PANDA("panda", "Panda", listOf("panda", "ponda", "pound")),
+    PANDA("panda", "Panda", listOf("panda", "ponda", "pound", "pan")),
     HEY("hey", "Hey", listOf("hey"));
 
     val wakeKeyword: String get() = "${keywordStem}_wake"

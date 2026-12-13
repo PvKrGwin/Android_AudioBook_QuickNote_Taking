@@ -3,13 +3,16 @@ package com.praveen.ridernotes.recording
 import android.content.Context
 import android.os.SystemClock
 import com.praveen.ridernotes.voice.ChitChatWakePcm
+import com.praveen.ridernotes.voice.CommandWindowPcm
+import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.VoiceWakeAddress
 import com.praveen.ridernotes.voice.WakeListeningPreferences
 
 /**
- * Recording wake and Stop/End use the same offline spotter and recording PCM.
- * The gate admits a bare command only after a wake; no second microphone or
- * full dictation transcription is needed for the two-stage interaction.
+ * Recording wake and Stop/End use the offline spotter and existing recording PCM.
+ * A warm local command decoder receives audio only after an accepted wake and
+ * completed acknowledgement. It waits for the full utterance before accepting
+ * Play/Pause/Back, including a Back amount. Neither path opens a second microphone.
  */
 internal class VoiceStopDetector(context: Context) : AutoCloseable {
     private val detector = ChitChatWakePcm(
@@ -20,11 +23,22 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
     private var closed = false
     private val gate = RecordingStopCommandGate()
     private var resetPending = false
+    private var commandStatus = "Local recording command decoder ready"
+    private var finalCommandWords = "No recording command words decoded yet"
+    private var commandRecognizer: CommandWindowPcm? = runCatching { CommandWindowPcm(context) }
+        .onFailure { commandStatus = "Local recording command decoder unavailable: ${it.javaClass.simpleName}" }
+        .getOrNull()
+    private val commandUtterance = RecordingCommandUtterance()
+    private var commandGeneration: Long? = null
 
     val threshold: Float get() = detector.threshold
     val decodedFrames: Long get() = synchronized(this) { detector.decodedFrames }
     val phase: RecordingStopCommandGate.Phase get() = synchronized(this) { gate.phase }
     val generation: Long get() = synchronized(this) { gate.generation }
+    val lastCommandWords: String get() = synchronized(this) { finalCommandWords }
+    val commandDiagnostics: String get() = synchronized(this) {
+        "Local recording command words: $finalCommandWords\n$commandStatus"
+    }
 
     @Synchronized
     fun accept(samples: ShortArray, count: Int): RecordingStopCommandGate.Event? {
@@ -32,12 +46,14 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
         val now = SystemClock.elapsedRealtime()
         gate.expire(now)?.let {
             detector.reset()
+            resetCommandCapture()
             resetPending = false
             return it
         }
         if (!gate.acceptsAudio(now)) return null
         if (resetPending) {
             detector.reset()
+            resetCommandCapture(gate.bareCommandGeneration(now))
             resetPending = false
         }
         if (detector.accept(samples, count)) {
@@ -54,7 +70,69 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
             val sample = samples[it] / 32768.0
             sample * sample
         } / count)
+        acceptCommandAudio(samples, count, rms >= 0.006, now)?.let { return it }
         return gate.afterAudio(rms >= 0.008, count, now)?.also { resetPending = true }
+    }
+
+    /** PCM-thread only, called while synchronized with cue completion and close. */
+    private fun acceptCommandAudio(
+        samples: ShortArray,
+        count: Int,
+        speech: Boolean,
+        nowMs: Long
+    ): RecordingStopCommandGate.Event.Stop? {
+        val generation = gate.bareCommandGeneration(nowMs) ?: return null
+        if (generation != commandGeneration) resetCommandCapture(generation)
+        val recognizer = commandRecognizer ?: return null
+        if (commandUtterance.acceptsDecoderAudio && runCatching {
+                recognizer.accept(samples, count)
+            }.onFailure(::disableCommandRecognizer).isFailure) return null
+        when (commandUtterance.accept(speech, count)) {
+            RecordingCommandUtterance.Event.COMPLETE -> {
+                val text = runCatching { recognizer.finish().trim() }
+                    .onFailure(::disableCommandRecognizer).getOrNull() ?: return null
+                if (text.isNotBlank()) finalCommandWords = text
+                val command = VoiceCommand.parseAfterWake(text)?.takeIf(::isRecordingEndCommand)
+                val completedAtMs = SystemClock.elapsedRealtime()
+                val windowStillOpen = gate.bareCommandGeneration(completedAtMs) == generation
+                val event = command?.let {
+                    gate.acceptCommand(it, text, generation, completedAtMs)
+                }
+                commandStatus = when {
+                    event != null -> "Local recording command accepted after complete utterance"
+                    !windowStillOpen -> "Recording command arrived after its wake window expired"
+                    else -> "No complete ending command in local words · listening window remains open"
+                }
+                // A failed utterance cannot prefix a later command or retain an
+                // old Back amount. Keep its actual words available to diagnostics.
+                if (event == null) resetCommandCapture(generation)
+                return event
+            }
+            RecordingCommandUtterance.Event.TOO_LONG -> {
+                commandStatus = "Long recording command ignored · waiting for a quiet boundary"
+            }
+            RecordingCommandUtterance.Event.RESET -> {
+                resetCommandCapture(generation)
+                commandStatus = "Local recording command decoder ready for another short command"
+            }
+            null -> Unit
+        }
+        return null
+    }
+
+    private fun resetCommandCapture(generation: Long? = null) {
+        commandGeneration = generation
+        commandUtterance.reset()
+        commandRecognizer?.let { recognizer ->
+            runCatching { recognizer.reset() }.onFailure(::disableCommandRecognizer)
+        }
+    }
+
+    private fun disableCommandRecognizer(error: Throwable) {
+        commandStatus = "Local recording command decoder unavailable: ${error.javaClass.simpleName}"
+        runCatching { commandRecognizer?.close() }
+        commandRecognizer = null
+        commandUtterance.reset()
     }
 
     @Synchronized
@@ -79,7 +157,12 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
         if (closed) return
         closed = true
         gate.close()
-        detector.close()
+        try {
+            commandRecognizer?.close()
+        } finally {
+            commandRecognizer = null
+            detector.close()
+        }
     }
 
     companion object {

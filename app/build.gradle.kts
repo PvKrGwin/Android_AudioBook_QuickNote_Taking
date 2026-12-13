@@ -115,7 +115,8 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             "TIKTIK" to "▁T I K TI K", "TIKTICK" to "▁T I K TIC K", "TIKTIC" to "▁T I K TIC",
             "TICKTIK" to "▁T IC K TI K", "TICKTICK" to "▁T IC K TIC K", "TICKTIC" to "▁T IC K TIC",
             "TICTIK" to "▁T IC TI K", "TICTICK" to "▁T IC TIC K", "TICTIC" to "▁T IC TIC",
-            "PANDA" to "▁PA ND A", "PONDA" to "▁PO ND A", "POUND" to "▁PO UN D", "HEY" to "▁HE Y",
+            "PANDA" to "▁PA ND A", "PONDA" to "▁PO ND A", "POUND" to "▁PO UN D", "PAN" to "▁PA N",
+            "HEY" to "▁HE Y",
             "NOTES" to "▁NOT ES", "NODES" to "▁NO DE S", "NOTS" to "▁NOT S",
             "NUTS" to "▁ N U T S", "NOTE" to "▁NOT E",
             "RECORD" to "▁RE C OR D", "RECORDING" to "▁RE C OR D ING",
@@ -157,7 +158,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             WakeFamily("tik_tik", tikSyllables.flatMap { first ->
                 tikSyllables.flatMap { second -> listOf(listOf(first, second), listOf(first + second)) }
             }),
-            WakeFamily("panda", listOf(listOf("PANDA"), listOf("PONDA"), listOf("POUND"))),
+            WakeFamily("panda", listOf(listOf("PANDA"), listOf("PONDA"), listOf("POUND"), listOf("PAN"))),
             WakeFamily("hey", listOf(listOf("HEY")))
         )
         val noteVariants = listOf("NOTES", "NODES", "NUTS", "NOTS", "NOTE")
@@ -216,7 +217,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                 lines(word, "${family.stem}_notes_stop", familyPrefixes.getValue(family.stem))
             }
         }.distinct()
-        check(wakeLines.size <= 300 && stopLines.size <= 520) { "Wake grammar exceeded its bounded path budget" }
+        check(wakeLines.size <= 320 && stopLines.size <= 560) { "Wake grammar exceeded its bounded path budget" }
         // Check the preferred full-phrase paths independently of the alternative
         // search. Every family/spelling must keep every Notes tolerance and addressed Stop.
         for (family in families) for (nameWords in family.nameVariants) {
@@ -241,7 +242,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         val recordingCommandLines = listOf(stop, "$stop $recording", end, "$end $recording")
             .map { "$it @recording_stop_command" }
         val recordingLines = (stopLines + recordingWakeLines + recordingCommandLines).distinct()
-        check(recordingLines.size <= 800) { "Recording wake/Stop grammar exceeded its bounded path budget" }
+        check(recordingLines.size <= 850) { "Recording wake/Stop grammar exceeded its bounded path budget" }
         write("chit_chat_wake.txt", wakeLines)
         write("chit_chat_stop.txt", recordingLines)
         val backPrefixes = (prefixes + shortPrefixes).distinct()

@@ -76,6 +76,9 @@ class VoiceRecordingService : Service() {
     private var completedAssistantVoiceSessionId: String? = null
     private var recordingFlowRequestedAtElapsedMs = 0L
     private var recordingLease: ControlLease? = null
+    private var recordingEndCommand: VoiceCommand? = null
+    private var recordingEndCommandCanControlMedia = false
+    private var recordedNotePlaybackLease: ControlLease? = null
     private val startCancellation = RecordingStartCancellation()
     private var handsFreeCommandLease: ControlLease? = null
     private var removeOwnershipListener: (() -> Unit)? = null
@@ -347,6 +350,10 @@ class VoiceRecordingService : Service() {
         if (commandLease != null && !ControlOwnership.isCurrent(commandLease)) {
             handsFreePlayback.cancel()
             handsFreeCommandLease = null
+            if (recordedNotePlaybackLease == commandLease) {
+                recordedNotePlaybackLease = null
+                releaseRecordingWakeLock()
+            }
         }
         val lease = control.lease
         val ownInput = lease != null && handsFreeCapture?.ownsLease(lease) == true
@@ -615,9 +622,13 @@ class VoiceRecordingService : Service() {
 
     private fun finishHandsFreeCommand(lease: ControlLease) {
         if (handsFreeCommandLease != lease) return
+        if (recordedNotePlaybackLease == lease) {
+            recordedNotePlaybackLease = null
+            releaseRecordingWakeLock()
+        }
         handsFreeCommandLease = null
         ControlOwnership.release(lease)
-        resumeHandsFreeCommands()
+        if (handsFreeStartedAt != 0L) resumeHandsFreeCommands() else stopIdleHandsFreeService()
     }
 
     private fun resumeHandsFreeCommands() {
@@ -680,17 +691,28 @@ class VoiceRecordingService : Service() {
         handler.removeCallbacks(handsFreeReminder)
         handler.removeCallbacks(handsFreeSafetyCheck)
         cancelHandsFreeExpiration()
-        handsFreePlayback.cancel()
-        if (recordingFlowRequestedAtElapsedMs == 0L) announcement.cancel()
+        // An accepted recording-end command belongs to the recording, even when
+        // app entry or the two-hour limit ends the idle listening session.
         val commandLease = handsFreeCommandLease
-        handsFreeCommandLease = null
-        if (commandLease != null) ControlOwnership.release(commandLease)
+        val preserveRecordedCommand = !serviceDestroyed && commandLease != null &&
+            recordedNotePlaybackLease == commandLease
+        if (!preserveRecordedCommand) handsFreePlayback.cancel()
+        if (recordingFlowRequestedAtElapsedMs == 0L) announcement.cancel()
+        if (!preserveRecordedCommand) {
+            handsFreeCommandLease = null
+            recordedNotePlaybackLease = null
+            if (commandLease != null) ControlOwnership.release(commandLease)
+        }
         HandsFreeSession.finish(message, startedAt)
     }
 
     private fun endHandsFreeListening(message: String, lowBattery: Boolean = false) {
         if (handsFreeStartedAt == 0L) return
         finishHandsFreeSession(message)
+        if (recordedNotePlaybackLease != null) {
+            updateNotification("Recording ended · completing media command…")
+            return
+        }
         if (recordingLease != null || handsFreeRecording || recordingFlowRequestedAtElapsedMs != 0L) {
             updateNotification(
                 when {
@@ -712,7 +734,8 @@ class VoiceRecordingService : Service() {
 
     private fun stopIdleHandsFreeService() {
         if (handsFreeStartedAt != 0L || HandsFreeSession.state.value.isActive ||
-            recordingFlowRequestedAtElapsedMs != 0L || RecordingController.isRecordingOrStarting) return
+            recordingFlowRequestedAtElapsedMs != 0L || RecordingController.isRecordingOrStarting ||
+            recordedNotePlaybackLease != null) return
         handsFreeForeground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -723,6 +746,8 @@ class VoiceRecordingService : Service() {
         bindRecordingCallbacks(lease)
         topicOnly = topic
         voiceControlled = useVoiceControl && !topic
+        recordingEndCommand = null
+        recordingEndCommandCanControlMedia = false
         assistantVoiceSessionId = assistantSessionId?.takeIf { voiceControlled && it.isNotBlank() }
         recordingFlowRequestedAtElapsedMs = SystemClock.elapsedRealtime()
         acquireRecordingWakeLock()
@@ -816,7 +841,7 @@ class VoiceRecordingService : Service() {
                 if (voiceControlled) VOICE_RECORDING_NOTIFICATION
                 else "Recording voice note…"
             )
-            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · say your wake phrase, wait for the beep, then Stop or End to save.")
+            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · say your wake phrase, wait for the beep, then Stop, End, Pause, Play or Back to save.")
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "Recording started using $recordingInputLabel " +
@@ -909,7 +934,7 @@ class VoiceRecordingService : Service() {
         val detector = checkNotNull(voiceStopDetector)
         val detectorFinished = AtomicBoolean(false)
         val stopRequested = AtomicBoolean(false)
-        val localStatus = AtomicReference("Recording · local wake and Stop/End listener ready · threshold: ${detector.threshold}")
+        val localStatus = AtomicReference("Recording · local wake and end-command listener ready · threshold: ${detector.threshold}")
         val fallbackStatus = AtomicReference("Scrib fallback: idle")
         var lastDiagnosticsAt = 0L
         fun publishStopDiagnostics() {
@@ -921,7 +946,9 @@ class VoiceRecordingService : Service() {
                 }
             }
         }
-        fun requestVoiceStop(source: String, words: String) {
+        fun requestVoiceStop(source: String, words: String, command: VoiceCommand = VoiceCommand.Stop) {
+            if (command != VoiceCommand.Stop && command != VoiceCommand.Pause &&
+                command != VoiceCommand.Play && command !is VoiceCommand.Rewind) return
             if (!stopRequested.compareAndSet(false, true)) return
             handler.post {
                 if (lease.owner == ControlOwner.HANDS_FREE && isCurrentRecording(lease) &&
@@ -929,16 +956,17 @@ class VoiceRecordingService : Service() {
                     if (handsFreeRecording) {
                         HandsFreeSession.recordVoiceStopSource(source)
                         HandsFreeSession.recordCommandWords(words, source)
-                        HandsFreeSession.updateDiagnostics("Stop recognized by $source · $words")
+                        HandsFreeSession.updateDiagnostics("Recording-end command recognized by $source · $words")
                     }
-                    ButtonEventStore.record(ButtonEvent.recordingResult("Voice stop recognized by $source", true))
+                    recordingEndCommand = command
+                    ButtonEventStore.record(ButtonEvent.recordingResult("Recording-end command recognized by $source · $words", true))
                     stopAndSave("voice command", expectedLease = lease)
                 }
             }
         }
         val fallback = if (handsFreeRecording) RecordingStopFallback(
             this,
-            onMatch = { words -> requestVoiceStop("Scrib fallback", words) },
+            onMatch = { command, words -> requestVoiceStop("Scrib fallback", words, command) },
             onDiagnostic = { details ->
                 fallbackStatus.set(details)
                 publishStopDiagnostics()
@@ -959,7 +987,7 @@ class VoiceRecordingService : Service() {
                             when (event) {
                                 is RecordingStopCommandGate.Event.Stop -> {
                                     if (detectorFinished.compareAndSet(false, true)) {
-                                        requestVoiceStop("Local keyword detector", event.words)
+                                        requestVoiceStop(event.source, event.words, event.command)
                                     }
                                 }
                                 is RecordingStopCommandGate.Event.WakeDetected -> handler.post {
@@ -983,9 +1011,9 @@ class VoiceRecordingService : Service() {
                                             updateNotification("Recording · wake detected, playing acknowledgement")
                                             recordingWakeCue.play(event.generation, ::currentCue) { tailMs, details ->
                                                 if (currentCue() && detector.finishWakeCue(event.generation, tailMs)) {
-                                                    localStatus.set("Recording · say Stop or End within 15 seconds\n$details")
-                                                    HandsFreeSession.updateMessage("Recording · say Stop or End, no wake phrase needed.")
-                                                    updateNotification("Recording · say Stop or End")
+                                                    localStatus.set("Recording · say Stop, End, Pause, Play or Back within 15 seconds\n$details")
+                                                    HandsFreeSession.updateMessage("Recording · say Stop, End, Pause, Play or Back; no wake phrase needed.")
+                                                    updateNotification("Recording · say Stop, Pause, Play or Back")
                                                     publishStopDiagnostics()
                                                 }
                                             }
@@ -997,7 +1025,7 @@ class VoiceRecordingService : Service() {
                                         recordingStarted && !stopping && !stopRequested.get() &&
                                         detector.generation == event.generation) {
                                         recordingWakeCue.cancel()
-                                        HandsFreeSession.updateMessage("Recording continues · say your wake phrase when ready to Stop or End.")
+                                        HandsFreeSession.updateMessage("Recording continues · say your wake phrase when ready to finish the note.")
                                         updateNotification(VOICE_RECORDING_NOTIFICATION)
                                     }
                                 }
@@ -1005,7 +1033,7 @@ class VoiceRecordingService : Service() {
                             }
                         }.onFailure { error ->
                             if (detectorFinished.compareAndSet(false, true)) {
-                                localStatus.set("Local Stop listener unavailable: ${error.javaClass.simpleName}")
+                                localStatus.set("Local recording-command listener unavailable: ${error.javaClass.simpleName}")
                                 runCatching { detector.close() }
                                 handler.post {
                                     if (isCurrentRecording(lease) && voiceStopDetector === detector &&
@@ -1014,7 +1042,7 @@ class VoiceRecordingService : Service() {
                                         if (fallback != null) {
                                             fallbackStatus.set("Scrib fallback: active because the local listener is unavailable")
                                             publishStopDiagnostics()
-                                            updateNotification("Recording · say your wake phrase + Stop or End, or tap Stop and save")
+                                            updateNotification("Recording · say your wake phrase + Stop, Pause, Play or Back, or tap Stop and save")
                                         } else {
                                             reportVoiceStopUnavailable()
                                             updateNotification("Recording voice note · tap Stop and save")
@@ -1040,12 +1068,12 @@ class VoiceRecordingService : Service() {
                                 RecordingStopCommandGate.Phase.WAITING_WAKE -> "waiting for wake or addressed Stop/End"
                                 RecordingStopCommandGate.Phase.WAITING_CUE -> "wake detected · finishing phrase"
                                 RecordingStopCommandGate.Phase.CUE_PLAYING -> "playing wake acknowledgement"
-                                RecordingStopCommandGate.Phase.COMMAND_WINDOW -> "listening for Stop or End"
+                                RecordingStopCommandGate.Phase.COMMAND_WINDOW -> "listening for Stop, End, Pause, Play or Back"
                                 else -> "stopping"
                             }
                             localStatus.set("Recording · $listening\n" +
                                 "Frames: ${detector.decodedFrames} · threshold: ${detector.threshold} · mic RMS: " +
-                                String.format(Locale.ROOT, "%.3f", rms))
+                                String.format(Locale.ROOT, "%.3f", rms) + "\n" + detector.commandDiagnostics)
                         }
                         publishStopDiagnostics()
                     }
@@ -1161,6 +1189,8 @@ class VoiceRecordingService : Service() {
         val lease = expectedLease?.takeIf(::isCurrentRecording) ?: return
         if (stopping) return
         stopping = true
+        if (reason != "voice command") recordingEndCommand = null
+        recordingEndCommandCanControlMedia = false
         RecordingController.markFinishing(this, lease)
         if (afterHandsFreeCaptureClosed != null) afterHandsFreeCaptureClosed = { resumeHandsFreeCommands() }
         handler.removeCallbacks(beginAfterBeep)
@@ -1239,6 +1269,8 @@ class VoiceRecordingService : Service() {
         ButtonEventStore.record(ButtonEvent.recordingResult(message, saved))
 
         deferResumeUntilCallEnds = deferMediaResume
+        recordingEndCommandCanControlMedia = saved && metadataSaved &&
+            !storageStopped && !detailsBlockedByStorage && !deferMediaResume
         // Release the microphone route first, but resume media only after the
         // spoken completion announcement.
         releaseBluetoothRoute()
@@ -1462,6 +1494,44 @@ class VoiceRecordingService : Service() {
 
     private fun finishRecordedNote(lease: ControlLease) {
         if (!isCurrentRecording(lease)) return
+        val command = recordingEndCommand
+        if (!topicOnly && command != null && command != VoiceCommand.Stop) {
+            // Explicit media choices replace the recording's delayed automatic
+            // resume. Consume that context even for standalone notes or a failed
+            // save, so Pause can never be undone by an older resume callback.
+            val target = MediaControlGateway.finishVoiceNoteForCommand(lease)
+            val mayControlMedia = recordingEndCommandCanControlMedia &&
+                !deferResumeUntilCallEnds && !handsFreeBatteryStopPending &&
+                !HandsFreeSession.batteryTooLow(this) && !CallControlGateway.hasOngoingCall(this)
+            if (target != null && mayControlMedia) {
+                val playbackLease = RecordingController.completeForPlayback(this, lease)
+                if (playbackLease != null) {
+                    // This is an atomic ownership handoff, with a new token. The
+                    // old recorder's callbacks cannot affect the media command.
+                    clearRecordingFlowState(releaseWakeLock = false)
+                    recordedNotePlaybackLease = playbackLease
+                    handsFreeCommandLease = playbackLease
+                    ControlOwnership.markActive(playbackLease)
+                    publishCompletedAssistantSession()
+                    updateNotification("Recording ended · completing media command…")
+                    try {
+                        handsFreePlayback.performForRecordedNote(command, playbackLease, target) { result ->
+                            if (handsFreeCommandLease == playbackLease && ControlOwnership.isCurrent(playbackLease)) {
+                                HandsFreeSession.updateMessage(result.message)
+                            }
+                            finishHandsFreeCommand(playbackLease)
+                        }
+                    } catch (_: RuntimeException) {
+                        handsFreePlayback.cancel()
+                        HandsFreeSession.updateMessage("Recording ended. The media command could not complete.")
+                        finishHandsFreeCommand(playbackLease)
+                    }
+                    return
+                }
+            }
+            completeStop(lease)
+            return
+        }
         if (!topicOnly) {
             MediaControlGateway.finishVoiceNote(
                 this,
@@ -1480,25 +1550,8 @@ class VoiceRecordingService : Service() {
             afterHandsFreeCaptureClosed = { completeStop(lease) }
             return
         }
-        releaseRecordingWakeLock()
-        handler.removeCallbacks(beginAfterBeep)
-        handler.removeCallbacks(announceHandsFreeRecordingStart)
-        handler.removeCallbacks(callSafetyCheck)
-        cancelRecordingDeadline()
-        stopHandler.removeCallbacksAndMessages(null)
-        releaseStopTone()
         val stoppedForCall = deferResumeUntilCallEnds
-        recordingLease = null
-        handsFreeRecording = false
-        recordingFlowRequestedAtElapsedMs = 0L
-        pauseRetryDeadlineElapsedMs = 0L
-        recorderStage = "not started"
-        stopping = false
-        stopCompletionStarted = false
-        voiceControlled = false
-        topicOnly = false
-        assistantVoiceSessionId = null
-        deferResumeUntilCallEnds = false
+        clearRecordingFlowState()
         // Release only after the recorder, save and acknowledgement have finished.
         RecordingController.markStopped(this, lease)
         publishCompletedAssistantSession()
@@ -1516,6 +1569,29 @@ class VoiceRecordingService : Service() {
         handsFreeForeground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun clearRecordingFlowState(releaseWakeLock: Boolean = true) {
+        if (releaseWakeLock) releaseRecordingWakeLock()
+        handler.removeCallbacks(beginAfterBeep)
+        handler.removeCallbacks(announceHandsFreeRecordingStart)
+        handler.removeCallbacks(callSafetyCheck)
+        cancelRecordingDeadline()
+        stopHandler.removeCallbacksAndMessages(null)
+        releaseStopTone()
+        recordingLease = null
+        recordingEndCommand = null
+        recordingEndCommandCanControlMedia = false
+        handsFreeRecording = false
+        recordingFlowRequestedAtElapsedMs = 0L
+        pauseRetryDeadlineElapsedMs = 0L
+        recorderStage = "not started"
+        stopping = false
+        stopCompletionStarted = false
+        voiceControlled = false
+        topicOnly = false
+        assistantVoiceSessionId = null
+        deferResumeUntilCallEnds = false
     }
 
     private fun publishCompletedAssistantSession() {
@@ -1750,6 +1826,12 @@ class VoiceRecordingService : Service() {
         removeOwnershipListener?.invoke()
         removeOwnershipListener = null
         finishHandsFreeSession(null)
+        // A recording-end action can outlive the background listening session.
+        // Always dispose that accepted action on actual service destruction.
+        handsFreePlayback.cancel()
+        handsFreeCommandLease?.let(ControlOwnership::release)
+        handsFreeCommandLease = null
+        recordedNotePlaybackLease = null
         cancelHandsFreeExpiration()
         handler.removeCallbacks(handsFreeHandoffTimeout)
         afterHandsFreeCaptureClosed = null
@@ -1812,7 +1894,7 @@ class VoiceRecordingService : Service() {
 
         private const val CHANNEL_ID = "rider_notes_recording"
         private const val NOTIFICATION_ID = 2001
-        private const val VOICE_RECORDING_NOTIFICATION = "Recording · say your wake phrase, then Stop or End after the beep"
+        private const val VOICE_RECORDING_NOTIFICATION = "Recording · wake, then Stop, Pause, Play or Back after the beep"
         private const val WAV_HEADER_BYTES = 44L
         private const val MAX_RECORDING_MS = 40_000L
         private const val CALL_SAFETY_CHECK_MS = 500L

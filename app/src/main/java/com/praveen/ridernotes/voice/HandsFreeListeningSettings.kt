@@ -47,10 +47,10 @@ internal fun HandsFreeListeningSettings(
             Text("Hands-free listening", fontWeight = FontWeight.Bold)
             Text(
                 "Start before locking the phone. The connected Bluetooth headset mic is preferred; otherwise the phone mic checks for commands on this device. " +
-                    "Say any wake phrase below, wait for the beep, then say “Record”."
+                    "Say any wake phrase below, wait for the beep to finish, then promptly say “Record”. Finish the command within the 15-second listening window."
             )
             Text("Chit-Chat Notes · Tik-Tik Notes · Panda Notes · Hey Notes", fontWeight = FontWeight.SemiBold)
-            Text("Notes, Nodes and Nuts work with each phrase. Panda also accepts Ponda and Pound; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
+            Text("Notes, Nodes and Nuts work with each phrase. Panda also accepts Ponda, Pound and Pan; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
                 style = MaterialTheme.typography.bodySmall)
             Text("After the beep, Pause also accepts Bus, Bose, Boss, Browse or Puss. If a command is unclear, wait for the repeat prompt and say just the command again within 15 seconds.",
                 style = MaterialTheme.typography.bodySmall)
@@ -58,7 +58,9 @@ internal fun HandsFreeListeningSettings(
                 style = MaterialTheme.typography.bodySmall)
             Text("After the normal wake beep, you can also say “Back 20”. The word “seconds” is optional.",
                 style = MaterialTheme.typography.bodySmall)
-            Text("To finish a voice recording, say your wake phrase, wait for the beep, then say Stop or End within 15 seconds. You can also say the whole phrase together, such as “Panda Notes End”.",
+            Text("To finish a voice recording, say your wake phrase, wait for the beep to finish, then say Stop, End, Pause, Play or Back with an optional number. Speak promptly and finish within the 15-second window. “Pan Notes End” also works as one phrase.",
+                style = MaterialTheme.typography.bodySmall)
+            Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. An individual recording simply ends without controlling media.",
                 style = MaterialTheme.typography.bodySmall)
             Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
                 style = MaterialTheme.typography.bodySmall)
@@ -67,6 +69,8 @@ internal fun HandsFreeListeningSettings(
                     "You can also end it manually; the battery limit remains 15%. " +
                     "One reminder plays after 30 minutes, once any active command or recording finishes."
             )
+            Text("Wake listening keeps the microphone active and uses a local keyword detector. Battery use depends on your phone and microphone route.",
+                style = MaterialTheme.typography.bodySmall)
             ToggleChoice("Echo-cancelled microphone (speaker playback)", options.echoCancelled) {
                 options = options.copy(echoCancelled = it)
                 WakeListeningPreferences.write(context, options)

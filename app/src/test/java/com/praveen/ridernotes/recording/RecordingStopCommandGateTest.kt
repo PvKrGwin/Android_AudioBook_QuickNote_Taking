@@ -3,6 +3,7 @@ package com.praveen.ridernotes.recording
 import com.praveen.ridernotes.recording.RecordingStopCommandGate.Event
 import com.praveen.ridernotes.recording.RecordingStopCommandGate.Keyword
 import com.praveen.ridernotes.recording.RecordingStopCommandGate.Phase
+import com.praveen.ridernotes.voice.VoiceCommand
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -76,5 +77,39 @@ class RecordingStopCommandGateTest {
         assertFalse(gate.finishCue(second.generation, 1_600L, 0L))
         assertNull(gate.match(Keyword.ADDRESSED_STOP, "HEY NOTES STOP", 1_600L))
         assertFalse(gate.acceptsAudio(1_600L))
+    }
+
+    @Test fun completeMediaCommandEndsOnlyItsOwnOpenWindowOnce() {
+        val gate = RecordingStopCommandGate()
+        assertNull(gate.acceptCommand(VoiceCommand.Play, "play", 0L, 50L))
+        gate.match(Keyword.WAKE, "PAN NOTES", 100L)
+        val cue = gate.afterAudio(false, 8_000, 600L) as Event.CueRequested
+        assertNull(gate.acceptCommand(VoiceCommand.Play, "play", cue.generation, 700L))
+        assertTrue(gate.finishCue(cue.generation, 900L, 80L))
+        assertNull(gate.acceptCommand(VoiceCommand.Play, "play", cue.generation, 979L))
+        assertNull(gate.acceptCommand(VoiceCommand.Rewind(20), "back twenty", cue.generation - 1L, 1_100L))
+        val accepted = gate.acceptCommand(VoiceCommand.Rewind(20), "back twenty", cue.generation, 1_100L)
+        assertEquals(Event.Stop("back twenty", VoiceCommand.Rewind(20), "Local command decoder"), accepted)
+        assertEquals(Phase.STOPPED, gate.phase)
+        assertNull(gate.acceptCommand(VoiceCommand.Play, "play", cue.generation, 1_200L))
+        assertNull(gate.match(Keyword.BARE_STOP, "STOP", 1_200L))
+    }
+
+    @Test fun recordNeverEndsNoteAndExpiredDecodeCannotGainNewWakeAuthority() {
+        val gate = RecordingStopCommandGate()
+        gate.match(Keyword.WAKE, "PANDA NOTES", 100L)
+        val first = gate.afterAudio(false, 8_000, 600L) as Event.CueRequested
+        gate.finishCue(first.generation, 900L, 80L)
+        assertNull(gate.acceptCommand(VoiceCommand.Record, "record", first.generation, 1_000L))
+        assertNull(gate.acceptCommand(VoiceCommand.RecordStandalone, "record a standalone note", first.generation, 1_100L))
+        assertEquals(Phase.COMMAND_WINDOW, gate.phase)
+        assertNull(gate.acceptCommand(VoiceCommand.Pause, "pause", first.generation, 15_980L))
+        assertTrue(gate.expire(15_980L) is Event.Expired)
+        gate.match(Keyword.WAKE, "TIK TIK NOTES", 16_000L)
+        val next = gate.afterAudio(false, 8_000, 16_500L) as Event.CueRequested
+        gate.finishCue(next.generation, 16_800L, 80L)
+        assertNull(gate.acceptCommand(VoiceCommand.Play, "play", first.generation, 17_000L))
+        gate.close()
+        assertNull(gate.acceptCommand(VoiceCommand.Pause, "pause", next.generation, 17_100L))
     }
 }

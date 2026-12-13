@@ -113,6 +113,82 @@ class ControlOwnershipTest {
     }
 
     @Test
+    fun completedVoiceRecordingHandsOffToPlaybackWithoutAdmittingAnotherOwner() {
+        val machine = ControlStateMachine()
+        val recording = requireNotNull(machine.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.RECORDING))
+        assertTrue(machine.markPreparing(recording))
+        assertTrue(machine.markActive(recording))
+        assertTrue(machine.markFinishing(recording))
+        val revision = machine.snapshot.revision
+        val playback = requireNotNull(machine.completeRecordingForPlayback(recording))
+        assertEquals(ControlOwner.HANDS_FREE, playback.owner)
+        assertNotEquals(recording.id, playback.id)
+        assertEquals(playback, machine.snapshot.lease)
+        assertEquals(ControlOperation.PLAYBACK, machine.snapshot.operation)
+        assertEquals(ControlPhase.ACCEPTED, machine.snapshot.phase)
+        assertEquals(revision + 1L, machine.snapshot.revision)
+        assertAllowed(machine, playback, setOf(ControlAction.PLAYBACK))
+        for (owner in ControlOwner.entries) assertNull(machine.tryAcquire(owner, ControlOperation.INPUT))
+        // A late save/stop/cancel callback from the recorder cannot touch playback.
+        assertFalse(machine.isCurrent(recording))
+        assertFalse(machine.release(recording))
+        assertFalse(machine.markFinishing(recording))
+        assertNull(machine.completeRecordingForPlayback(recording))
+        assertTrue(machine.markActive(playback))
+        assertTrue(machine.release(playback))
+        assertIdle(machine.snapshot)
+    }
+
+    @Test
+    fun playbackHandoffRequiresFinishedRecordingOwnedByHandsFree() {
+        for (owner in ControlOwner.entries) {
+            for (operation in ControlOperation.entries) {
+                val machine = ControlStateMachine()
+                val lease = requireNotNull(machine.tryAcquire(owner, operation))
+                val accepted = machine.snapshot
+                assertNull(machine.completeRecordingForPlayback(lease))
+                assertEquals(accepted, machine.snapshot)
+                if (operation == ControlOperation.RECORDING) {
+                    assertTrue(machine.markPreparing(lease))
+                    assertNull(machine.completeRecordingForPlayback(lease))
+                    assertTrue(machine.markActive(lease))
+                    assertNull(machine.completeRecordingForPlayback(lease))
+                }
+                assertTrue(machine.markFinishing(lease))
+                val finishing = machine.snapshot
+                if (owner == ControlOwner.HANDS_FREE && operation == ControlOperation.RECORDING) {
+                    assertNotNull(machine.completeRecordingForPlayback(lease))
+                } else {
+                    assertNull(machine.completeRecordingForPlayback(lease))
+                    assertEquals(finishing, machine.snapshot)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun handoffNeverPublishesIdleOrReleasesAReplacementPlaybackLease() {
+        assertIdle(ControlOwnership.snapshot)
+        val seen = mutableListOf<ControlState>()
+        val unsubscribe = ControlOwnership.addListener { seen.add(it) }
+        try {
+            val recording = requireNotNull(ControlOwnership.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.RECORDING))
+            assertTrue(ControlOwnership.markFinishing(recording))
+            seen.clear()
+            val playback = requireNotNull(ControlOwnership.completeRecordingForPlayback(recording))
+            assertEquals(1, seen.size)
+            assertEquals(playback, seen.single().lease)
+            assertEquals(ControlOperation.PLAYBACK, seen.single().operation)
+            assertFalse(ControlOwnership.release(recording))
+            assertEquals(playback, ControlOwnership.snapshot.lease)
+            assertNull(ControlOwnership.tryAcquire(ControlOwner.BLUETOOTH, ControlOperation.RECORDING))
+        } finally {
+            unsubscribe()
+            ControlOwnership.snapshot.lease?.let(ControlOwnership::release)
+        }
+    }
+
+    @Test
     fun finishingCanCancelAnyCurrentOperationButDoesNotReleaseItEarly() {
         for (operation in ControlOperation.entries) {
             val machine = ControlStateMachine()

@@ -58,6 +58,18 @@ internal class ControlStateMachine {
         return true
     }
 
+    /** Finish a saved voice note and reserve its media command without an idle gap. */
+    @Synchronized
+    fun completeRecordingForPlayback(lease: ControlLease): ControlLease? {
+        if (lease.owner != ControlOwner.HANDS_FREE || !isCurrent(lease) ||
+            current.operation != ControlOperation.RECORDING || current.phase != ControlPhase.FINISHING) return null
+        // Rotate the operation identity: late recorder callbacks must not release
+        // or modify the media command that follows the completed note.
+        val playback = ControlLease(UUID.randomUUID().toString(), lease.owner)
+        current = ControlState(playback, ControlOperation.PLAYBACK, ControlPhase.ACCEPTED, current.revision + 1L)
+        return playback
+    }
+
     @Synchronized
     fun markPreparing(lease: ControlLease): Boolean {
         if (!isCurrent(lease) || current.operation != ControlOperation.RECORDING ||
@@ -142,6 +154,7 @@ internal object ControlOwnership {
         mutate { tryAcquire(owner, operation) }
 
     fun promote(lease: ControlLease, operation: ControlOperation): Boolean = mutate { promote(lease, operation) }
+    fun completeRecordingForPlayback(lease: ControlLease): ControlLease? = mutate { completeRecordingForPlayback(lease) }
     fun markPreparing(lease: ControlLease): Boolean = mutate { markPreparing(lease) }
     fun markActive(lease: ControlLease): Boolean = mutate { markActive(lease) }
     fun markFinishing(lease: ControlLease): Boolean = mutate { markFinishing(lease) }

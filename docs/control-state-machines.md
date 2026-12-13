@@ -61,6 +61,8 @@ stateDiagram-v2
   Preparing --> Finishing: stop or fail
   Active --> Finishing: owner stop or safeguard
   Finishing --> [*]: save and cleanup complete
+  Finishing --> Playback: saved + ended cue / explicit media command
+  Playback --> [*]: media command and acknowledgement complete
 ```
 
 A failed or cancelled reservation can also release directly before preparation.
@@ -79,6 +81,22 @@ recording mode and assistant session identity. Only the explicit cloud-review
 continuation resumes it. A later button or voice trigger cannot take over that
 request. Cancelling its accepted recording reservation releases only that
 reservation and restores its associated media context.
+
+A voice-owned recording can finish with Stop/End, Pause, Play or Back after its
+accepted wake and acknowledgement. These commands first save the note and play
+the recording-ended cue. For a media-linked note, Pause keeps the original item
+paused, Play plays it, and Back rewinds it by the requested supported amount and
+then plays. Stop/End keeps the existing automatic resume path. A standalone
+recording only saves and announces ended, regardless of the ending command.
+
+For the explicit media actions, `RecordingController.completeForPlayback` calls
+the typed `ControlOwnership.completeRecordingForPlayback` transition. Only the
+current HANDS_FREE/RECORDING/FINISHING lease may enter it. The transition creates
+a fresh PLAYBACK lease for the same owner without publishing idle state. Thus
+another input cannot enter between note completion and playback, and callbacks
+carrying the old recording lease cannot alter or release the new media action.
+The saved note's original media identity is retained; a missing or changed item
+cannot be replaced by an unrelated active player.
 
 ## Bluetooth input lifecycle
 
@@ -126,13 +144,16 @@ releases a window-owned INPUT lease. A result transfers its lease to the service
 closing the capture after transfer must not release the active recording.
 An unclear result returns that same INPUT/ACCEPTED lease to capture after the
 repeat cue, opening a fresh 15-second command window without another wake.
+This is the full capture/recognition deadline, not another 15 seconds from the
+start of speech; the user should speak promptly after the cue finishes.
 The handoff has no idle gap. A late cue cannot reopen input once its lease was
 released, promoted or replaced, and expiry releases the capture-owned lease.
-The native/Scrib recording Stop paths and recorder failure callback also check
-the captured recording identity.
+The keyword detector, local command decoder, Scrib fallback and recorder failure
+callback also check the captured recording identity.
 
-The wake families, Stop/End window, phonetic Pause aliases and Back [number]
-shortcut use the command behavior in [the voice guide](hands-free-voice.md).
+The wake families (including Pan as a Panda pronunciation), recording-ending
+window, phonetic Pause aliases and Back [number] shortcut use the command
+behavior in [the voice guide](hands-free-voice.md).
 Ownership is decided by the control source, not by the recognized spelling,
 recording file format or microphone device.
 
@@ -150,6 +171,11 @@ older pending automatic resume, so that old work cannot undo a new Pause/Back
 command. No unrelated media session is selected solely to satisfy a delayed
 restore.
 
+After an explicit recording-ending Pause, Play or Back, automatic restoration
+is superseded before the typed playback handoff. The playback acknowledgement
+uses the captured original target, and Back requests Play only after rewind
+succeeds. The ordinary Play confirmation still waits for actual playback state.
+
 ## User-visible state
 
 The hands-free banner shows when voice is waiting for another owner. Expanded
@@ -166,8 +192,10 @@ failed-start release, independent enabled-loop state, listener ordering and
 reentrant publication. Bluetooth admission checks cover the pending gesture,
 foreign owner, stale recording and playback cases. Hands-free lifecycle checks
 cover suspension, resumption and ending an enabled session while suspended.
-Existing command, duration, Stop fallback and recording-startup tests remain in
-the Android unit-test run.
+Additional checks cover the finishing-recording to playback transition, rotated
+operation identity and rejection of a stale recording lease after handoff.
+Existing command, duration, recording-ending fallback and recording-startup
+tests remain in the Android unit-test run.
 
 The Android build validates integration and APK packaging. Device checks still
 need the real button remote, microphone and media app:
@@ -182,3 +210,8 @@ need the real button remote, microphone and media app:
    Only the accepted owner should execute; ignored input should never replay.
 5. Confirm the current recording still saves through manual Stop and existing
    call, storage, battery and recording-deadline behavior.
+6. During a media-linked voice note, wake and say Pause, Play or Back 20. The
+   saved-note announcement must finish before the action on the original item.
+   A pending old resume must not undo Pause, and Back must rewind before playing.
+7. Repeat those ending commands during a standalone voice note. Each should
+   save and announce ended without any media action.

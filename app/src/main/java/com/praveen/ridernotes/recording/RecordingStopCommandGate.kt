@@ -1,7 +1,9 @@
 package com.praveen.ridernotes.recording
 
+import com.praveen.ridernotes.voice.VoiceCommand
+
 /**
- * One recording owns this gate. A bare Stop/End is admitted only after an
+ * One recording owns this gate. A bare ending command is admitted only after an
  * addressed wake, never from ordinary dictation. The cue and its acoustic tail
  * are excluded, and every callback belongs to one bounded wake generation.
  */
@@ -11,7 +13,11 @@ internal class RecordingStopCommandGate {
     sealed interface Event {
         data class WakeDetected(val generation: Long, val words: String) : Event
         data class CueRequested(val generation: Long, val words: String) : Event
-        data class Stop(val words: String) : Event
+        data class Stop(
+            val words: String,
+            val command: VoiceCommand = VoiceCommand.Stop,
+            val source: String = "Local keyword detector"
+        ) : Event
         data class Expired(val generation: Long) : Event
     }
 
@@ -64,6 +70,18 @@ internal class RecordingStopCommandGate {
             return Event.Stop(words)
         }
         return null
+    }
+
+    /** A complete local utterance belongs to exactly one still-open wake window. */
+    fun acceptCommand(
+        command: VoiceCommand,
+        words: String,
+        expectedGeneration: Long,
+        nowMs: Long
+    ): Event.Stop? {
+        if (!isRecordingEndCommand(command) || bareCommandGeneration(nowMs) != expectedGeneration) return null
+        phase = Phase.STOPPED
+        return Event.Stop(words, command, "Local command decoder")
     }
 
     /** Decode first, then consider the speech boundary so a one-shot Stop wins. */
