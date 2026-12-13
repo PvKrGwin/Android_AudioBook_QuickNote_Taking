@@ -50,6 +50,8 @@ internal fun HandsFreeListeningSettings(
             )
             Text("“Chit-Chat Nodes” and “Chit-Chat Nuts” also work, including with Stop.",
                 style = MaterialTheme.typography.bodySmall)
+            Text("During recording, the local keyword listener handles the full Stop phrase directly. Scrib checks a short utterance only if needed.",
+                style = MaterialTheme.typography.bodySmall)
             Text(
                 "Listening ends when you stop the session or the battery drops below 15%. " +
                     "One reminder plays after 30 minutes, once any active command or recording finishes."
@@ -58,7 +60,7 @@ internal fun HandsFreeListeningSettings(
                 options = options.copy(echoCancelled = it)
                 WakeListeningPreferences.write(context, options)
             }
-            ToggleChoice("Higher wake sensitivity (more false wakes possible)", options.highSensitivity) {
+            ToggleChoice("Higher wake and Stop sensitivity (more false matches possible)", options.highSensitivity) {
                 options = options.copy(highSensitivity = it)
                 WakeListeningPreferences.write(context, options)
             }
@@ -123,7 +125,8 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
             if (expanded) {
                 Text(state.diagnostics ?: "Waiting for microphone samples…")
                 Text("Last command: " + (state.lastCommand ?: "None detected"))
-                Text("Recognition: local Chit-Chat keyword spotter + Scrib commands")
+                state.lastVoiceStopSource?.let { Text("Last voice stop: $it") }
+                Text("Wake and recording stop: local keyword listener · other commands: Scrib")
                 Text("Status: " + (state.message ?: "Starting"))
             }
         }

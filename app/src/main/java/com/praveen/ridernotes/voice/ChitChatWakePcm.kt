@@ -7,8 +7,17 @@ import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 
-/** Local streaming phrase spotter; no transcription or extra microphone while waiting. */
-internal class ChitChatWakePcm(context: Context, val threshold: Float) : AutoCloseable {
+/** Local streaming phrase spotter shared by wake and full-phrase recording stop detection. */
+internal class ChitChatWakePcm(
+    context: Context,
+    val threshold: Float,
+    private val target: Target = Target.Wake
+) : AutoCloseable {
+    enum class Target(internal val assetFileName: String, internal val resultKeyword: String) {
+        Wake("chit_chat_wake.txt", "chit_chat_wake"),
+        RecordingStop("chit_chat_stop.txt", "chit_chat_notes_stop")
+    }
+
     private val spotter = KeywordSpotter(
         context.assets,
         KeywordSpotterConfig(
@@ -21,7 +30,7 @@ internal class ChitChatWakePcm(context: Context, val threshold: Float) : AutoClo
                 ),
                 tokens = "voice-keyword/tokens.txt", numThreads = 1, provider = "cpu", modelType = "zipformer2"
             ),
-            maxActivePaths = 12, keywordsFile = "voice-keyword/chit_chat_wake.txt",
+            maxActivePaths = 12, keywordsFile = "voice-keyword/${target.assetFileName}",
             keywordsScore = 2.0f, keywordsThreshold = threshold, numTrailingBlanks = 2
         )
     )
@@ -39,7 +48,7 @@ internal class ChitChatWakePcm(context: Context, val threshold: Float) : AutoClo
         while (spotter.isReady(stream)) {
             spotter.decode(stream)
             decodedFrames++
-            if (spotter.getResult(stream).keyword == "chit_chat_wake") {
+            if (spotter.getResult(stream).keyword == target.resultKeyword) {
                 spotter.reset(stream)
                 return true
             }

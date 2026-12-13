@@ -41,6 +41,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class VoiceRecordingService : Service() {
     private enum class MetadataSave { SAVED, STORAGE_FULL, FAILED }
@@ -627,26 +628,42 @@ class VoiceRecordingService : Service() {
         val detector = checkNotNull(voiceStopDetector)
         val detectorFinished = AtomicBoolean(false)
         val stopRequested = AtomicBoolean(false)
+        val localStatus = AtomicReference("Recording · local Stop listener ready · threshold: ${detector.threshold}")
+        val fallbackStatus = AtomicReference("Scrib fallback: idle")
+        var lastDiagnosticsAt = 0L
+        fun publishStopDiagnostics() {
+            val details = localStatus.get() + "\n" + fallbackStatus.get()
+            handler.post {
+                if (handsFreeRecording && voiceStopDetector === detector && recordingStarted &&
+                    !stopping && !stopRequested.get()) {
+                    HandsFreeSession.updateDiagnostics(details)
+                }
+            }
+        }
         fun requestVoiceStop(source: String) {
             if (!stopRequested.compareAndSet(false, true)) return
             handler.post {
                 if (voiceStopDetector === detector && recordingStarted && !stopping) {
-                    if (handsFreeRecording) HandsFreeSession.updateDiagnostics("Stop recognized by $source", "Chit-Chat Notes Stop")
+                    if (handsFreeRecording) {
+                        HandsFreeSession.recordVoiceStopSource(source)
+                        HandsFreeSession.updateDiagnostics("Stop recognized by $source", "Chit-Chat Notes Stop")
+                    }
+                    ButtonEventStore.record(ButtonEvent.recordingResult("Voice stop recognized by $source", true))
                     stopAndSave("voice command")
                 }
             }
         }
         val fallback = if (handsFreeRecording) RecordingStopFallback(
             this,
-            onMatch = { requestVoiceStop("Scrib") },
+            onMatch = { requestVoiceStop("Scrib fallback") },
             onDiagnostic = { details ->
-                if (voiceStopDetector === detector && recordingStarted && !stopping) {
-                    HandsFreeSession.updateDiagnostics(details)
-                }
-            }
+                fallbackStatus.set(details)
+                publishStopDiagnostics()
+            },
+            primaryAvailable = { !detectorFinished.get() }
         ) else null
         handsFreeStopFallback = fallback
-        if (fallback != null) HandsFreeSession.updateDiagnostics("Recording · stop recognizer ready (Sherpa + short-utterance Scrib fallback)")
+        if (fallback != null) HandsFreeSession.updateDiagnostics(localStatus.get() + "\n" + fallbackStatus.get())
         val pcmRecorder = VoicePcmRecorder(
             file = file,
             preferredDevice = preferredInput,
@@ -655,15 +672,17 @@ class VoiceRecordingService : Service() {
                     runCatching { detector.accept(samples, count) }
                         .onSuccess { matched ->
                             if (matched && detectorFinished.compareAndSet(false, true)) {
-                                requestVoiceStop("Sherpa")
+                                requestVoiceStop("Local keyword detector")
                             }
-                        }.onFailure {
+                        }.onFailure { error ->
                             if (detectorFinished.compareAndSet(false, true)) {
+                                localStatus.set("Local Stop listener unavailable: ${error.javaClass.simpleName}")
                                 runCatching { detector.close() }
                                 handler.post {
-                                    if (recordingStarted && !stopping) {
+                                    if (voiceStopDetector === detector && recordingStarted && !stopping && !stopRequested.get()) {
                                         if (fallback != null) {
-                                            HandsFreeSession.updateDiagnostics("Sherpa stop failed · Scrib fallback active; manual Stop also available")
+                                            fallbackStatus.set("Scrib fallback: active because the local listener is unavailable")
+                                            publishStopDiagnostics()
                                             updateNotification("Recording · say Chit-Chat Notes Stop or tap Stop and save")
                                         } else {
                                             reportVoiceStopUnavailable()
@@ -674,7 +693,23 @@ class VoiceRecordingService : Service() {
                             }
                         }
                 }
-                if (!stopRequested.get()) fallback?.accept(samples, count)
+                if (!stopRequested.get()) {
+                    fallback?.accept(samples, count)
+                    val now = SystemClock.elapsedRealtime()
+                    if (handsFreeRecording && now - lastDiagnosticsAt >= 500L) {
+                        lastDiagnosticsAt = now
+                        if (!detectorFinished.get()) {
+                            val rms = kotlin.math.sqrt((0 until count).sumOf {
+                                val sample = samples[it] / 32768.0
+                                sample * sample
+                            } / count.coerceAtLeast(1))
+                            localStatus.set("Recording · local Stop listener active\n" +
+                                "Frames: ${detector.decodedFrames} · threshold: ${detector.threshold} · mic RMS: " +
+                                String.format(Locale.ROOT, "%.3f", rms))
+                        }
+                        publishStopDiagnostics()
+                    }
+                }
             },
             onFailure = { message ->
                 handler.post {

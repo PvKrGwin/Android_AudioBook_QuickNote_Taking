@@ -12,7 +12,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal object HandsFreeSession {
-    data class State(val startedAtElapsedMs: Long = 0L, val message: String? = null, val diagnostics: String? = null, val lastCommand: String? = null) {
+    data class State(
+        val startedAtElapsedMs: Long = 0L,
+        val message: String? = null,
+        val diagnostics: String? = null,
+        val lastCommand: String? = null,
+        val lastVoiceStopSource: String? = null
+    ) {
         val isActive: Boolean get() = startedAtElapsedMs != 0L
         val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
     }
@@ -90,7 +96,14 @@ internal object HandsFreeSession {
     }
 
     @MainThread
+    fun recordVoiceStopSource(source: String) {
+        val session = state.value
+        if (session.isActive) current.value = session.copy(lastVoiceStopSource = source)
+    }
+
+    @MainThread
     fun finish(message: String? = null, expectedStartedAt: Long = state.value.startedAtElapsedMs) {
         if (state.value.startedAtElapsedMs == expectedStartedAt) current.value = State(message = message)
     }
 }
+
