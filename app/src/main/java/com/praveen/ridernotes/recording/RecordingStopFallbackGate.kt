@@ -46,6 +46,16 @@ internal class RecordingStopFallbackGate<T : Any>(
         inFlight = false
     }
 
+    /** The caller must invalidate its old probe callback before resetting. */
+    @Synchronized
+    fun reset() {
+        if (closed) return
+        candidate = null
+        inFlight = false
+        readyAtMs = 0L
+        lastSubmittedAtMs = null
+    }
+
     @Synchronized
     override fun close() {
         closed = true

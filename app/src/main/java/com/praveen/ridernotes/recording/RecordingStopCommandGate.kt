@@ -9,7 +9,7 @@ import com.praveen.ridernotes.voice.VoiceCommand
  */
 internal class RecordingStopCommandGate {
     enum class Keyword { WAKE, ADDRESSED_STOP, BARE_STOP }
-    enum class Phase { WAITING_WAKE, WAITING_CUE, CUE_PLAYING, COMMAND_WINDOW, STOPPED, CLOSED }
+    enum class Phase { WAITING_WAKE, WAITING_CUE, CUE_PLAYING, COMMAND_WINDOW, SUSPENSION_CUE, STOPPED, CLOSED }
     sealed interface Event {
         data class WakeDetected(val generation: Long, val words: String) : Event
         data class CueRequested(val generation: Long, val words: String) : Event
@@ -18,7 +18,7 @@ internal class RecordingStopCommandGate {
             val command: VoiceCommand = VoiceCommand.Stop,
             val source: String = "Local keyword detector"
         ) : Event
-        data class Expired(val generation: Long) : Event
+        data class Expired(val generation: Long, val announceSuspended: Boolean = false) : Event
     }
 
     var phase: Phase = Phase.WAITING_WAKE
@@ -30,28 +30,39 @@ internal class RecordingStopCommandGate {
     private var cueAtMs = 0L
     private var opensAtMs = 0L
     private var expiresAtMs = 0L
+    private var suspensionAtMs = 0L
+    private var wakeAfterMs = 0L
     private var quietSamples = 0
 
     fun acceptsAudio(nowMs: Long): Boolean = when (phase) {
-        Phase.WAITING_WAKE, Phase.WAITING_CUE -> true
+        Phase.WAITING_WAKE -> nowMs >= wakeAfterMs
+        Phase.WAITING_CUE -> true
         Phase.COMMAND_WINDOW -> nowMs >= opensAtMs && nowMs < expiresAtMs
         else -> false
     }
 
     fun suppressesCueAudio(nowMs: Long): Boolean = phase == Phase.CUE_PLAYING ||
-        (phase == Phase.COMMAND_WINDOW && nowMs < opensAtMs)
+        phase == Phase.SUSPENSION_CUE || (phase == Phase.WAITING_WAKE && nowMs < wakeAfterMs) ||
+        (phase == Phase.COMMAND_WINDOW && (nowMs < opensAtMs || nowMs >= expiresAtMs))
 
     fun bareCommandGeneration(nowMs: Long): Long? =
         generation.takeIf { phase == Phase.COMMAND_WINDOW && acceptsAudio(nowMs) }
 
     fun expire(nowMs: Long): Event? {
-        val expired = (phase == Phase.COMMAND_WINDOW && nowMs >= expiresAtMs) ||
-            (phase == Phase.CUE_PLAYING && nowMs - cueAtMs >= MAX_CUE_HOLD_MS)
-        if (!expired) return null
+        val commandExpired = phase == Phase.COMMAND_WINDOW && nowMs >= expiresAtMs
+        val cueExpired = phase == Phase.CUE_PLAYING && nowMs - cueAtMs >= MAX_CUE_HOLD_MS
+        val suspensionExpired = phase == Phase.SUSPENSION_CUE && nowMs - suspensionAtMs >= MAX_CUE_HOLD_MS
+        if (!commandExpired && !cueExpired && !suspensionExpired) return null
         generation++
-        phase = Phase.WAITING_WAKE
+        if (commandExpired) {
+            phase = Phase.SUSPENSION_CUE
+            suspensionAtMs = nowMs
+        } else {
+            phase = Phase.WAITING_WAKE
+            wakeAfterMs = if (suspensionExpired) nowMs + WATCHDOG_CUE_TAIL_MS else nowMs
+        }
         quietSamples = 0
-        return Event.Expired(generation)
+        return Event.Expired(generation, announceSuspended = commandExpired)
     }
 
     fun match(keyword: Keyword, words: String, nowMs: Long): Event? {
@@ -105,6 +116,16 @@ internal class RecordingStopCommandGate {
         return true
     }
 
+    fun isCurrentSuspensionCue(expectedGeneration: Long): Boolean =
+        generation == expectedGeneration && phase == Phase.SUSPENSION_CUE
+
+    fun finishSuspensionCue(expectedGeneration: Long, nowMs: Long, tailMs: Long): Boolean {
+        if (!isCurrentSuspensionCue(expectedGeneration)) return false
+        phase = Phase.WAITING_WAKE
+        wakeAfterMs = nowMs + tailMs.coerceAtLeast(0L)
+        return true
+    }
+
     fun close() {
         generation++
         phase = Phase.CLOSED
@@ -115,5 +136,6 @@ internal class RecordingStopCommandGate {
         const val MAX_INLINE_WAIT_MS = 2_000L
         const val MAX_CUE_HOLD_MS = 5_000L
         const val COMMAND_WINDOW_MS = 15_000L
+        const val WATCHDOG_CUE_TAIL_MS = 350L
     }
 }

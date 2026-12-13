@@ -81,4 +81,25 @@ class RecordingStopFallbackGateTest {
         assertFalse(gate.offer("late", nowMs = 5000L))
         assertNull(gate.takeReady(nowMs = 5000L, primaryAvailable = false))
     }
+
+    @Test fun timeoutResetDiscardsQueuedOrInFlightAudioAndItsCooldown() {
+        for (inFlight in listOf(false, true)) {
+            val gate = RecordingStopFallbackGate<String>()
+            assertTrue(gate.offer("expired words", nowMs = 10_000L))
+            if (inFlight) assertEquals("expired words", gate.takeReady(10_600L, primaryAvailable = true))
+            gate.reset()
+            assertNull(gate.takeReady(11_000L, primaryAvailable = false))
+            // The new PCM history has a fresh origin; no previous cooldown or
+            // in-flight marker may swallow the next accepted wake's command.
+            assertTrue(gate.offer("new words", nowMs = 100L))
+            assertEquals("new words", gate.takeReady(700L, primaryAvailable = true))
+        }
+    }
+
+    @Test fun timeoutResetCannotReopenAClosedRecorder() {
+        val gate = RecordingStopFallbackGate<String>()
+        gate.close()
+        gate.reset()
+        assertFalse(gate.offer("late words", nowMs = 100L))
+    }
 }

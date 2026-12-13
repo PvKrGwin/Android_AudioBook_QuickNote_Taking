@@ -475,6 +475,19 @@ class VoiceRecordingService : Service() {
                     ControlOwnership.release(lease)
                 }
             },
+            onCommandWindowExpired = { lease ->
+                if (handsFreeCapture === capture && handsFreeStartedAt != 0L &&
+                    ControlOwnership.isCurrent(lease) && canHandleHandsFreeCommand()) {
+                    // The capture transfers its exact input reservation and stays
+                    // paused until this cue finishes, so it cannot hear itself.
+                    handsFreeCommandLease = lease
+                    HandsFreeSession.updateMessage("Wake-up suspended · say your wake phrase again.")
+                    updateNotification("Hands-free · waiting for your next wake phrase")
+                    announceHandsFreeCue(VoiceCommandFeedback.Cue.WAKE_SUSPENDED, lease)
+                } else {
+                    ControlOwnership.release(lease)
+                }
+            },
             onReady = {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
                     if (ControlOwnership.snapshot.lease == null) {
@@ -613,7 +626,12 @@ class VoiceRecordingService : Service() {
             } else finishHandsFreeCommand(lease)
         }
         try {
-            handsFreePlayback.announce(cue, lease, ::completeCue)
+            handsFreePlayback.announce(cue, lease) {
+                if (cue == VoiceCommandFeedback.Cue.WAKE_SUSPENDED) {
+                    // Keep the acoustic tail out of the next wake stream.
+                    handler.postDelayed({ completeCue() }, 80L)
+                } else completeCue()
+            }
         } catch (_: RuntimeException) {
             handsFreePlayback.cancel()
             completeCue()
@@ -972,7 +990,8 @@ class VoiceRecordingService : Service() {
                 publishStopDiagnostics()
             },
             primaryAvailable = { !detectorFinished.get() },
-            commandWindowGeneration = { detector.bareCommandGeneration() }
+            commandWindowGeneration = { detector.bareCommandGeneration() },
+            acceptsResult = { detectorFinished.get() || detector.acceptsFallbackResult() }
         ) else null
         handsFreeStopFallback = fallback
         if (fallback != null) HandsFreeSession.updateDiagnostics(localStatus.get() + "\n" + fallbackStatus.get())
@@ -1020,13 +1039,36 @@ class VoiceRecordingService : Service() {
                                         }
                                     }
                                 }
-                                is RecordingStopCommandGate.Event.Expired -> handler.post {
-                                    if (isCurrentRecording(lease) && voiceStopDetector === detector &&
-                                        recordingStarted && !stopping && !stopRequested.get() &&
-                                        detector.generation == event.generation) {
-                                        recordingWakeCue.cancel()
-                                        HandsFreeSession.updateMessage("Recording continues · say your wake phrase when ready to finish the note.")
-                                        updateNotification(VOICE_RECORDING_NOTIFICATION)
+                                is RecordingStopCommandGate.Event.Expired -> {
+                                    // Cancel decoding from the expired window on
+                                    // the PCM thread before scheduling speech.
+                                    if (event.announceSuspended) fallback?.discardForTimeout()
+                                    handler.post {
+                                        if (isCurrentRecording(lease) && voiceStopDetector === detector &&
+                                            recordingStarted && !stopping && !stopRequested.get() &&
+                                            detector.generation == event.generation) {
+                                            recordingWakeCue.cancel()
+                                            if (event.announceSuspended) {
+                                                fun currentSuspension(): Boolean = isCurrentRecording(lease) &&
+                                                    voiceStopDetector === detector && recordingStarted && !stopping &&
+                                                    !stopRequested.get() && detector.isCurrentSuspensionCue(event.generation)
+                                                if (currentSuspension()) {
+                                                    HandsFreeSession.updateMessage("Wake-up suspended · recording continues.")
+                                                    updateNotification("Recording · wake-up suspended")
+                                                    recordingWakeCue.playSuspended(event.generation, ::currentSuspension) { tailMs, details ->
+                                                        if (currentSuspension() && detector.finishSuspensionCue(event.generation, tailMs)) {
+                                                            localStatus.set("Wake-up suspended · waiting for another wake phrase\n$details")
+                                                            HandsFreeSession.updateMessage("Recording continues · say your wake phrase when ready to finish the note.")
+                                                            updateNotification(VOICE_RECORDING_NOTIFICATION)
+                                                            publishStopDiagnostics()
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                HandsFreeSession.updateMessage("Recording continues · say your wake phrase when ready to finish the note.")
+                                                updateNotification(VOICE_RECORDING_NOTIFICATION)
+                                            }
+                                        }
                                     }
                                 }
                                 null -> Unit
@@ -1068,6 +1110,7 @@ class VoiceRecordingService : Service() {
                                 RecordingStopCommandGate.Phase.WAITING_WAKE -> "waiting for wake or addressed Stop/End"
                                 RecordingStopCommandGate.Phase.WAITING_CUE -> "wake detected · finishing phrase"
                                 RecordingStopCommandGate.Phase.CUE_PLAYING -> "playing wake acknowledgement"
+                                RecordingStopCommandGate.Phase.SUSPENSION_CUE -> "playing wake-up suspended announcement"
                                 RecordingStopCommandGate.Phase.COMMAND_WINDOW -> "listening for Stop, End, Pause, Play or Back"
                                 else -> "stopping"
                             }

@@ -146,6 +146,19 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
     }
 
     @Synchronized
+    fun isCurrentSuspensionCue(generation: Long): Boolean = !closed && gate.isCurrentSuspensionCue(generation)
+
+    @Synchronized
+    fun finishSuspensionCue(generation: Long, tailMs: Long): Boolean {
+        if (closed || !gate.finishSuspensionCue(generation, SystemClock.elapsedRealtime(), tailMs)) return false
+        resetPending = true
+        return true
+    }
+
+    @Synchronized
+    fun acceptsFallbackResult(): Boolean = !closed && gate.acceptsAudio(SystemClock.elapsedRealtime())
+
+    @Synchronized
     fun suppressesCueAudio(): Boolean = !closed && gate.suppressesCueAudio(SystemClock.elapsedRealtime())
 
     @Synchronized

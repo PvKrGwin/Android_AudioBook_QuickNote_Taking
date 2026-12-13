@@ -4,6 +4,21 @@ Bluetooth, voice and manual commands use independent input state and one exclusi
 operation owner. See [Independent control state machines](control-state-machines.md)
 for the ownership, suspend/resume and manual Stop behavior.
 
+## Compact controls
+
+Both the hands-free setup card and active-listening banner start collapsed.
+Their compact view contains the title, at most two status/help lines and the
+action buttons. Start listening, Enable microphone and End listening remain
+available without expanding. The action row wraps on narrow screens and at
+large font sizes, and the existing tactile/gold-star button feedback remains.
+
+Expand details reveals command help, microphone settings and the recognized
+words/diagnostics; Collapse details returns to the small view. Active expansion
+is saved against the session start time, so diagnostic updates do not reopen
+the card and each new session starts compact. Expand/collapse controls expose
+their state to accessibility services. Last-session raw diagnostics keep their
+separate show/hide control within expanded setup details.
+
 ## Automatic session exit
 
 Hands-free listening ends at the earlier of these events:
@@ -34,6 +49,20 @@ after that tail, and both capture and recognition must complete while the window
 is current. It is not a promise of another 15 seconds after speech begins.
 Speak promptly rather than starting near the deadline. After an unclear-command
 repeat prompt, a fresh 15-second window opens without another wake phrase.
+
+If the real post-beep command window expires without an accepted command, the
+app plays the bundled **“Wake-up suspended”** announcement once, then returns
+to waiting for a wake phrase. This applies to normal command windows, retry
+windows and recording-ending command windows. It does not end hands-free mode
+or an active recording. A new wake phrase is needed after suspension.
+
+Idle capture transfers its exact input lease to the timeout announcement and
+stays paused through speech and an 80 ms acoustic tail. Timers from an older
+window, an accepted command, manual cancellation, session exit, another owner,
+wake-cue setup or an inline-Back shortcut cannot claim this announcement. It
+uses the existing route-aware spoken feedback, with media held/restored as
+appropriate. The new bundled Alba-voice clip is about 1.49 seconds and measures
+-17.03 LUFS, matching the other normalized announcements; it uses no runtime TTS.
 
 Idle hands-free listening feeds microphone audio to the local keyword spotter,
 with bounded audio buffering for the short Back shortcut. The full command
@@ -240,7 +269,13 @@ after a keyword retains queued feature frames containing a following command.
 The beep has the same output route and watchdog/fallback behavior as normal wake
 acknowledgement. Recognition skips the cue and its short acoustic tail, then
 opens a 15-second ending-command window. Full stream resets isolate the cue and
-later windows. Timeout returns to waiting for a wake while the recording continues.
+later windows. A real command timeout enters `SUSPENSION_CUE`, invalidates any
+pending Scrib request and clears old command audio before the suspension speech
+is scheduled. KWS, command ASR and Scrib ignore the announcement and its acoustic
+tail. Completion returns to waiting for a wake while the recording continues.
+A five-second guard also releases a missing suspension-cue completion, without
+announcing again; expiry of the initial wake-beep guard stays silent. The spoken
+cue has its own 4.5-second watchdog with a short fallback tone.
 Recording lease, detector identity and wake generation fence every cue callback;
 manual Stop, cleanup or a newer wake makes older callbacks ineffective.
 
@@ -281,7 +316,7 @@ Independent Bluetooth/manual ownership protections continue to apply.
 
 ## Diagnostics
 
-The banner displays **Last wake words**, **Last command words**, the command
+Expand details in the banner to see **Last wake words**, **Last command words**, the command
 engine, and final decode time after speech capture. Wake words come from the
 matched keyword token path; command words come from the local recognizer or
 Scrib, not from an invented canonical command label. The detailed panel retains

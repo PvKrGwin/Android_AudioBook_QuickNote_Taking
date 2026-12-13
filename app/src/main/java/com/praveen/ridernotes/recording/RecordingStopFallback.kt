@@ -19,7 +19,8 @@ internal class RecordingStopFallback(
     private val onMatch: (VoiceCommand, String) -> Unit,
     private val onDiagnostic: (String) -> Unit,
     private val primaryAvailable: () -> Boolean = { true },
-    private val commandWindowGeneration: () -> Long? = { null }
+    private val commandWindowGeneration: () -> Long? = { null },
+    private val acceptsResult: () -> Boolean = { true }
 ) : AutoCloseable {
     private data class Candidate(val samples: FloatArray, val commandGeneration: Long?)
     private val history = RecentVoiceSamples(16000 * 4)
@@ -33,13 +34,22 @@ internal class RecordingStopFallback(
     private var speechCommandGeneration: Long? = null
     private var observedCommandGeneration: Long? = null
     private var commandWindowStartSample = 0L
-    private val probe = ScribCommandProbe(context) { text ->
-        if (!closed.get()) {
+    private val appContext = context.applicationContext
+    private val probeLock = Any()
+    private var probeGeneration = 0L
+    @Volatile private var probe = createProbe(probeGeneration)
+
+    private fun createProbe(generation: Long): ScribCommandProbe = ScribCommandProbe(appContext) { text ->
+        synchronized(probeLock) {
+            // A timed-out utterance cannot authorize a command during the cue
+            // or after a later wake, even when it includes a complete address.
+            if (closed.get() || generation != probeGeneration) return@ScribCommandProbe
             if (text == "Scrib: decoding…") {
-                onDiagnostic("Scrib fallback · checking short utterance for recording-end command")
+                if (acceptsResult()) onDiagnostic("Scrib fallback · checking short utterance for recording-end command")
             } else {
                 val capturedGeneration = submittedCommandGeneration.getAndSet(null)
                 submissions.onProbeFinished()
+                if (!acceptsResult()) return@ScribCommandProbe
                 val currentGeneration = commandWindowGeneration()
                 val command = recordingEndCommandFromTranscript(text, capturedGeneration, currentGeneration)
                 if (command != null) {
@@ -138,11 +148,35 @@ internal class RecordingStopFallback(
         speechCommandGeneration = null
     }
 
-    override fun close() {
-        if (closed.compareAndSet(false, true)) {
-            submissions.close()
+    /** PCM-thread timeout boundary: remove all old audio and invalidate its callback. */
+    fun discardForTimeout() {
+        synchronized(probeLock) {
+            if (closed.get()) return
+            probeGeneration++
+            val previous = probe
+            probe = createProbe(probeGeneration)
+            previous.close()
             submittedCommandGeneration.set(null)
-            probe.close()
+            submissions.reset()
+        }
+        history.clear()
+        speechStart = -1L
+        lastSpeechEnd = -1L
+        overlong = false
+        quiet = 0
+        speechCommandGeneration = null
+        observedCommandGeneration = null
+        commandWindowStartSample = 0L
+    }
+
+    override fun close() {
+        synchronized(probeLock) {
+            if (closed.compareAndSet(false, true)) {
+                probeGeneration++
+                submissions.close()
+                submittedCommandGeneration.set(null)
+                probe.close()
+            }
         }
     }
 
@@ -155,8 +189,8 @@ internal class RecordingStopFallback(
     }
 }
 
-// Addressed phrases are always eligible for this recording. Bare commands need
-// provenance from audio captured in the same still-open wake command window.
+// Addressed text carries its wake prefix; the caller separately checks probe
+// lifetime and cue suppression. Bare text also needs the same open wake window.
 internal fun isHandsFreeStopTranscript(
     text: String,
     capturedCommandGeneration: Long? = null,

@@ -2,7 +2,8 @@ package com.praveen.ridernotes.voice
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ButtonDefaults
@@ -14,10 +15,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import com.praveen.ridernotes.appearance.ToggleChoice
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -29,6 +33,7 @@ import com.praveen.ridernotes.appearance.adaptiveStatusColor
 import com.praveen.ridernotes.recording.HandsFreeSession
 import com.praveen.ridernotes.recording.ControlOwner
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HandsFreeListeningSettings(
     state: HandsFreeSession.State,
@@ -41,75 +46,103 @@ internal fun HandsFreeListeningSettings(
     if (state.isActive) return
     val context = LocalContext.current
     var options by remember { mutableStateOf(WakeListeningPreferences.read(context)) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Hands-free listening", fontWeight = FontWeight.Bold)
-            Text(
-                "Start before locking the phone. The connected Bluetooth headset mic is preferred; otherwise the phone mic checks for commands on this device. " +
-                    "Say any wake phrase below, wait for the beep to finish, then promptly say “Record”. Finish the command within the 15-second listening window."
-            )
-            Text("Chit-Chat Notes · Tik-Tik Notes · Panda Notes · Hey Notes", fontWeight = FontWeight.SemiBold)
-            Text("Notes, Nodes and Nuts work with each phrase. Panda also accepts Ponda, Pound and Pan; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
-                style = MaterialTheme.typography.bodySmall)
-            Text("After the beep, Pause also accepts Bus, Bose, Boss, Browse or Puss. If a command is unclear, wait for the repeat prompt and say just the command again within 15 seconds.",
-                style = MaterialTheme.typography.bodySmall)
-            Text("For rewind, say “Panda Back” for 10 seconds, or “Panda Back 20” for 20 seconds, as one phrase. The same shortcut works with Chit-Chat, Tik-Tik and Hey. Choose 10, 20, 30, 40, 50 or 60.",
-                style = MaterialTheme.typography.bodySmall)
-            Text("After the normal wake beep, you can also say “Back 20”. The word “seconds” is optional.",
-                style = MaterialTheme.typography.bodySmall)
-            Text("To finish a voice recording, say your wake phrase, wait for the beep to finish, then say Stop, End, Pause, Play or Back with an optional number. Speak promptly and finish within the 15-second window. “Pan Notes End” also works as one phrase.",
-                style = MaterialTheme.typography.bodySmall)
-            Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. An individual recording simply ends without controlling media.",
-                style = MaterialTheme.typography.bodySmall)
-            Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
-                style = MaterialTheme.typography.bodySmall)
-            Text(
-                "Listening ends automatically after 2 hours or when you reopen Rider Notes. " +
-                    "You can also end it manually; the battery limit remains 15%. " +
-                    "One reminder plays after 30 minutes, once any active command or recording finishes."
-            )
-            Text("Wake listening keeps the microphone active and uses a local keyword detector. Battery use depends on your phone and microphone route.",
-                style = MaterialTheme.typography.bodySmall)
-            ToggleChoice("Echo-cancelled microphone (speaker playback)", options.echoCancelled) {
-                options = options.copy(echoCancelled = it)
-                WakeListeningPreferences.write(context, options)
+            if (!expanded) {
+                Text(
+                    startError ?: state.message ?: "Say a wake phrase, wait for the beep, then a command.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            ToggleChoice("Higher wake and Stop sensitivity (more false matches possible)", options.highSensitivity) {
-                options = options.copy(highSensitivity = it)
-                WakeListeningPreferences.write(context, options)
-            }
-            Text("For a quiet-room test, leave echo cancellation off. Turn it on before starting when testing against speaker playback. Standard keyword threshold: 0.25; high sensitivity: 0.15.", style = MaterialTheme.typography.bodySmall)
-            if (microphoneEnabled) {
-                TactileButton(onClick = { startError = onStart() }, enabled = canStart) {
-                    Text("Start hands-free listening")
+            // Wrapping keeps both actions usable on narrow screens and at large font sizes.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (microphoneEnabled) {
+                    TactileButton(onClick = { startError = onStart() }, enabled = canStart) {
+                        Text("Start listening")
+                    }
+                } else {
+                    TactileButton(onClick = onRequestMicrophone) { Text("Enable microphone") }
                 }
-            } else {
-                TactileButton(onClick = onRequestMicrophone) { Text("Enable microphone") }
+                TactileTextButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.semantics {
+                        contentDescription = if (expanded) "Collapse hands-free settings and help"
+                            else "Expand hands-free settings and help"
+                        stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    },
+                    playTapSound = false
+                ) { Text(if (expanded) "Collapse details" else "Expand details") }
             }
-            (startError ?: state.message)?.let {
-                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (state.diagnostics != null || state.lastWakePhrase != null || state.lastCommand != null) {
-                Text("Last hands-free diagnostics", fontWeight = FontWeight.SemiBold)
-                HandsFreeRecognitionSummary(state)
-                var showDetails by remember { mutableStateOf(false) }
-                TactileTextButton(onClick = { showDetails = !showDetails }, playTapSound = false) {
-                    Text(if (showDetails) "Hide last diagnostics" else "Show last diagnostics")
+            if (expanded) {
+                (startError ?: state.message)?.let {
+                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (showDetails) state.diagnostics?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                Text("The last recognized words remain here after automatic exit. Starting a new session clears them.",
+                Text(
+                    "Start before locking the phone. The connected Bluetooth headset mic is preferred; otherwise the phone mic checks for commands on this device. " +
+                        "Say any wake phrase below, wait for the beep to finish, then promptly say “Record”. Finish the command within the 15-second listening window."
+                )
+                Text("Chit-Chat Notes · Tik-Tik Notes · Panda Notes · Hey Notes", fontWeight = FontWeight.SemiBold)
+                Text("Notes, Nodes and Nuts work with each phrase. Panda also accepts Ponda, Pound and Pan; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
                     style = MaterialTheme.typography.bodySmall)
+                Text("After the beep, Pause also accepts Bus, Bose, Boss, Browse or Puss. If a command is unclear, wait for the repeat prompt and say just the command again within 15 seconds.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("When the command window times out, “Wake-up suspended” plays and the app waits for another wake phrase. Hands-free stays on, and an active recording continues.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("For rewind, say “Panda Back” for 10 seconds, or “Panda Back 20” for 20 seconds, as one phrase. The same shortcut works with Chit-Chat, Tik-Tik and Hey. Choose 10, 20, 30, 40, 50 or 60.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("After the normal wake beep, you can also say “Back 20”. The word “seconds” is optional.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("To finish a voice recording, say your wake phrase, wait for the beep to finish, then say Stop, End, Pause, Play or Back with an optional number. Speak promptly and finish within the 15-second window. “Pan Notes End” also works as one phrase.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. An individual recording simply ends without controlling media.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Listening ends automatically after 2 hours or when you reopen Rider Notes. " +
+                        "You can also end it manually; the battery limit remains 15%. " +
+                        "One reminder plays after 30 minutes, once any active command or recording finishes."
+                )
+                Text("Wake listening keeps the microphone active and uses a local keyword detector. Battery use depends on your phone and microphone route.",
+                    style = MaterialTheme.typography.bodySmall)
+                ToggleChoice("Echo-cancelled microphone (speaker playback)", options.echoCancelled) {
+                    options = options.copy(echoCancelled = it)
+                    WakeListeningPreferences.write(context, options)
+                }
+                ToggleChoice("Higher wake and Stop sensitivity (more false matches possible)", options.highSensitivity) {
+                    options = options.copy(highSensitivity = it)
+                    WakeListeningPreferences.write(context, options)
+                }
+                Text("For a quiet-room test, leave echo cancellation off. Turn it on before starting when testing against speaker playback. Standard keyword threshold: 0.25; high sensitivity: 0.15.", style = MaterialTheme.typography.bodySmall)
+                if (state.diagnostics != null || state.lastWakePhrase != null || state.lastCommand != null) {
+                    Text("Last hands-free diagnostics", fontWeight = FontWeight.SemiBold)
+                    HandsFreeRecognitionSummary(state)
+                    TactileTextButton(onClick = { showDiagnostics = !showDiagnostics }, playTapSound = false) {
+                        Text(if (showDiagnostics) "Hide last diagnostics" else "Show last diagnostics")
+                    }
+                    if (showDiagnostics) state.diagnostics?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    Text("The last recognized words remain here after automatic exit. Starting a new session clears them.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -> Unit) {
     if (!state.isActive) return
 
-    var expanded by remember { mutableStateOf(true) }
+    // A new session starts compact; message and diagnostic updates never reopen it.
+    var expanded by rememberSaveable(state.startedAtElapsedMs) { mutableStateOf(false) }
     val contentColor = adaptiveStatusColor(Color(0xFF07564B), Color(0xFFC1F4E9))
     Card(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -118,43 +151,41 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
             contentColor = contentColor
         )
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                Text(
-                    if (state.suspendedForOwner) "Hands-free mode is waiting" else "Hands-free mode is on",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                state.message?.let { message ->
-                    Text(
-                        message,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Text(
-                    "Auto-exit after 2 hours or when you reopen Rider Notes.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            TactileTextButton(
-                onClick = onEnd,
-                colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
-                playTapSound = false
-            ) { Text("End listening") }
-        }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
-            TactileTextButton(onClick = { expanded = !expanded }, playTapSound = false) {
-                Text(if (expanded) "Hide voice diagnostics" else "Voice diagnostics")
+            Text(
+                if (state.suspendedForOwner) "Hands-free mode is waiting" else "Hands-free mode is on",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                state.message ?: "Waiting for a wake phrase.",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TactileTextButton(
+                    onClick = onEnd,
+                    colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
+                    playTapSound = false
+                ) { Text("End listening") }
+                TactileTextButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.semantics {
+                        contentDescription = if (expanded) "Collapse hands-free status and diagnostics"
+                            else "Expand hands-free status and diagnostics"
+                        stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
+                    playTapSound = false
+                ) { Text(if (expanded) "Collapse details" else "Expand details") }
             }
             if (expanded) {
                 HandsFreeRecognitionSummary(state)
-                Text(state.diagnostics ?: "Waiting for microphone samples…")
+                Text(state.diagnostics ?: "Waiting for microphone samples…", style = MaterialTheme.typography.bodySmall)
                 Text("Control owner: " + when (state.controlOwner) {
                     ControlOwner.BLUETOOTH -> "Bluetooth buttons"
                     ControlOwner.HANDS_FREE -> "Voice"
@@ -164,6 +195,8 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                 if (state.suspendedForOwner) Text("Voice listening resumes after the current operation finishes.")
                 Text("Wake and recording Stop: local keywords · commands: local speech, then Scrib fallback")
                 Text("Status: " + (state.message ?: "Starting"))
+                Text("Auto-exit after 2 hours or when you reopen Rider Notes.",
+                    style = MaterialTheme.typography.bodySmall)
             }
         }
     }

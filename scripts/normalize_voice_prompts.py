@@ -52,6 +52,7 @@ SPOKEN_PROMPTS = (
     "cue_hands_free_rewinding_50.wav",
     "cue_hands_free_rewinding_60.wav",
     "cue_hands_free_still_listening.wav",
+    "cue_hands_free_wake_suspended.wav",
     "cue_recording_ended.wav",
     "cue_recording_low_battery.wav",
     "cue_recording_metadata_storage.wav",

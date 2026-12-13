@@ -30,6 +30,7 @@ internal class HandsFreeCommandCapture(
     private val onReady: () -> Unit,
     private val onFailure: (String) -> Unit,
     private val onClosed: () -> Unit,
+    private val onCommandWindowExpired: (ControlLease) -> Unit,
     private val onDiagnostics: (String) -> Unit = {},
     private val onWakeStatus: (String) -> Unit = {},
     private val onWakeDetected: (String) -> Unit = {},
@@ -81,7 +82,32 @@ internal class HandsFreeCommandCapture(
     private fun scheduleWindowExpiry(generation: Long) {
         expiry?.let(main::removeCallbacks)
         expiry = Runnable {
-            if (endWindow(expectedGeneration = generation) && !paused.get() && !closed.get()) {
+            val now = SystemClock.elapsedRealtime()
+            val early = synchronized(windowLock) {
+                windowGeneration == generation && commandUntil != 0L && now < commandUntil
+            }
+            if (early) {
+                scheduleWindowExpiry(generation)
+                return@Runnable
+            }
+            val expiredLease = synchronized(windowLock) {
+                val lease = windowLease
+                if (lease != null && canAnnounceHandsFreeTimeout(
+                        ControlOwnership.snapshot, lease,
+                        expectedGeneration = generation, currentGeneration = windowGeneration,
+                        deadlineMs = commandUntil, nowMs = now,
+                        capturePaused = paused.get(), captureClosed = closed.get(),
+                        commandWindowOpen = !directBackWindow && commandAfter != Long.MAX_VALUE
+                    ) && paused.compareAndSet(false, true)) {
+                    // Atomically invalidate the window while retaining its exact
+                    // input lease. A stale decode/cancel cannot claim this cue.
+                    check(endWindow(releaseLease = false, expectedGeneration = generation))
+                    lease
+                } else null
+            }
+            if (expiredLease != null) {
+                onCommandWindowExpired(expiredLease)
+            } else if (endWindow(expectedGeneration = generation) && !paused.get() && !closed.get()) {
                 onWakeStatus("Waiting for Chit-Chat Notes, Tik-Tik Notes, Panda Notes or Hey Notes.")
             }
         }.also { main.postDelayed(it, (commandUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) }

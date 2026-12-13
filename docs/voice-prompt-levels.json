@@ -359,6 +359,54 @@
       }
     },
     {
+      "file": "cue_hands_free_wake_suspended.wav",
+      "method": "gain with oversampled peak limiting",
+      "input_gain_db": 2.49,
+      "before": {
+        "integrated_lufs": -19.12,
+        "true_peak_dbtp": -1.91,
+        "sample_peak_dbfs": -1.9387,
+        "rms_dbfs": -19.3712,
+        "clipped_samples": 0,
+        "frames": 32890,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "7dd4fb6d97816f2d7c8d6f11600e6de7e3a15165e6c8bd43e5aba24c26641152"
+      },
+      "after": {
+        "integrated_lufs": -17.03,
+        "true_peak_dbtp": -1.2,
+        "sample_peak_dbfs": -1.2231,
+        "rms_dbfs": -17.3538,
+        "clipped_samples": 0,
+        "frames": 32890,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "bac6804286ff25a17a45875e8652138f0734b7096a0f4154820f9b690b43bbc0"
+      },
+      "generation": {
+        "spoken_text": "Wake-up suspended.",
+        "engine": "piper-tts 1.9.1",
+        "runtime": "onnxruntime 1.32.0",
+        "voice": "en_GB-alba-medium",
+        "model_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx",
+        "model_sha256": "1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7",
+        "config_sha256": "ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b",
+        "seed": 42,
+        "length_scale": 1.0,
+        "noise_scale": 0.5,
+        "noise_w_scale": 0.333,
+        "volume": 0.8,
+        "leading_padding_ms": 40,
+        "trailing_padding_ms": 60,
+        "edge_fade_ms": 5,
+        "duration_seconds": 1.49161,
+        "attribution": "app/src/main/assets/voice-feedback/ATTRIBUTION.txt"
+      }
+    },
+    {
       "file": "cue_recording_ended.wav",
       "method": "linear gain",
       "input_gain_db": 0.98,
