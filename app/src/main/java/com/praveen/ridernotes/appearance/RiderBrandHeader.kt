@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -21,14 +23,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
@@ -48,50 +57,14 @@ internal fun RiderBrandHeader(progress: State<Float>, modifier: Modifier = Modif
                     val p = progress.value.coerceIn(0f, 1f)
                     if (p < 1f) drawTitleSmoke(p, smoke)
                 }
-                Text(
-                    text = "Rider Notes",
-                    color = ink,
+                ScooterReactiveTitle(
+                    progress = progress,
+                    availableWidthPx = constraints.maxWidth,
                     fontSize = titleSize,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .graphicsLayer {
-                            val p = progress.value.coerceIn(0f, 1f)
-                            rotationZ = when {
-                                p < .30f -> -2.3f * brandEase(brandInterval(p, .08f, .30f))
-                                p < .58f -> -2.3f + 2.9f * brandEase(brandInterval(p, .30f, .58f))
-                                p < .86f -> .6f * (1f - brandEase(brandInterval(p, .58f, .86f)))
-                                else -> 0f
-                            }
-                            transformOrigin = TransformOrigin(.15f, .9f)
-                            // The glint is masked to the letters, keeping surrounding UI untouched.
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            val glint = brandInterval(progress.value, .62f, .96f)
-                            if (glint > 0f && glint < 1f) {
-                                val x = size.width * (-.25f + 1.5f * glint)
-                                val halfWidth = 18.dp.toPx()
-                                drawRect(
-                                    brush = Brush.linearGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            Color(0xFFFFE6A3).copy(alpha = .8f),
-                                            Color(0xFFD5A64A).copy(alpha = .65f),
-                                            Color.Transparent
-                                        ),
-                                        start = Offset(x - halfWidth, size.height),
-                                        end = Offset(x + halfWidth, 0f)
-                                    ),
-                                    blendMode = BlendMode.SrcAtop
-                                )
-                            }
-                        }
+                    ink = ink
                 )
             }
-            Canvas(Modifier.fillMaxWidth().height(20.dp).clipToBounds()) {
+            Canvas(Modifier.fillMaxWidth().height(ScooterLaneHeight).clipToBounds()) {
                 val p = progress.value.coerceIn(0f, 1f)
                 val gold = Color(0xFFCBAB62)
                 drawLine(
@@ -103,10 +76,10 @@ internal fun RiderBrandHeader(progress: State<Float>, modifier: Modifier = Modif
                     strokeWidth = .65.dp.toPx(),
                     cap = StrokeCap.Round
                 )
-                if (p > .045f && p < .84f) {
-                    val travel = brandEase(brandInterval(p, .045f, .84f))
+                if (p > ScooterTravelStart && p < ScooterTravelEnd) {
+                    val travel = scooterTravel(p)
                     val unit = size.height / 26f
-                    val x = -46f * unit + (size.width + 54f * unit) * travel
+                    val x = scooterLeftX(p, size.width, unit)
                     val fade = brandInterval(p, .045f, .11f) *
                         (1f - brandInterval(p, .74f, .84f))
                     drawLaneMotes(p, smoke, unit)
@@ -131,15 +104,139 @@ internal fun RiderBrandHeader(progress: State<Float>, modifier: Modifier = Modif
     }
 }
 
+/**
+ * One real Text node keeps the title's shaping, spacing and accessibility identity together.
+ * Only this small scope reads progress during composition; the surrounding header does not.
+ */
+@Composable
+private fun ScooterReactiveTitle(
+    progress: State<Float>,
+    availableWidthPx: Int,
+    fontSize: TextUnit,
+    ink: Color
+) {
+    val density = LocalDensity.current
+    val style = LocalTextStyle.current.copy(color = ink, fontSize = fontSize, fontWeight = FontWeight.Bold)
+    val textMeasurer = rememberTextMeasurer()
+    val widthPx = availableWidthPx.coerceAtLeast(1)
+    // Match the lane's rounded pixel height; the text measurer separately follows font scaling.
+    val scooterUnit = with(density) { ScooterLaneHeight.roundToPx() / 26f }
+    val arrivals = remember(textMeasurer, style, widthPx, scooterUnit) {
+        val layout = textMeasurer.measure(
+            text = AnnotatedString(BrandTitle),
+            style = style,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            constraints = Constraints.fixedWidth(widthPx)
+        )
+        val visibleEnd = layout.getLineEnd(0, visibleEnd = true).coerceAtMost(BrandTitle.length)
+        FloatArray(BrandTitle.length) { index ->
+            if (index >= visibleEnd || BrandTitle[index].isWhitespace()) {
+                Float.NaN
+            } else {
+                // This is the measured letter center, never an index-based spacing estimate.
+                val centerX = layout.getBoundingBox(index).center.x
+                scooterProgressAtX(centerX, widthPx.toFloat(), scooterUnit)
+            }
+        }
+    }
+    val p = progress.value.coerceIn(0f, 1f)
+    val title = buildAnnotatedString {
+        append(BrandTitle)
+        arrivals.forEachIndexed { index, arrival ->
+            val skew = letterSkew(p, arrival)
+            if (skew != 0f) {
+                addStyle(
+                    SpanStyle(textGeometricTransform = TextGeometricTransform(scaleX = 1f, skewX = skew)),
+                    start = index,
+                    end = index + 1
+                )
+            }
+        }
+    }
+    Text(
+        text = title,
+        style = style,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                // The glint is masked to the letters, keeping surrounding UI untouched.
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
+            .drawWithContent {
+                drawContent()
+                val glint = brandInterval(progress.value, .62f, .96f)
+                if (glint > 0f && glint < 1f) {
+                    val x = size.width * (-.25f + 1.5f * glint)
+                    val halfWidth = 18.dp.toPx()
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color(0xFFFFE6A3).copy(alpha = .8f),
+                                Color(0xFFD5A64A).copy(alpha = .65f),
+                                Color.Transparent
+                            ),
+                            start = Offset(x - halfWidth, size.height),
+                            end = Offset(x + halfWidth, 0f)
+                        ),
+                        blendMode = BlendMode.SrcAtop
+                    )
+                }
+            }
+    )
+}
+
+/** A quick approximately nine-degree lean, a small rebound, then the original upright glyph. */
+private fun letterSkew(progress: Float, arrival: Float): Float {
+    if (!arrival.isFinite() || progress <= arrival || progress >= arrival + .15f || progress >= 1f) return 0f
+    val local = (progress - arrival) / .15f
+    return when {
+        local < .24f -> -.16f * brandEase(local / .24f)
+        local < .68f -> -.16f + .195f * brandEase((local - .24f) / .44f)
+        else -> .035f * (1f - brandEase((local - .68f) / .32f))
+    }
+}
+
+/** Solve the same forward travel used to draw the scooter; no manually staggered letter timings. */
+private fun scooterProgressAtX(letterCenterX: Float, width: Float, unit: Float): Float {
+    var before = ScooterTravelStart
+    var after = ScooterTravelEnd
+    repeat(16) {
+        val candidate = (before + after) * .5f
+        if (scooterFrontX(candidate, width, unit) < letterCenterX) before = candidate else after = candidate
+    }
+    return (before + after) * .5f
+}
+
+private fun scooterTravel(progress: Float): Float =
+    brandEase(brandInterval(progress, ScooterTravelStart, ScooterTravelEnd))
+
+private fun scooterLeftX(progress: Float, width: Float, unit: Float): Float =
+    -46f * unit + (width + 54f * unit) * scooterTravel(progress)
+
+// The forward tyre's outer edge is x=35+5.2 in the scooter's own coordinate system.
+private fun scooterFrontX(progress: Float, width: Float, unit: Float): Float =
+    scooterLeftX(progress, width, unit) + 40.2f * unit
+
+private const val BrandTitle = "Rider Notes"
+private val ScooterLaneHeight = 20.dp
+private const val ScooterTravelStart = .045f
+private const val ScooterTravelEnd = .84f
+
 private fun DrawScope.drawTitleSmoke(progress: Float, color: Color) {
+    val scooterUnit = ScooterLaneHeight.roundToPx() / 26f
     repeat(14) { index ->
         val birth = .10f + index * .038f
         val age = (progress - birth) / .27f
         if (age <= 0f || age >= 1f) return@repeat
-        val travel = brandEase(brandInterval(birth, .045f, .84f))
         val drift = sin((index * .9f + age * 2f).toDouble()).toFloat() * 3.dp.toPx()
         val center = Offset(
-            (size.width + 26.dp.toPx()) * travel - 20.dp.toPx() - age * 9.dp.toPx() + drift,
+            scooterLeftX(birth, size.width, scooterUnit) + 3f * scooterUnit - age * 9.dp.toPx() + drift,
             size.height + 5.dp.toPx() - age * (size.height + 15.dp.toPx())
         )
         val radius = (2.5f + age * 7f).dp.toPx()
@@ -169,9 +266,8 @@ private fun DrawScope.drawLaneMotes(progress: Float, color: Color, unit: Float) 
         val birth = .12f + index * .057f
         val age = (progress - birth) / .19f
         if (age <= 0f || age >= 1f) return@repeat
-        val travel = brandEase(brandInterval(birth, .045f, .84f))
         val center = Offset(
-            -43f * unit + (size.width + 54f * unit) * travel - age * 12f * unit,
+            scooterLeftX(birth, size.width, unit) + 3f * unit - age * 12f * unit,
             size.height * .55f - age * 6f * unit
         )
         val radius = (1.4f + age * 4f) * unit

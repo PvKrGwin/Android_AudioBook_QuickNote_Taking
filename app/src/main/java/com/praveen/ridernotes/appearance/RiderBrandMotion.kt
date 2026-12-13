@@ -7,9 +7,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -79,6 +81,18 @@ internal fun rememberBrandEntrance(
         }
     }
     return progress.asState()
+}
+
+/** Decorative drawing stays above the app surface and below Android dialog windows. */
+@Composable
+internal fun RiderOpeningScaffold(
+    flourish: State<Float>,
+    content: @Composable (PaddingValues) -> Unit
+) {
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(containerColor = Color.Transparent, content = content)
+        GoldenStarFlourish(flourish, Modifier.matchParentSize())
+    }
 }
 
 /** The moving foreground blends into the exact existing logo, which is the final still. */

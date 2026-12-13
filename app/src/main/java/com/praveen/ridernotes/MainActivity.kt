@@ -80,7 +80,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -2107,7 +2106,11 @@ private fun DetectorScreen(
     // Keep these outside the Home lazy item so scrolling/tab changes cannot replay an entrance.
     var headerEntrancePlayed by rememberSaveable { mutableStateOf(false) }
     var logoEntrancePlayed by rememberSaveable { mutableStateOf(false) }
+    var starFlourishPlayed by rememberSaveable { mutableStateOf(false) }
     val headerEntrance = rememberBrandEntrance(headerEntrancePlayed, { headerEntrancePlayed = true })
+    val starFlourish = rememberBrandEntrance(
+        starFlourishPlayed, { starFlourishPlayed = true }, durationMillis = 5_200
+    )
     val expandedSources = remember { mutableStateOf(readingPreferences.expandedNoteSources()) }
     val expandedTitles = remember { mutableStateOf(readingPreferences.expandedNoteTitles()) }
     var showAppearance by remember { mutableStateOf(false) }
@@ -2677,7 +2680,7 @@ private fun DetectorScreen(
     }
 
     DeviceStorageDialog()
-    Scaffold(containerColor = Color.Transparent) { innerPadding ->
+    RiderOpeningScaffold(starFlourish) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()

@@ -4,8 +4,20 @@
 
 The Android header gets one 3-second introduction: a teal-and-gold scooter crosses
 the small lane below the Rider Notes title, a soft warm smoke trail drifts upward,
-and the title gently leans and straightens. The scooter and smoke disappear; the
-title and the existing designer credit stay readable.
+and the letters briefly lean in sequence as it passes. Each letter reacts when
+the scooter reaches its measured horizontal position, then settles with a small
+rebound. This follows the scooter position rather than a fixed stagger by letter
+index, so different title widths and font sizes retain the same timing relation.
+The scooter and smoke disappear; the title and the existing designer credit stay
+readable.
+
+Near the end of the opening sequence, a golden star flourish rises from the bottom
+of the app surface to the top. Three sparse lightning-like trunks sprout connected
+side branches, with stars at their leading edges and a soft amber/gold afterglow.
+The branch layout is random for each new launch but stable during drawing. It
+starts around 1.9 seconds after opening, reaches the top around 4.2 seconds, and
+fades completely by 5.2 seconds. It runs once at launch, including when a Notes or
+Topics tab is restored. The overlay has no input handlers and leaves the UI usable.
 
 The first visit to Home gets a separate 2.8-second Ganesha entrance. A transparent
 foreground rider arrives over a teal stage with gold speed ribbons and wheel-rim
@@ -54,9 +66,10 @@ Prompt used:
 ## Device review
 
 Open a fresh activity, then visit Home if a different tab was restored. Check the
-header entrance and the Ganesha-to-logo transition together with the Ganesha Notes
-voice commands. Confirm the final still, readable title/credit, and that switching
+header entrance, per-letter lean and the Ganesha-to-logo transition together with
+the Ganesha Notes voice commands. Watch the bottom-to-top star trails and their
+complete fade. Confirm the final still, readable title/credit, and that switching
 tabs, scrolling back to the logo and returning from microphone permission do not
 restart the motion. With Android animations disabled, the settled UI should show
-immediately. A successful build validates Kotlin/resources; the appearance and
-smoothness on the phone still need device review.
+immediately without the flourish. A successful build validates Kotlin/resources;
+the appearance and smoothness on the phone still need device review.
