@@ -65,11 +65,14 @@ class VoiceRecordingService : Service() {
     private lateinit var announcement: RecordingAnnouncement
     private var startTone: ToneGenerator? = null
     private var stopTone: ToneGenerator? = null
-    private var voiceWarningTone: ToneGenerator? = null
+    @Volatile private var voiceWarningTone: ToneGenerator? = null
     private var warningBeepCount = 0
     private var autoStopAtElapsedMs = 0L
     private val handsFreeRecordingLimit = HandsFreeRecordingLimit()
     private var handsFreeRecordingAutoStop: Runnable? = null
+    private var handsFreeRecordingWarning: Runnable? = null
+    private val handsFreeRecordingInactivity = HandsFreeRecordingInactivity()
+    private var recordingSpeechActivity: HandsFreeSpeechActivityDetector? = null
     private var deferResumeUntilCallEnds = false
     private var stopCompletionStarted = false
     private var topicOnly = false
@@ -858,6 +861,7 @@ class VoiceRecordingService : Service() {
             recordingStarted = true
             check(RecordingController.markMicrophoneStarted(lease)) { "Recording ownership expired" }
             scheduleHandsFreeRecordingLimit(lease, microphoneStartedAt)
+            if (handsFreeRecording) handsFreeRecordingInactivity.onMicrophoneStarted(lease, microphoneStartedAt)
             if (topicOnly) {
                 val startedAt = SystemClock.elapsedRealtime()
                 RecordingController.topicRecordingStartedAtElapsedMs = startedAt
@@ -871,7 +875,7 @@ class VoiceRecordingService : Service() {
                 if (voiceControlled) VOICE_RECORDING_NOTIFICATION
                 else "Recording voice note…"
             )
-            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · auto-saves after 6 minutes. To finish sooner, say your wake phrase, wait for the beep, then Stop, End, Pause, Play or Back.")
+            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · saves after 15 seconds without speech. Before six minutes, say Yes after the continuation beep to keep recording. To finish sooner, use your wake phrase then Stop, End, Pause, Play or Back.")
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "Recording started using $recordingInputLabel " +
@@ -963,6 +967,8 @@ class VoiceRecordingService : Service() {
         val preferredInput = prepareBluetoothInput()
         val detector = checkNotNull(voiceStopDetector)
         val linkedMedia = !topicOnly && MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false
+        val speechActivity = if (handsFreeRecording) runCatching { HandsFreeSpeechActivityDetector(this) }.getOrNull() else null
+        recordingSpeechActivity = speechActivity
         val detectorFinished = AtomicBoolean(false)
         val stopRequested = AtomicBoolean(false)
         val localStatus = AtomicReference("Recording · local wake and end-command listener ready · threshold: ${detector.threshold}")
@@ -1013,6 +1019,10 @@ class VoiceRecordingService : Service() {
             primaryAvailable = { !detectorFinished.get() },
             commandWindowGeneration = { detector.bareCommandGeneration() },
             awaitingRewindDuration = { detector.awaitingRewindDuration },
+            awaitingContinuation = { detector.awaitingContinuation },
+            onContinuationReply = { reply, words, generation ->
+                detector.queueContinuationReply(reply, words, generation)
+            },
             acceptsResult = { detectorFinished.get() || detector.acceptsFallbackResult() }
         ) else null
         handsFreeStopFallback = fallback
@@ -1022,7 +1032,7 @@ class VoiceRecordingService : Service() {
             file = file,
             preferredDevice = preferredInput,
             onPcm = { samples, count ->
-                if (!detectorFinished.get()) {
+                if (!stopRequested.get() && !detectorFinished.get()) {
                     runCatching { detector.accept(samples, count) }
                         .onSuccess { event ->
                             when (event) {
@@ -1058,6 +1068,96 @@ class VoiceRecordingService : Service() {
                                                     publishStopDiagnostics()
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+                                is RecordingStopCommandGate.Event.ContinuationRequested -> {
+                                    fallback?.discardForTimeout()
+                                    handler.post {
+                                        fun currentQuestion(): Boolean = isCurrentRecording(lease) &&
+                                            voiceStopDetector === detector && recordingStarted && !stopping &&
+                                            !stopRequested.get() && detector.isCurrentContinuationCue(event.generation)
+                                        if (currentQuestion()) {
+                                            HandsFreeSession.updateMessage("Recording is about to end · say Yes after the beep to continue.")
+                                            updateNotification("Recording · continuation question")
+                                            recordingWakeCue.playContinuation(event.generation, retry = false, isCurrent = ::currentQuestion) { tailMs, details ->
+                                                if (currentQuestion() && detector.finishContinuationCue(event.generation, tailMs)) {
+                                                    localStatus.set("Say Yes to continue or No to finish · current six-minute deadline stays active\n$details")
+                                                    HandsFreeSession.updateMessage("Say Yes to continue or No to finish · no wake phrase needed.")
+                                                    updateNotification("Recording · listening for Yes or No")
+                                                    publishStopDiagnostics()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                is RecordingStopCommandGate.Event.ContinuationAnswered -> {
+                                    // Accept a timely Yes on the PCM thread. Updating the
+                                    // exact deadline here makes a queued old timer harmless.
+                                    val previousDeadline = handsFreeRecordingLimit.activeDeadline
+                                    val continuationOwner = ControlOwnership.snapshot
+                                    val renewed = if (event.reply == RecordingContinuationReply.YES &&
+                                        previousDeadline != null && previousDeadline.lease == lease &&
+                                        previousDeadline.expiresAtElapsedMs == event.deadlineMs &&
+                                        isCurrentRecording(lease) && voiceStopDetector === detector && recordingStarted && !stopping &&
+                                        continuationOwner.lease == lease && continuationOwner.operation == ControlOperation.RECORDING &&
+                                        continuationOwner.phase == ControlPhase.ACTIVE) {
+                                        handsFreeRecordingLimit.continueAfterYes(previousDeadline, lease, event.acceptedAtMs)
+                                    } else null
+                                    fallback?.discardForTimeout()
+                                    if (event.reply == RecordingContinuationReply.NO) {
+                                        stopRequested.set(true)
+                                        detectorFinished.set(true)
+                                    }
+                                    handler.post {
+                                        if (!isCurrentRecording(lease) || voiceStopDetector !== detector ||
+                                            !recordingStarted || stopping) return@post
+                                        HandsFreeSession.recordCommandWords(event.words, "Recording continuation")
+                                        when (event.reply) {
+                                            RecordingContinuationReply.YES -> if (renewed != null &&
+                                                handsFreeRecordingLimit.activeDeadline === renewed &&
+                                                detector.isCurrentContinuedCue(event.generation)) {
+                                                armHandsFreeRecordingLimit(renewed)
+                                                HandsFreeSession.updateMessage("Recording continues · another six-minute window started.")
+                                                updateNotification("Recording continues")
+                                                fun currentContinued(): Boolean = isCurrentRecording(lease) &&
+                                                    voiceStopDetector === detector && recordingStarted && !stopping &&
+                                                    !stopRequested.get() && detector.isCurrentContinuedCue(event.generation)
+                                                recordingWakeCue.playContinued(event.generation, ::currentContinued) { tailMs, details ->
+                                                    if (currentContinued() && detector.finishContinuedCue(event.generation, tailMs)) {
+                                                        localStatus.set("Recording continues · waiting for your next wake phrase\n$details")
+                                                        updateNotification(VOICE_RECORDING_NOTIFICATION)
+                                                        publishStopDiagnostics()
+                                                    }
+                                                }
+                                            }
+                                            RecordingContinuationReply.NO -> stopAndSave(
+                                                HANDS_FREE_RECORDING_DECLINED_REASON,
+                                                deferMediaResume = recordingMediaResumeMustWaitForCall(), expectedLease = lease)
+                                            RecordingContinuationReply.UNCLEAR -> {
+                                                fun currentRetry(): Boolean = isCurrentRecording(lease) &&
+                                                    voiceStopDetector === detector && recordingStarted && !stopping &&
+                                                    !stopRequested.get() && detector.isCurrentContinuationCue(event.generation)
+                                                if (currentRetry()) {
+                                                    HandsFreeSession.updateMessage("Command not recognized · say Yes or No again after the beep.")
+                                                    recordingWakeCue.playContinuation(event.generation, retry = true, isCurrent = ::currentRetry) { tailMs, details ->
+                                                        if (currentRetry() && detector.finishContinuationCue(event.generation, tailMs)) {
+                                                            localStatus.set("Continuation retry · original deadline retained\n$details")
+                                                            HandsFreeSession.updateMessage("Say Yes or No again · no wake phrase needed.")
+                                                            publishStopDiagnostics()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                is RecordingStopCommandGate.Event.ContinuationTimedOut -> {
+                                    fallback?.discardForTimeout()
+                                    stopRequested.set(true)
+                                    handler.post {
+                                        if (isCurrentRecording(lease) && voiceStopDetector === detector && !stopping) {
+                                            stopAtHandsFreeRecordingLimit()
                                         }
                                     }
                                 }
@@ -1109,6 +1209,9 @@ class VoiceRecordingService : Service() {
                                                         }
                                                     }
                                                 }
+                                            } else if (detector.awaitingContinuation) {
+                                                HandsFreeSession.updateMessage("Say Yes to continue or No to finish · no wake phrase needed.")
+                                                updateNotification("Recording · listening for Yes or No")
                                             } else {
                                                 HandsFreeSession.updateMessage("Recording continues · say your wake phrase when ready to finish the note.")
                                                 updateNotification(VOICE_RECORDING_NOTIFICATION)
@@ -1144,6 +1247,31 @@ class VoiceRecordingService : Service() {
                     // acknowledgement. The recording file keeps its normal PCM.
                     if (detectorFinished.get() || !detector.suppressesCueAudio()) fallback?.accept(samples, count)
                     val now = SystemClock.elapsedRealtime()
+                    if (handsFreeRecording) {
+                        val eligible = recordingStarted && !stopping && !detector.isHandlingCommand() && voiceWarningTone == null
+                        val activity = speechActivity?.accept(samples, count, eligible)
+                            ?: RecordingSpeechActivity.UNAVAILABLE
+                        if (handsFreeRecordingInactivity.accept(lease, now, activity, eligible)) {
+                            handler.post {
+                                if (!isCurrentRecording(lease) || voiceStopDetector !== detector || !recordingStarted ||
+                                    stopping || stopRequested.get()) return@post
+                                // A wake or continuation question may have arrived after
+                                // PCM judged the interval quiet. Admit this final stop
+                                // atomically against those newer interactions.
+                                if (voiceWarningTone != null || !detector.claimInactivityStop()) {
+                                    if (detector.phase != RecordingStopCommandGate.Phase.STOPPED &&
+                                        detector.phase != RecordingStopCommandGate.Phase.CLOSED && !stopRequested.get()) {
+                                        handsFreeRecordingInactivity.withdrawPendingStop(lease)
+                                    }
+                                    return@post
+                                }
+                                if (stopRequested.compareAndSet(false, true)) {
+                                    stopAndSave(HANDS_FREE_RECORDING_SILENCE_REASON,
+                                        deferMediaResume = recordingMediaResumeMustWaitForCall(), expectedLease = lease)
+                                }
+                            }
+                        }
+                    }
                     if (handsFreeRecording && now - lastDiagnosticsAt >= 500L) {
                         lastDiagnosticsAt = now
                         if (!detectorFinished.get()) {
@@ -1156,6 +1284,9 @@ class VoiceRecordingService : Service() {
                                 RecordingStopCommandGate.Phase.WAITING_CUE -> "wake detected · finishing phrase"
                                 RecordingStopCommandGate.Phase.CUE_PLAYING -> "playing wake acknowledgement"
                                 RecordingStopCommandGate.Phase.SUSPENSION_CUE -> "playing wake-up suspended announcement"
+                                RecordingStopCommandGate.Phase.CONTINUATION_CUE -> "playing continuation question and beep"
+                                RecordingStopCommandGate.Phase.CONTINUATION_WINDOW -> "listening for Yes or No before the recording deadline"
+                                RecordingStopCommandGate.Phase.CONTINUED_CUE -> "playing recording-continues acknowledgement"
                                 RecordingStopCommandGate.Phase.COMMAND_WINDOW -> if (detector.awaitingRewindDuration)
                                     "listening for Back amount: 10, 20, 30, 40, 50 or 60"
                                     else "listening for Stop, End, Pause, Play or Back"
@@ -1163,7 +1294,8 @@ class VoiceRecordingService : Service() {
                             }
                             localStatus.set("Recording · $listening\n" +
                                 "Frames: ${detector.decodedFrames} · threshold: ${detector.threshold} · mic RMS: " +
-                                String.format(Locale.ROOT, "%.3f", rms) + "\n" + detector.commandDiagnostics)
+                                String.format(Locale.ROOT, "%.3f", rms) + "\n" + detector.commandDiagnostics +
+                                "\nSpeech activity: " + (speechActivity?.diagnostic ?: "Unavailable · silence auto-stop disabled"))
                         }
                         publishStopDiagnostics()
                     }
@@ -1218,6 +1350,9 @@ class VoiceRecordingService : Service() {
         handsFreeStopFallback = null
         runCatching { voiceRecorder?.release() }
         voiceRecorder = null
+        runCatching { recordingSpeechActivity?.close() }
+        recordingSpeechActivity = null
+        handsFreeRecordingInactivity.cancel()
         runCatching { voiceStopDetector?.close() }
         voiceStopDetector = null
         runCatching { recorder?.release() }
@@ -1388,6 +1523,19 @@ class VoiceRecordingService : Service() {
                     if (isCurrentRecording(lease)) announceRecordEndedAndComplete(null, lease)
                 }
             }, ROUTE_SETTLE_MS)
+        } else if (handsFreeRecording && reason == HANDS_FREE_RECORDING_SILENCE_REASON) {
+            stopHandler.postDelayed({
+                if (!isCurrentRecording(lease)) return@postDelayed
+                HandsFreeSession.updateMessage("No speech detected. Recording ended.")
+                updateNotification(if (saved) "No speech for 15 seconds · recording saved" else "No speech detected · recording ended")
+                announcement.playResource(R.raw.cue_hands_free_recording_silent) {
+                    if (isCurrentRecording(lease)) announceRecordEndedAndComplete(null, lease)
+                }
+            }, ROUTE_SETTLE_MS)
+        } else if (handsFreeRecording && reason == HANDS_FREE_RECORDING_DECLINED_REASON) {
+            stopHandler.postDelayed({
+                if (isCurrentRecording(lease)) announceRecordEndedAndComplete(null, lease)
+            }, ROUTE_SETTLE_MS)
         } else if (handsFreeRecording && reason == "voice command") {
             stopHandler.postDelayed({
                 if (isCurrentRecording(lease)) {
@@ -1436,9 +1584,13 @@ class VoiceRecordingService : Service() {
     }
 
     private fun scheduleHandsFreeRecordingLimit(lease: ControlLease, microphoneStartedAt: Long) {
-        handsFreeRecordingAutoStop?.let(handler::removeCallbacks)
-        handsFreeRecordingAutoStop = null
         val deadline = handsFreeRecordingLimit.onMicrophoneStarted(lease, handsFreeRecording, microphoneStartedAt) ?: return
+        armHandsFreeRecordingLimit(deadline)
+    }
+
+    private fun armHandsFreeRecordingLimit(deadline: HandsFreeRecordingLimit.Deadline) {
+        handsFreeRecordingAutoStop?.let(handler::removeCallbacks)
+        handsFreeRecordingWarning?.let(handler::removeCallbacks)
         val callback = object : Runnable {
             override fun run() {
                 if (!isCurrentRecording(deadline.lease)) return
@@ -1451,8 +1603,26 @@ class VoiceRecordingService : Service() {
         }
         handsFreeRecordingAutoStop = callback
         handler.postDelayed(callback, (deadline.expiresAtElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        val warning = object : Runnable {
+            override fun run() {
+                if (!isCurrentRecording(deadline.lease)) return
+                val now = SystemClock.elapsedRealtime()
+                val remaining = handsFreeRecordingLimit.remaining(deadline, recordingLease, recordingStarted, stopping, now) ?: return
+                if (remaining > HandsFreeRecordingLimit.WARNING_LEAD_MS) {
+                    handler.postDelayed(this, remaining - HandsFreeRecordingLimit.WARNING_LEAD_MS)
+                    return
+                }
+                if (!handsFreeRecordingLimit.claimWarning(deadline, now)) return
+                if (voiceStopDetector?.queueContinuation(deadline.expiresAtElapsedMs) != true) {
+                    HandsFreeSession.updateDiagnostics("Continuation question unavailable · recording will save at the six-minute deadline.")
+                }
+            }
+        }
+        handsFreeRecordingWarning = warning
+        handler.postDelayed(warning, (deadline.expiresAtElapsedMs - HandsFreeRecordingLimit.WARNING_LEAD_MS -
+            SystemClock.elapsedRealtime()).coerceAtLeast(0L))
         ButtonEventStore.record(ButtonEvent.recordingResult(
-            "HANDS_FREE_RECORDING_LIMIT_SCHEDULED: fixed 6 minutes from microphone start", true
+            "HANDS_FREE_RECORDING_LIMIT_SCHEDULED: warning 30 seconds before six-minute deadline; explicit Yes renews", true
         ))
     }
 
@@ -1460,17 +1630,21 @@ class VoiceRecordingService : Service() {
         deadline: HandsFreeRecordingLimit.Deadline? = handsFreeRecordingLimit.activeDeadline
     ): Boolean {
         if (deadline == null || !isCurrentRecording(deadline.lease) ||
-            handsFreeRecordingLimit.remaining(
+            !handsFreeRecordingLimit.claimExpired(
                 deadline, recordingLease, recordingStarted, stopping, SystemClock.elapsedRealtime()
-            ) != 0L) return false
-        val audioMode = getSystemService(AudioManager::class.java).mode
+            )) return false
         stopAndSave(
             HANDS_FREE_RECORDING_LIMIT_REASON,
-            deferMediaResume = audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_RINGTONE ||
-                CallControlGateway.hasOngoingCall(this),
+            deferMediaResume = recordingMediaResumeMustWaitForCall(),
             expectedLease = deadline.lease
         )
         return true
+    }
+
+    private fun recordingMediaResumeMustWaitForCall(): Boolean {
+        val audioMode = getSystemService(AudioManager::class.java).mode
+        return audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_RINGTONE ||
+            CallControlGateway.hasOngoingCall(this)
     }
 
     private fun openExtensionWindow() {
@@ -1496,7 +1670,7 @@ class VoiceRecordingService : Service() {
             handler.postDelayed(releaseVoiceWarning, WARNING_BEEP_MS + 50L)
         }
         ButtonEventStore.record(ButtonEvent.recordingResult(
-            if (handsFreeRecording) "Voice note continues with a fixed six-minute limit" else "Voice note continues until stopped", true
+            if (handsFreeRecording) "Voice note continues · a spoken Yes can renew the six-minute recording window" else "Voice note continues until stopped", true
         ))
     }
 
@@ -1508,7 +1682,10 @@ class VoiceRecordingService : Service() {
     private fun cancelRecordingDeadline(updateController: Boolean = true) {
         handsFreeRecordingAutoStop?.let(handler::removeCallbacks)
         handsFreeRecordingAutoStop = null
+        handsFreeRecordingWarning?.let(handler::removeCallbacks)
+        handsFreeRecordingWarning = null
         handsFreeRecordingLimit.cancel()
+        handsFreeRecordingInactivity.cancel()
         handler.removeCallbacks(deadlineWatchdog)
         handler.removeCallbacks(warningBeep)
         handler.removeCallbacks(voiceWarning)
@@ -2042,6 +2219,8 @@ class VoiceRecordingService : Service() {
         private const val WAV_HEADER_BYTES = 44L
         private const val MAX_RECORDING_MS = 40_000L
         private const val HANDS_FREE_RECORDING_LIMIT_REASON = "six-minute hands-free recording limit"
+        private const val HANDS_FREE_RECORDING_SILENCE_REASON = "15 seconds without speech"
+        private const val HANDS_FREE_RECORDING_DECLINED_REASON = "recording continuation declined"
         private const val CALL_SAFETY_CHECK_MS = 500L
         private const val WARNING_WINDOW_MS = 4_000L
         private const val WARNING_BEEP_COUNT = 8

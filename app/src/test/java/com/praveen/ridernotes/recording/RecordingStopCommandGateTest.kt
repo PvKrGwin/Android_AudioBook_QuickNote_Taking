@@ -207,4 +207,96 @@ class RecordingStopCommandGateTest {
         assertNull(gate.requestRewindDuration("Panda Back", 18_200L))
         assertFalse(gate.finishCue(amount.generation, 18_200L, 0L))
     }
+
+    @Test fun continuationQuestionAndBeepAreExcludedBeforeBoundedAnswerWindow() {
+        val gate = RecordingStopCommandGate()
+        val question = gate.requestContinuation(360_000L, 330_000L)!!
+        assertEquals(Phase.CONTINUATION_CUE, gate.phase)
+        assertTrue(gate.awaitingContinuation)
+        assertTrue(gate.suppressesCueAudio(335_510L))
+        assertNull(gate.expire(335_510L)) // The 5.51-second question must not hit the old 5-second guard.
+        assertNull(gate.bareCommandGeneration(335_510L))
+        assertNull(gate.acceptContinuationReply(RecordingContinuationReply.YES, "yes", question.generation, 335_510L))
+        assertTrue(gate.finishContinuationCue(question.generation, 336_000L, 80L))
+        assertNull(gate.bareCommandGeneration(336_079L))
+        assertEquals(question.generation, gate.bareCommandGeneration(336_080L))
+        assertNull(gate.match(Keyword.WAKE, "PANDA NOTES", 337_000L))
+        assertNull(gate.acceptCommand(VoiceCommand.Play, "play", question.generation, 337_000L))
+        val yes = gate.acceptContinuationReply(RecordingContinuationReply.YES, "yes", question.generation, 338_000L)!!
+        assertEquals(360_000L, yes.deadlineMs)
+        assertEquals(338_000L, yes.acceptedAtMs)
+        assertEquals(Phase.CONTINUED_CUE, gate.phase)
+        assertFalse(gate.awaitingContinuation)
+        assertTrue(gate.suppressesCueAudio(338_500L))
+        assertNull(gate.acceptContinuationReply(RecordingContinuationReply.YES, "yes", question.generation, 338_600L))
+        assertTrue(gate.finishContinuedCue(yes.generation, 340_000L, 80L))
+        assertTrue(gate.suppressesCueAudio(340_079L))
+        assertTrue(gate.acceptsAudio(340_080L))
+        assertEquals(Phase.WAITING_WAKE, gate.phase)
+    }
+
+    @Test fun unclearContinuationRepliesNeverResetTheOriginalDeadline() {
+        val gate = RecordingStopCommandGate()
+        val question = gate.requestContinuation(360_000L, 330_000L)!!
+        gate.finishContinuationCue(question.generation, 336_000L, 80L)
+        val retry = gate.acceptContinuationReply(RecordingContinuationReply.UNCLEAR, "maybe",
+            question.generation, 340_000L)!!
+        assertTrue(retry.generation > question.generation)
+        assertEquals(Phase.CONTINUATION_CUE, gate.phase)
+        assertFalse(gate.finishContinuationCue(question.generation, 341_000L, 0L))
+        assertTrue(gate.finishContinuationCue(retry.generation, 344_000L, 80L))
+        assertNull(gate.acceptContinuationReply(RecordingContinuationReply.YES, "yes", question.generation, 345_000L))
+        assertNull(gate.expire(359_999L))
+        assertTrue(gate.expire(360_000L) is Event.ContinuationTimedOut)
+        assertEquals(Phase.STOPPED, gate.phase)
+        assertNull(gate.acceptContinuationReply(RecordingContinuationReply.YES, "yes", retry.generation, 360_000L))
+        assertNull(gate.expire(360_100L))
+    }
+
+    @Test fun noManualCloseAndCueWatchdogsKeepContinuationBounded() {
+        val gate = RecordingStopCommandGate()
+        val question = gate.requestContinuation(360_000L, 330_000L)!!
+        assertNull(gate.expire(341_999L))
+        val watchdog = gate.expire(342_000L) as Event.Expired
+        assertFalse(watchdog.announceSuspended)
+        assertEquals(Phase.CONTINUATION_WINDOW, gate.phase)
+        assertFalse(gate.finishContinuationCue(question.generation, 342_100L, 0L))
+        assertFalse(gate.acceptsAudio(342_349L))
+        val no = gate.acceptContinuationReply(RecordingContinuationReply.NO, "no", watchdog.generation, 342_500L)!!
+        assertEquals(RecordingContinuationReply.NO, no.reply)
+        assertEquals(Phase.STOPPED, gate.phase)
+        assertNull(gate.requestContinuation(700_000L, 343_000L))
+        gate.close()
+        assertNull(gate.requestContinuation(700_000L, 343_100L))
+        assertFalse(gate.finishContinuedCue(no.generation, 344_000L, 0L))
+    }
+
+    @Test fun queuedSilenceStopCannotConsumeANewWakeOrContinuationQuestion() {
+        val gate = RecordingStopCommandGate()
+        gate.match(Keyword.WAKE, "PANDA NOTES", 100L)
+        assertFalse(gate.claimInactivityStop(101L))
+        val wake = gate.afterAudio(false, 8_000, 600L) as Event.CueRequested
+        gate.finishCue(wake.generation, 900L, 80L)
+        assertFalse(gate.claimInactivityStop(1_000L))
+        val continuation = gate.requestContinuation(360_000L, 330_000L)!!
+        assertFalse(gate.claimInactivityStop(331_000L))
+        gate.finishContinuationCue(continuation.generation, 336_000L, 80L)
+        assertFalse(gate.claimInactivityStop(337_000L))
+        gate.close()
+        assertFalse(gate.claimInactivityStop(338_000L))
+    }
+
+    @Test fun admittedSilenceStopAndActualVoiceStopAreEachOneWay() {
+        val silence = RecordingStopCommandGate()
+        assertTrue(silence.claimInactivityStop(15_000L))
+        assertEquals(Phase.STOPPED, silence.phase)
+        assertFalse(silence.claimInactivityStop(15_001L))
+        assertNull(silence.match(Keyword.WAKE, "PANDA NOTES", 15_002L))
+        assertNull(silence.requestContinuation(360_000L, 330_000L))
+
+        val voice = RecordingStopCommandGate()
+        assertNotNull(voice.match(Keyword.ADDRESSED_STOP, "PANDA NOTES STOP", 100L))
+        assertFalse(voice.claimInactivityStop(101L))
+        assertEquals(Phase.STOPPED, voice.phase)
+    }
 }

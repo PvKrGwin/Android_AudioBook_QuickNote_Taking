@@ -103,7 +103,9 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("To finish a voice recording, say your wake phrase, wait for the beep to finish, then say Stop, End, Pause, Play or Back with an optional number. Speak promptly and finish within the 15-second window. “Pan Notes End” also works as one phrase.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("Hands-free recordings stop and save automatically after six minutes. The app announces when the limit is reached. Opening Rider Notes shows a red Stop and save control for the ongoing recording.",
+                Text("Hands-free recordings save and end after 15 seconds without detected speech. Nearby voices or TV speech may still count as speech. The silence check pauses while the app speaks or listens for a command.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Around 5 minutes 30 seconds, after any current command finishes, the app asks whether to continue and beeps. Say Yes to renew the six-minute timer. An unclear answer gets the repeat prompt; without a clear Yes by the deadline, the note saves and ends. Opening Rider Notes shows the red Stop and save control.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. An individual recording simply ends without controlling media.",
                     style = MaterialTheme.typography.bodySmall)

@@ -34,6 +34,31 @@ internal class RecordingWakeAcknowledgement(context: Context) {
         "Recording Back amount cue", ToneGenerator.TONE_PROP_ACK, isCurrent, onReady
     )
 
+    fun playContinuation(
+        generation: Long,
+        retry: Boolean,
+        isCurrent: () -> Boolean,
+        onReady: (tailMs: Long, diagnostic: String) -> Unit
+    ) = playCue(
+        generation,
+        if (retry) R.raw.cue_voice_command_unclear else R.raw.cue_hands_free_recording_ending,
+        8_000L, "Recording continuation question", ToneGenerator.TONE_PROP_ACK, isCurrent
+    ) { _, questionDetails ->
+        if (isCurrent()) playCue(
+            generation, R.raw.cue_hands_free_wake_beep, 1_200L,
+            "Recording continuation beep", ToneGenerator.TONE_PROP_ACK, isCurrent
+        ) { tailMs, beepDetails -> onReady(tailMs, "$questionDetails · $beepDetails") }
+    }
+
+    fun playContinued(
+        generation: Long,
+        isCurrent: () -> Boolean,
+        onReady: (tailMs: Long, diagnostic: String) -> Unit
+    ) = playCue(
+        generation, R.raw.cue_hands_free_recording_continued, 4_500L,
+        "Recording continued acknowledgement", ToneGenerator.TONE_PROP_ACK, isCurrent, onReady
+    )
+
     fun playSuspended(
         generation: Long,
         isCurrent: () -> Boolean,

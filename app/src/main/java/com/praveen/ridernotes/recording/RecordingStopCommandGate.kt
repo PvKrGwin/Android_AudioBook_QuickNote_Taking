@@ -9,11 +9,20 @@ import com.praveen.ridernotes.voice.VoiceCommand
  */
 internal class RecordingStopCommandGate {
     enum class Keyword { WAKE, ADDRESSED_STOP, BARE_STOP }
-    enum class Phase { WAITING_WAKE, WAITING_CUE, CUE_PLAYING, COMMAND_WINDOW, SUSPENSION_CUE, STOPPED, CLOSED }
+    enum class Phase {
+        WAITING_WAKE, WAITING_CUE, CUE_PLAYING, COMMAND_WINDOW, SUSPENSION_CUE,
+        CONTINUATION_CUE, CONTINUATION_WINDOW, CONTINUED_CUE, STOPPED, CLOSED
+    }
     sealed interface Event {
         data class WakeDetected(val generation: Long, val words: String) : Event
         data class CueRequested(val generation: Long, val words: String) : Event
         data class RewindAmountRequested(val generation: Long, val words: String) : Event
+        data class ContinuationRequested(val generation: Long, val deadlineMs: Long) : Event
+        data class ContinuationAnswered(
+            val generation: Long, val reply: RecordingContinuationReply, val words: String,
+            val deadlineMs: Long, val acceptedAtMs: Long
+        ) : Event
+        data class ContinuationTimedOut(val generation: Long) : Event
         data class Stop(
             val words: String,
             val command: VoiceCommand = VoiceCommand.Stop,
@@ -28,6 +37,8 @@ internal class RecordingStopCommandGate {
         private set
     var awaitingRewindDuration: Boolean = false
         private set
+    val awaitingContinuation: Boolean get() = phase == Phase.CONTINUATION_CUE || phase == Phase.CONTINUATION_WINDOW
+    private var continuationDeadlineMs = 0L
     private var wakeWords = ""
     private var wakeAtMs = 0L
     private var cueAtMs = 0L
@@ -40,21 +51,33 @@ internal class RecordingStopCommandGate {
     fun acceptsAudio(nowMs: Long): Boolean = when (phase) {
         Phase.WAITING_WAKE -> nowMs >= wakeAfterMs
         Phase.WAITING_CUE -> true
-        Phase.COMMAND_WINDOW -> nowMs >= opensAtMs && nowMs < expiresAtMs
+        Phase.COMMAND_WINDOW, Phase.CONTINUATION_WINDOW -> nowMs >= opensAtMs && nowMs < expiresAtMs
         else -> false
     }
 
     fun suppressesCueAudio(nowMs: Long): Boolean = phase == Phase.CUE_PLAYING ||
-        phase == Phase.SUSPENSION_CUE || (phase == Phase.WAITING_WAKE && nowMs < wakeAfterMs) ||
-        (phase == Phase.COMMAND_WINDOW && (nowMs < opensAtMs || nowMs >= expiresAtMs))
+        phase == Phase.CONTINUATION_CUE || phase == Phase.CONTINUED_CUE || phase == Phase.SUSPENSION_CUE || (phase == Phase.WAITING_WAKE && nowMs < wakeAfterMs) ||
+        ((phase == Phase.COMMAND_WINDOW || phase == Phase.CONTINUATION_WINDOW) && (nowMs < opensAtMs || nowMs >= expiresAtMs))
 
     fun bareCommandGeneration(nowMs: Long): Long? =
-        generation.takeIf { phase == Phase.COMMAND_WINDOW && acceptsAudio(nowMs) }
+        generation.takeIf { (phase == Phase.COMMAND_WINDOW || phase == Phase.CONTINUATION_WINDOW) && acceptsAudio(nowMs) }
 
     fun expire(nowMs: Long): Event? {
+        if (awaitingContinuation && nowMs >= continuationDeadlineMs) {
+            generation++
+            phase = Phase.STOPPED
+            return Event.ContinuationTimedOut(generation)
+        }
+        if (phase == Phase.CONTINUATION_CUE && nowMs - cueAtMs >= MAX_CONTINUATION_CUE_HOLD_MS) {
+            generation++
+            phase = Phase.CONTINUATION_WINDOW
+            opensAtMs = nowMs + WATCHDOG_CUE_TAIL_MS
+            expiresAtMs = continuationDeadlineMs
+            return Event.Expired(generation)
+        }
         val commandExpired = phase == Phase.COMMAND_WINDOW && nowMs >= expiresAtMs
         val cueExpired = phase == Phase.CUE_PLAYING && nowMs - cueAtMs >= MAX_CUE_HOLD_MS
-        val suspensionExpired = phase == Phase.SUSPENSION_CUE && nowMs - suspensionAtMs >= MAX_CUE_HOLD_MS
+        val suspensionExpired = (phase == Phase.SUSPENSION_CUE || phase == Phase.CONTINUED_CUE) && nowMs - suspensionAtMs >= MAX_CUE_HOLD_MS
         if (!commandExpired && !cueExpired && !suspensionExpired) return null
         generation++
         awaitingRewindDuration = false
@@ -70,7 +93,7 @@ internal class RecordingStopCommandGate {
     }
 
     fun match(keyword: Keyword, words: String, nowMs: Long): Event? {
-        if (!acceptsAudio(nowMs)) return null
+        if (!acceptsAudio(nowMs) || awaitingContinuation) return null
         if (keyword == Keyword.WAKE) {
             generation++
             phase = Phase.WAITING_CUE
@@ -95,7 +118,7 @@ internal class RecordingStopCommandGate {
         expectedGeneration: Long,
         nowMs: Long
     ): Event? {
-        if (bareCommandGeneration(nowMs) != expectedGeneration) return null
+        if (phase != Phase.COMMAND_WINDOW || bareCommandGeneration(nowMs) != expectedGeneration) return null
         if (awaitingRewindDuration && command !is VoiceCommand.Rewind && command != VoiceCommand.Stop) return null
         if (command == VoiceCommand.RequestRewindDuration) return requestRewindDuration(words, nowMs)
         if (!isRecordingEndCommand(command)) return null
@@ -103,9 +126,66 @@ internal class RecordingStopCommandGate {
         return Event.Stop(words, command, "Local command decoder")
     }
 
+    /** Final no-speech stop admission is atomic with new wake/command admission. */
+    fun claimInactivityStop(nowMs: Long): Boolean {
+        if (phase != Phase.WAITING_WAKE || !acceptsAudio(nowMs)) return false
+        generation++
+        phase = Phase.STOPPED
+        return true
+    }
+
+    /** The timed recording warning owns its own purpose and cannot be extended by noise. */
+    fun requestContinuation(deadlineMs: Long, nowMs: Long): Event.ContinuationRequested? {
+        if (phase == Phase.CLOSED || phase == Phase.STOPPED || deadlineMs <= nowMs) return null
+        generation++
+        awaitingRewindDuration = false
+        continuationDeadlineMs = deadlineMs
+        phase = Phase.CONTINUATION_CUE
+        cueAtMs = nowMs
+        quietSamples = 0
+        return Event.ContinuationRequested(generation, deadlineMs)
+    }
+
+    fun isCurrentContinuationCue(expectedGeneration: Long): Boolean =
+        generation == expectedGeneration && phase == Phase.CONTINUATION_CUE
+
+    fun finishContinuationCue(expectedGeneration: Long, nowMs: Long, tailMs: Long): Boolean {
+        if (!isCurrentContinuationCue(expectedGeneration) || nowMs >= continuationDeadlineMs) return false
+        phase = Phase.CONTINUATION_WINDOW
+        opensAtMs = nowMs + tailMs.coerceAtLeast(0L)
+        expiresAtMs = continuationDeadlineMs
+        return true
+    }
+
+    fun acceptContinuationReply(
+        reply: RecordingContinuationReply, words: String, expectedGeneration: Long, nowMs: Long
+    ): Event.ContinuationAnswered? {
+        if (phase != Phase.CONTINUATION_WINDOW || bareCommandGeneration(nowMs) != expectedGeneration) return null
+        generation++
+        phase = when (reply) {
+            RecordingContinuationReply.YES -> Phase.CONTINUED_CUE
+            RecordingContinuationReply.NO -> Phase.STOPPED
+            RecordingContinuationReply.UNCLEAR -> Phase.CONTINUATION_CUE
+        }
+        cueAtMs = nowMs
+        suspensionAtMs = nowMs
+        return Event.ContinuationAnswered(generation, reply, words, continuationDeadlineMs, nowMs)
+    }
+
+    fun isCurrentContinuedCue(expectedGeneration: Long): Boolean =
+        generation == expectedGeneration && phase == Phase.CONTINUED_CUE
+
+    fun finishContinuedCue(expectedGeneration: Long, nowMs: Long, tailMs: Long): Boolean {
+        if (!isCurrentContinuedCue(expectedGeneration)) return false
+        phase = Phase.WAITING_WAKE
+        wakeAfterMs = nowMs + tailMs.coerceAtLeast(0L)
+        continuationDeadlineMs = 0L
+        return true
+    }
+
     /** Hold this recording open while its Back amount is requested. */
     fun requestRewindDuration(words: String, nowMs: Long): Event.RewindAmountRequested? {
-        if (!acceptsAudio(nowMs)) return null
+        if (!acceptsAudio(nowMs) || awaitingContinuation) return null
         generation++
         awaitingRewindDuration = true
         phase = Phase.CUE_PLAYING
@@ -148,6 +228,7 @@ internal class RecordingStopCommandGate {
     fun close() {
         generation++
         awaitingRewindDuration = false
+        continuationDeadlineMs = 0L
         phase = Phase.CLOSED
     }
 
@@ -155,6 +236,7 @@ internal class RecordingStopCommandGate {
         const val CUE_QUIET_SAMPLES = 8_000 // 500 ms at 16 kHz, after local decoding.
         const val MAX_INLINE_WAIT_MS = 2_000L
         const val MAX_CUE_HOLD_MS = 5_000L
+        const val MAX_CONTINUATION_CUE_HOLD_MS = 12_000L
         const val COMMAND_WINDOW_MS = 15_000L
         const val WATCHDOG_CUE_TAIL_MS = 350L
     }

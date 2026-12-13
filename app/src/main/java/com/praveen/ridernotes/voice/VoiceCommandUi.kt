@@ -46,6 +46,7 @@ internal fun VoiceCommandSettings(
                 Text("Say “Back” after the wake beep, or “Panda Back”. After “How many seconds?”, say 10, 20, 30, 40, 50 or 60 within 15 seconds, without another wake phrase. “Panda Back 20” also works as one phrase. The same shortcut works with Chit-Chat, Tik-Tik and Hey; “seconds” is optional.")
                 Text("During a voice recording, say your wake phrase, wait for the beep to finish, then promptly say Stop, End, Pause, Play or Back with an optional number. Finish within the 15-second command window. “Panda Notes End” also works as one phrase. A warning sounds at 36 seconds.")
                 Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. An individual recording simply ends without controlling media.")
+                Text("Hands-free notes also save and end after 15 seconds without detected speech. Near the six-minute limit, wait for the continuation question and beep, then say Yes to keep recording.")
                 if (microphoneEnabled) {
                     TactileButton(onClick = onListen, enabled = canListen) { Text("Listen for a command") }
                 } else {

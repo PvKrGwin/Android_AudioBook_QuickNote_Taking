@@ -3620,6 +3620,18 @@ private fun DetectorScreen(
                                             color = statusColor
                                         )
                                     }
+                                    cloudSyncStatus.value.lastUploadTiming?.takeIf { it.isNotBlank() }?.let { timing ->
+                                        var showUploadTiming by rememberSaveable(timing) { mutableStateOf(false) }
+                                        TactileTextButton(
+                                            onClick = { showUploadTiming = !showUploadTiming },
+                                            playTapSound = false
+                                        ) {
+                                            Text(if (showUploadTiming) "Hide last upload timings" else "Show last upload timings")
+                                        }
+                                        if (showUploadTiming) {
+                                            Text(timing, style = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxWidth())
+                                        }
+                                    }
                                     Text(
                                         "New and locally changed recordings, metadata, transcripts, and " +
                                             "Topics remain pending on this phone until you press Upload local " +

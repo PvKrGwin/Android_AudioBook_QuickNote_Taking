@@ -76,4 +76,53 @@ class HandsFreeRecordingLimitTest {
         assertNull(limit.remaining(old, lease, true, false, 361_000L))
         assertNull(limit.onMicrophoneStarted(lease, true, -1L))
     }
+
+    @Test fun warningIsOncePerWindowAndOnlyTimelyExplicitYesCanRenew() {
+        val limit = HandsFreeRecordingLimit()
+        val lease = ControlLease("continuation", ControlOwner.HANDS_FREE)
+        val first = limit.onMicrophoneStarted(lease, true, 1_000L)!!
+        assertFalse(limit.claimWarning(first, 330_999L))
+        assertTrue(limit.claimWarning(first, 331_000L))
+        assertFalse(limit.claimWarning(first, 331_001L))
+        val next = limit.continueAfterYes(first, lease, 340_000L)!!
+        assertEquals(700_000L, next.expiresAtElapsedMs)
+        assertEquals(1_000L, next.microphoneStartedAtElapsedMs)
+        assertNull(limit.remaining(first, lease, true, false, 361_000L))
+        assertNull(limit.continueAfterYes(first, lease, 340_001L))
+        assertSame(next, limit.onMicrophoneStarted(lease, true, 341_000L))
+        assertFalse(limit.claimWarning(next, 669_999L))
+        assertTrue(limit.claimWarning(next, 670_000L))
+    }
+
+    @Test fun lateUnaskedForeignCopiedOrCancelledYesCannotExtendRecording() {
+        val limit = HandsFreeRecordingLimit()
+        val lease = ControlLease("note", ControlOwner.HANDS_FREE)
+        val first = limit.onMicrophoneStarted(lease, true, 0L)!!
+        assertNull(limit.continueAfterYes(first, lease, 335_000L))
+        assertTrue(limit.claimWarning(first, 330_000L))
+        assertNull(limit.continueAfterYes(first.copy(), lease, 335_000L))
+        assertNull(limit.continueAfterYes(first, ControlLease("other", ControlOwner.HANDS_FREE), 335_000L))
+        assertNull(limit.continueAfterYes(first, lease, 360_000L))
+        assertNull(limit.continueAfterYes(first, lease, 360_001L))
+        limit.cancel()
+        assertNull(limit.continueAfterYes(first, lease, 335_000L))
+    }
+
+    @Test fun expiryAndYesAtomicallyChooseOnlyOneWindowOutcome() {
+        val expiredFirst = HandsFreeRecordingLimit()
+        val first = expiredFirst.onMicrophoneStarted(lease, true, 0L)!!
+        expiredFirst.claimWarning(first, 330_000L)
+        assertTrue(expiredFirst.claimExpired(first, lease, true, false, 360_000L))
+        assertNull(expiredFirst.continueAfterYes(first, lease, 359_999L))
+        assertFalse(expiredFirst.claimExpired(first, lease, true, false, 360_001L))
+
+        val yesFirst = HandsFreeRecordingLimit()
+        val old = yesFirst.onMicrophoneStarted(lease, true, 0L)!!
+        yesFirst.claimWarning(old, 330_000L)
+        val renewed = yesFirst.continueAfterYes(old, lease, 359_999L)!!
+        assertFalse(yesFirst.claimExpired(old, lease, true, false, 360_000L))
+        assertSame(renewed, yesFirst.activeDeadline)
+        assertFalse(yesFirst.claimExpired(renewed, lease, true, false, 360_001L))
+        assertTrue(yesFirst.claimExpired(renewed, lease, true, false, 719_999L))
+    }
 }

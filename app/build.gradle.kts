@@ -64,6 +64,22 @@ abstract class FetchKeywordArchive : DefaultTask() {
     }
 }
 
+abstract class PrepareRecordingVadAssets : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val model: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun prepare() {
+        val destination = assets.get().asFile.resolve("voice-vad/silero_vad.onnx")
+        destination.parentFile.mkdirs()
+        model.get().asFile.copyTo(destination, overwrite = true)
+    }
+}
+
 abstract class ExtractKeywordAssets : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
@@ -457,6 +473,18 @@ val extractKeywordAssets = tasks.register<ExtractKeywordAssets>("extractKeywordA
     assets.set(layout.buildDirectory.dir("generated/voice-keyword-assets"))
 }
 
+// Small, pinned speech-activity model; reuses the already isolated Sherpa JNI runtime.
+val fetchRecordingVadModel = tasks.register<FetchKeywordArchive>("fetchRecordingVadModel") {
+    downloadUrl.set("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx")
+    sha256.set("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6")
+    archive.set(layout.buildDirectory.file("voice-vad/silero_vad.onnx"))
+}
+
+val prepareRecordingVadAssets = tasks.register<PrepareRecordingVadAssets>("prepareRecordingVadAssets") {
+    model.set(fetchRecordingVadModel.flatMap { it.archive })
+    assets.set(layout.buildDirectory.dir("generated/recording-vad-assets"))
+}
+
 android {
     namespace = "com.praveen.ridernotes"
     compileSdk = 37
@@ -511,6 +539,7 @@ android {
 
 androidComponents.onVariants { variant ->
     variant.sources.assets?.addGeneratedSourceDirectory(extractKeywordAssets, ExtractKeywordAssets::assets)
+    variant.sources.assets?.addGeneratedSourceDirectory(prepareRecordingVadAssets, PrepareRecordingVadAssets::assets)
 }
 
 dependencies {

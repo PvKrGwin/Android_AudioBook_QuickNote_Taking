@@ -139,12 +139,22 @@ cannot end a newer session. Starting from the already open app and configuration
 recreation do not count as a new foreground entry.
 
 An accepted hands-free recording has its own six-minute elapsed-time deadline
-from microphone startup, bound to that recording lease. It remains in force
-after app entry or the two-hour session exit, and wake/retry/cue activity cannot
-extend it. The normal stop-and-save path stops capture before announcing the
-limit and completion. Cleanup cancels the deadline; stale timers cannot stop
-another recording. The manual emergency Stop stays visible near the app header,
-with a red glow only during active foreground recording.
+from microphone startup, bound to that recording lease. Thirty seconds before
+the deadline, a continuation request waits for the current command stage to finish;
+its generation-fenced question and beep then open a Yes/No reply stage. Only an
+accepted Yes before the deadline renews six minutes from
+that answer; unclear-answer retries use the remaining current budget. The timer
+remains active after app entry or the two-hour session exit. No answer, No or
+Stop ends through normal stop/save; capture stops before the completion cue.
+Cleanup cancels the deadline; stale timers cannot stop or renew another recording.
+
+The separate 15-second speech-inactivity gate is also tied to the recording lease.
+It consumes confirmed local VAD speech state from the existing PCM stream, suspends
+during prompts and armed command/continuation windows, and grants fresh grace on
+return to ordinary recording. VAD failure disables this automatic-stop gate for
+the current note rather than treating missing classifications as silence.
+The manual emergency Stop stays visible near the app header, with a red glow only
+during active foreground recording.
 
 `HandsFreeCommandCapture` binds its command window, native wake and Scrib result
 to the same lease and its existing window generation. Command-window expiry

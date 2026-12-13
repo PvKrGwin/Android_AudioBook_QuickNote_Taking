@@ -2,6 +2,8 @@ package com.praveen.ridernotes.cloud
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.Worker
 import androidx.work.WorkerParameters
@@ -14,11 +16,32 @@ class CloudSyncWorker(
     appContext: Context,
     params: WorkerParameters
 ) : Worker(appContext, params) {
+    private var lastReportedPhase: CloudUploadTimings.Phase? = null
+    private var queueWaitMs = 0L
+    private var timingScope: CloudUploadTimingScope? = null
+    private val uploadTimings = lazy {
+        CloudUploadTimings(SystemClock::elapsedRealtime) { phase ->
+            if (phase != lastReportedPhase && CloudSyncManager.ownsManualUpload(applicationContext, id)) {
+                lastReportedPhase = phase
+                val message = when (phase) {
+                    CloudUploadTimings.Phase.CHECKING -> "Checking the cloud…"
+                    CloudUploadTimings.Phase.PREPARING -> "Preparing your changes…"
+                    CloudUploadTimings.Phase.SENDING -> "Sending files to the cloud…"
+                    CloudUploadTimings.Phase.VERIFYING -> "Verifying the saved cloud bytes…"
+                    CloudUploadTimings.Phase.PUBLISHING -> "Publishing the verified update…"
+                }
+                CloudSyncManager.updateSyncState(applicationContext, CloudSyncManager.SyncState.SYNCING, message)
+            }
+        }
+    }
+
     override fun doWork(): Result {
         val manualUploadAuthorized = inputData.getBoolean(KEY_MANUAL_UPLOAD, false)
         val checkOnly = inputData.getBoolean(KEY_CHECK_ONLY, false) || !manualUploadAuthorized
         if (checkOnly) return checkForRemoteUpdate()
         if (!CloudSyncManager.beginManualUpload(applicationContext, id, runAttemptCount)) return Result.failure()
+        timingScope = CloudSyncManager.uploadTimingScope(applicationContext)
+        queueWaitMs = CloudSyncManager.queuedUploadDelayMs(applicationContext)
         return try {
             requireActiveUpload()
             if (PhoneBattery.lowPercent(applicationContext) != null) {
@@ -30,6 +53,11 @@ class CloudSyncWorker(
         } catch (error: Exception) {
             failPreparation(error)
         } finally {
+            if (uploadTimings.isInitialized()) {
+                val summary = uploadTimings.value.summary(queueWaitMs)
+                timingScope?.let { CloudSyncManager.recordUploadTiming(applicationContext, id, it, summary) }
+                Log.i("RiderNotesSync", "Upload $id\n$summary")
+            }
             CloudSyncManager.finishManualUpload(applicationContext, id)
         }
     }
@@ -66,9 +94,10 @@ class CloudSyncWorker(
 
     private fun uploadChanges(): Result {
         val context = applicationContext
+        val timings = uploadTimings.value
         val primaryUri = CloudSyncManager.destinationUri(context) ?: return Result.success()
         val secondaryUri = CloudSyncManager.destinationUri(context, CloudSyncManager.Destination.SECONDARY)
-        val primaryFolder = writableFolder(primaryUri)
+        val primaryFolder = timings.measure(CloudUploadTimings.Phase.CHECKING) { writableFolder(primaryUri) }
         requireActiveUpload()
         if (primaryFolder == null) {
             CloudSyncManager.updateDestinationWaitingState(
@@ -82,7 +111,7 @@ class CloudSyncWorker(
             return Result.failure()
         }
 
-        val published = readPublication(primaryFolder)
+        val published = timings.measure(CloudUploadTimings.Phase.CHECKING) { readPublication(primaryFolder) }
         if (published.revision == null && published.checkpoint == null &&
             SyncRevisionStore.lastSyncedRevision(context) != null &&
             !CloudSyncManager.fullCheckpointUploadPending(context)
@@ -93,7 +122,7 @@ class CloudSyncWorker(
         SyncRevisionStore.pendingRemoteReview(context, remote, primaryUri)?.let {
             return pauseForRemoteReview(it)
         }
-        TopicLibraryRepository.reconcileDeltaSnapshot(context)
+        timings.measure(CloudUploadTimings.Phase.PREPARING) { TopicLibraryRepository.reconcileDeltaSnapshot(context) }
         val hasPendingDeltas = DeltaChangeJournal.pending(context).isNotEmpty()
         if (hasPendingDeltas && !SyncRevisionStore.isDirty(context)) {
             SyncRevisionStore.markLocalModified(context)
@@ -187,8 +216,11 @@ class CloudSyncWorker(
         return Result.success()
     }
 
-    private fun writableFolder(uri: Uri): DocumentFile? =
-        runCatching { DocumentFile.fromTreeUri(applicationContext, uri)?.takeIf(DocumentFile::canWrite) }.getOrNull()
+    private fun writableFolder(uri: Uri): DocumentFile? = runCatching {
+        DocumentFile.fromTreeUri(applicationContext, uri)?.takeIf(DocumentFile::canWrite)?.also {
+            runCatching { CloudSyncManager.rememberDestinationName(applicationContext, uri, it.name) }
+        }
+    }.getOrNull()
 
     private fun markSecondaryWaiting(configured: Boolean) {
         if (!configured) return
@@ -212,7 +244,9 @@ class CloudSyncWorker(
                 if (!SyncRevisionStore.isDirty(context)) {
                     SyncRevisionStore.markLocalModified(context, contentChanged = false)
                 }
-                TopicLibraryRepository.createFreshBackup(context, checkpoint).getOrThrow()
+                uploadTimings.value.measure(CloudUploadTimings.Phase.PREPARING) {
+                    TopicLibraryRepository.createFreshBackup(context, checkpoint).getOrThrow()
+                }
             }
             requireActiveUpload()
             val revision = if (checkpoint != null) requireNotNull(SyncRevisionStore.revisionInside(checkpoint))
@@ -259,13 +293,17 @@ class CloudSyncWorker(
     ) {
         val context = applicationContext
         requireActiveUpload()
-        val secondaryFolder = writableFolder(secondaryUri) ?: error("Restore Cloud 2 access before retrying.")
-        val actualPrimary = readPublication(primaryFolder)
+        val secondaryFolder = uploadTimings.value.measure(CloudUploadTimings.Phase.CHECKING) {
+            writableFolder(secondaryUri)
+        } ?: error("Restore Cloud 2 access before retrying.")
+        val actualPrimary = uploadTimings.value.measure(CloudUploadTimings.Phase.CHECKING) { readPublication(primaryFolder) }
         if (CloudSyncManager.destinationUri(context) != primaryUri || actualPrimary.revision != primary.revision) {
             throw CloudRevisionNotReady("Cloud 1 changed during mirroring. Check for the latest version and retry.")
         }
         val authoritativeEntries = requireNotNull(actualPrimary.index) { "Cloud 1’s published index could not be verified." }
-        val secondary = readPublication(secondaryFolder, allowIndexRepair = true)
+        val secondary = uploadTimings.value.measure(CloudUploadTimings.Phase.CHECKING) {
+            readPublication(secondaryFolder, allowIndexRepair = true)
+        }
         if (secondary.checkpoint != null && secondary.revision?.revisionId == primary.revision.revisionId &&
             secondary.index == authoritativeEntries
         ) {
@@ -358,16 +396,9 @@ class CloudSyncWorker(
         ownStagingPrefix: String? = null,
         allowIndexRepair: Boolean = false
     ): PublishedFolder {
-        val files = folder.listFiles().mapNotNull { file -> file.name?.let { it to file } }
-            .groupBy({ it.first }, { it.second })
-        fun canonical(name: String): DocumentFile? {
-            val matches = files[name].orEmpty()
-            if (matches.size > 1 || matches.any { !it.isFile }) {
-                throw CloudRevisionNotReady("Cloud contains an ambiguous $name. Check the linked folder before retrying.")
-            }
-            return matches.singleOrNull()
-        }
-        fun DocumentFile.readText(): String = applicationContext.contentResolver.openInputStream(uri)
+        val files = CloudDirectorySnapshot.query(applicationContext, folder.uri)
+        fun canonical(name: String): CloudDirectoryEntry? = files.file(name)
+        fun CloudDirectoryEntry.readText(): String = applicationContext.contentResolver.openInputStream(uriIn(folder.uri))
             ?.bufferedReader()?.use { it.readText() }
             ?: throw CloudRevisionNotReady("Cloud could not read $name. Wait for the provider, then retry.")
 
@@ -378,9 +409,9 @@ class CloudSyncWorker(
             SyncRevisionStore.parse(it.readText())
                 ?: throw CloudRevisionNotReady("The cloud state is incomplete. Wait for the provider, then retry.")
         }
-        val hasInterruptedPublication = files.keys.any { name ->
-            CloudFilePublication.isTransactionFile(name) &&
-                (ownStagingPrefix == null || !name.startsWith(ownStagingPrefix))
+        val hasInterruptedPublication = files.entries.any { entry ->
+            CloudFilePublication.isTransactionFile(entry.name) &&
+                (ownStagingPrefix == null || !entry.name.startsWith(ownStagingPrefix))
         }
         if (hasInterruptedPublication && (state == null || checkpoint == null || indexText == null)) {
             throw CloudRevisionNotReady("A cloud publication is incomplete. Wait for the provider and retry. If it persists, preserve the staged and previous files for recovery.")
@@ -396,7 +427,7 @@ class CloudSyncWorker(
         if (!allowIndexRepair && revision?.deltaIndexSha256 != null && (index == null || checkpoint == null)) {
             throw CloudRevisionNotReady("The checkpoint or index named by Cloud 1 is unavailable. Wait for the provider, then retry.")
         }
-        return PublishedFolder(revision, checkpoint?.uri, index, indexText?.let(DeltaContentHash::sha256))
+        return PublishedFolder(revision, checkpoint?.uriIn(folder.uri), index, indexText?.let(DeltaContentHash::sha256))
     }
 
     private data class PublishedFolder(
@@ -476,7 +507,8 @@ class CloudSyncWorker(
             ::requireActiveUpload,
             publishRevision = revision,
             beforePublish = beforePublish,
-            previousEntries = previous.index?.takeIf { previous.revision?.deltaIndexSha256 != null }.orEmpty()
+            previousEntries = previous.index?.takeIf { previous.revision?.deltaIndexSha256 != null }.orEmpty(),
+            timings = uploadTimings.value
         )
     }
 

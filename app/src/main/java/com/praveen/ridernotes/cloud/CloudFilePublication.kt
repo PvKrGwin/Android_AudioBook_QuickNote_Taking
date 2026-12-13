@@ -74,9 +74,12 @@ internal object CloudFilePublication {
         root: DocumentFile,
         sources: List<Source>,
         beforePublish: (String) -> Unit = {},
-        checkCanContinue: () -> Unit
+        checkCanContinue: () -> Unit,
+        timings: CloudUploadTimings? = null
     ) {
         val resolver = context.contentResolver
+        fun <T> timed(phase: CloudUploadTimings.Phase, block: () -> T): T =
+            if (timings == null) block() else timings.measure(phase, block)
         val files = mutableListOf<CloudFilePromotion<Uri>>()
         val transaction = UUID.randomUUID().toString()
         val stagedPrefix = "$PENDING_PREFIX$transaction-"
@@ -84,60 +87,67 @@ internal object CloudFilePublication {
             check(DocumentsContract.deleteDocument(resolver, uri)) { "Could not clear the staged cloud file." }
         }
         try {
+            val originals = timed(CloudUploadTimings.Phase.CHECKING) { CloudDirectorySnapshot.query(context, root.uri) }
             sources.forEachIndexed { index, source ->
                 checkCanContinue()
-                val old = root.findFile(source.name)?.uri
-                val staged = DeltaCloudTransport.createFile(context, root, source.mimeType, "$stagedPrefix$index")
+                val old = originals.file(source.name)?.uriIn(root.uri)
+                val staged = timed(CloudUploadTimings.Phase.SENDING) {
+                    DeltaCloudTransport.createFile(context, root, source.mimeType, "$stagedPrefix$index")
+                }
                 files += CloudFilePromotion(source.name, "$PREVIOUS_PREFIX$transaction-$index", staged, old)
                 val digest = MessageDigest.getInstance("SHA-256")
-                val size = DigestInputStream(source.open(), digest).use { input ->
-                    requireNotNull(resolver.openOutputStream(staged, "wt")).use { output ->
-                        copyWhileUploadActive(input, output, checkCanContinue)
+                val size = timed(CloudUploadTimings.Phase.SENDING) {
+                    DigestInputStream(source.open(), digest).use { input ->
+                        requireNotNull(resolver.openOutputStream(staged, "wt")).use { output ->
+                            copyWhileUploadActive(input, output, checkCanContinue)
+                        }
                     }
-                }
-                val readbackDigest = MessageDigest.getInstance("SHA-256")
-                val readbackSize = DigestInputStream(requireNotNull(resolver.openInputStream(staged)), readbackDigest).use { input ->
-                    copyWhileUploadActive(input, checksumSink, checkCanContinue)
                 }
                 val sentHash = digest.digest()
                 check((source.expectedBytes == null || size == source.expectedBytes) &&
                     (source.expectedSha256 == null || sentHash.joinToString("") { "%02x".format(it) } == source.expectedSha256)) {
                     "Local file changed during upload: ${source.name}. Retry to sync the newer file."
                 }
+                val readbackDigest = MessageDigest.getInstance("SHA-256")
+                val readbackSize = timed(CloudUploadTimings.Phase.VERIFYING) {
+                    DigestInputStream(requireNotNull(resolver.openInputStream(staged)), readbackDigest).use { input ->
+                        copyWhileUploadActive(input, checksumSink, checkCanContinue)
+                    }
+                }
                 check(size == readbackSize && sentHash.contentEquals(readbackDigest.digest())) {
                     "Cloud did not return the exact bytes for ${source.name}. Retry before using this backup."
                 }
             }
             checkCanContinue()
-            beforePublish(stagedPrefix)
-            files.forEach { file ->
-                check(root.findFile(file.name)?.uri?.let(DocumentsContract::getDocumentId) ==
-                    file.original?.let(DocumentsContract::getDocumentId)) {
-                    "Cloud changed while staging ${file.name}. Retry against the latest backup."
-                }
+            timed(CloudUploadTimings.Phase.PUBLISHING) {
+                beforePublish(stagedPrefix)
+                // This must be fresh: never reuse the pre-staging snapshot for conflict checks.
+                CloudDirectorySnapshot.query(context, root.uri).requireUnchanged(
+                    files.associate { it.name to it.original?.let(DocumentsContract::getDocumentId) }
+                )
+                promoteVerifiedCloudFiles(
+                    files,
+                    rename = { uri, name ->
+                        requireNotNull(DocumentsContract.renameDocument(resolver, uri, name)) {
+                            "The cloud provider could not safely publish $name."
+                        }
+                    },
+                    delete = ::delete,
+                    verifyName = { uri, name ->
+                        val published = CloudDirectorySnapshot.query(context, root.uri).file(name)
+                        check(published?.documentId == DocumentsContract.getDocumentId(uri)) {
+                            "The cloud provider did not confirm the published name $name."
+                        }
+                    }
+                )
             }
-            promoteVerifiedCloudFiles(
-                files,
-                rename = { uri, name ->
-                    requireNotNull(DocumentsContract.renameDocument(resolver, uri, name)) {
-                        "The cloud provider could not safely publish $name."
-                    }
-                },
-                delete = ::delete,
-                verifyName = { uri, name ->
-                    val published = root.findFile(name)?.uri
-                    check(published != null && DocumentsContract.getDocumentId(published) == DocumentsContract.getDocumentId(uri)) {
-                        "The cloud provider did not confirm the published name $name."
-                    }
-                }
-            )
         } finally {
             if (files.any { it.staged != null }) {
                 // A provider can throw after renaming a stable document ID. Clear only names
                 // still in this transaction's staging area, never a document now canonical.
                 runCatching {
-                    root.listFiles().filter { it.name?.startsWith(stagedPrefix) == true }
-                        .forEach { runCatching { delete(it.uri) } }
+                    CloudDirectorySnapshot.query(context, root.uri).entries.filter { it.name.startsWith(stagedPrefix) }
+                        .forEach { runCatching { delete(it.uriIn(root.uri)) } }
                 }
             }
         }

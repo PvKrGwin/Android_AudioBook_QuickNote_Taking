@@ -1,7 +1,8 @@
 package com.praveen.ridernotes.recording
 
 /**
- * One fixed elapsed-time deadline per hands-free microphone recording. This is
+ * One elapsed-time deadline per hands-free recording window. Only an explicit
+ * continuation Yes can renew it; wake phrases and other callbacks cannot. This is
  * independent of the wake-listening session, so app entry or its two-hour limit
  * cannot remove the cap from an already accepted note.
  */
@@ -12,9 +13,12 @@ internal class HandsFreeRecordingLimit {
         val expiresAtElapsedMs: Long
     )
 
-    var activeDeadline: Deadline? = null
+    @Volatile var activeDeadline: Deadline? = null
         private set
 
+    private var warnedDeadline: Deadline? = null
+
+    @Synchronized
     fun onMicrophoneStarted(
         lease: ControlLease,
         handsFreeRecording: Boolean,
@@ -27,10 +31,11 @@ internal class HandsFreeRecordingLimit {
         // A repeated callback for this recording cannot extend its limit.
         activeDeadline?.takeIf { it.lease == lease }?.let { return it }
         return Deadline(lease, startedAtElapsedMs, startedAtElapsedMs + DURATION_MS)
-            .also { activeDeadline = it }
+            .also { activeDeadline = it; warnedDeadline = null }
     }
 
     /** Null means this timer no longer owns an active microphone recording. */
+    @Synchronized
     fun remaining(
         expected: Deadline,
         currentLease: ControlLease?,
@@ -42,11 +47,49 @@ internal class HandsFreeRecordingLimit {
         return (expected.expiresAtElapsedMs - nowElapsedMs).coerceAtLeast(0L)
     }
 
+    @Synchronized
+    fun claimWarning(expected: Deadline, nowElapsedMs: Long): Boolean {
+        if (activeDeadline !== expected || warnedDeadline === expected ||
+            nowElapsedMs < expected.expiresAtElapsedMs - WARNING_LEAD_MS ||
+            nowElapsedMs >= expected.expiresAtElapsedMs) return false
+        warnedDeadline = expected
+        return true
+    }
+
+    /** Expiry and a timely Yes are mutually exclusive decisions for one exact window. */
+    @Synchronized
+    fun claimExpired(
+        expected: Deadline, currentLease: ControlLease?, recordingStarted: Boolean,
+        stopping: Boolean, nowElapsedMs: Long
+    ): Boolean {
+        if (activeDeadline !== expected || expected.lease != currentLease || !recordingStarted ||
+            stopping || nowElapsedMs < expected.expiresAtElapsedMs) return false
+        activeDeadline = null
+        warnedDeadline = null
+        return true
+    }
+
+    /** PCM-thread acceptance wins before an old main-thread timeout can stop the note. */
+    @Synchronized
+    fun continueAfterYes(expected: Deadline, currentLease: ControlLease?, acceptedAtElapsedMs: Long): Deadline? {
+        if (activeDeadline !== expected || warnedDeadline !== expected || currentLease != expected.lease ||
+            acceptedAtElapsedMs < expected.expiresAtElapsedMs - WARNING_LEAD_MS ||
+            acceptedAtElapsedMs >= expected.expiresAtElapsedMs) return null
+        return Deadline(expected.lease, expected.microphoneStartedAtElapsedMs, acceptedAtElapsedMs + DURATION_MS)
+            .also {
+                activeDeadline = it
+                warnedDeadline = null
+            }
+    }
+
+    @Synchronized
     fun cancel() {
         activeDeadline = null
+        warnedDeadline = null
     }
 
     companion object {
         const val DURATION_MS = 6 * 60 * 1_000L
+        const val WARNING_LEAD_MS = 30_000L
     }
 }

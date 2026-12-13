@@ -21,6 +21,8 @@ internal class RecordingStopFallback(
     private val primaryAvailable: () -> Boolean = { true },
     private val commandWindowGeneration: () -> Long? = { null },
     private val awaitingRewindDuration: () -> Boolean = { false },
+    private val awaitingContinuation: () -> Boolean = { false },
+    private val onContinuationReply: (RecordingContinuationReply, String, Long) -> Unit = { _, _, _ -> },
     private val acceptsResult: () -> Boolean = { true }
 ) : AutoCloseable {
     private data class Candidate(val samples: FloatArray, val commandGeneration: Long?)
@@ -52,6 +54,13 @@ internal class RecordingStopFallback(
                 submissions.onProbeFinished()
                 if (!acceptsResult()) return@ScribCommandProbe
                 val currentGeneration = commandWindowGeneration()
+                if (awaitingContinuation()) {
+                    if (capturedGeneration != null && capturedGeneration == currentGeneration && isDecodedScribText(text)) {
+                        onDiagnostic("Scrib fallback continuation words: $text")
+                        onContinuationReply(parseRecordingContinuationReply(text), text, capturedGeneration)
+                    }
+                    return@ScribCommandProbe
+                }
                 val command = recordingEndCommandFromTranscript(text, capturedGeneration, currentGeneration,
                     awaitingRewindDuration = awaitingRewindDuration(), includeDurationRequests = true)
                 if (command != null) {

@@ -27,6 +27,8 @@ internal class VoiceStopDetector(
     private val gate = RecordingStopCommandGate()
     private var resetPending = false
     private var pendingRewindRequest: Pair<Long, String>? = null
+    private var pendingContinuationDeadline: Long? = null
+    private var pendingContinuationReply: Triple<Long, RecordingContinuationReply, String>? = null
     private var commandStatus = "Local recording command decoder ready"
     private var finalCommandWords = "No recording command words decoded yet"
     private var commandRecognizer: CommandWindowPcm? = runCatching { CommandWindowPcm(context) }
@@ -40,6 +42,7 @@ internal class VoiceStopDetector(
     val phase: RecordingStopCommandGate.Phase get() = synchronized(this) { gate.phase }
     val generation: Long get() = synchronized(this) { gate.generation }
     val awaitingRewindDuration: Boolean get() = synchronized(this) { gate.awaitingRewindDuration }
+    val awaitingContinuation: Boolean get() = synchronized(this) { gate.awaitingContinuation }
     val lastCommandWords: String get() = synchronized(this) { finalCommandWords }
     val commandDiagnostics: String get() = synchronized(this) {
         "Local recording command words: $finalCommandWords\n$commandStatus"
@@ -55,6 +58,29 @@ internal class VoiceStopDetector(
             resetPending = false
             return it
         }
+        pendingContinuationDeadline?.let { deadline ->
+            // Finish an already accepted Stop/Back interaction first. The exact
+            // recording deadline remains active while its warning waits.
+            if (gate.phase == RecordingStopCommandGate.Phase.WAITING_WAKE && gate.acceptsAudio(now) &&
+                pendingRewindRequest == null && pendingContinuationReply == null) {
+                pendingContinuationDeadline = null
+                pendingRewindRequest = null
+                pendingContinuationReply = null
+                gate.requestContinuation(deadline, now)?.let {
+                    resetPending = true
+                    return it
+                }
+            } else if (gate.phase == RecordingStopCommandGate.Phase.STOPPED || now >= deadline) {
+                pendingContinuationDeadline = null
+            }
+        }
+        pendingContinuationReply?.let { (expected, reply, words) ->
+            pendingContinuationReply = null
+            gate.acceptContinuationReply(reply, words, expected, now)?.let {
+                resetPending = true
+                return it
+            }
+        }
         pendingRewindRequest?.let { (expected, words) ->
             pendingRewindRequest = null
             if (gate.generation == expected) gate.requestRewindDuration(words, now)?.let {
@@ -68,7 +94,7 @@ internal class VoiceStopDetector(
             resetCommandCapture(gate.bareCommandGeneration(now))
             resetPending = false
         }
-        if (detector.accept(samples, count)) {
+        if (!gate.awaitingContinuation && detector.accept(samples, count)) {
             val keyword = when {
                 VoiceWakeAddress.isStopKeyword(detector.lastMatchedKeyword.orEmpty()) ->
                     RecordingStopCommandGate.Keyword.ADDRESSED_STOP
@@ -104,6 +130,14 @@ internal class VoiceStopDetector(
                 val text = runCatching { recognizer.finish().trim() }
                     .onFailure(::disableCommandRecognizer).getOrNull() ?: return null
                 if (text.isNotBlank()) finalCommandWords = text
+                if (gate.phase == RecordingStopCommandGate.Phase.CONTINUATION_WINDOW) {
+                    val event = gate.acceptContinuationReply(parseRecordingContinuationReply(text), text,
+                        generation, SystemClock.elapsedRealtime())
+                    commandStatus = if (event != null) "Recording continuation reply decoded: ${event.reply}"
+                        else "Continuation reply arrived after its recording window expired"
+                    if (event == null) resetCommandCapture(generation)
+                    return event
+                }
                 val decodedCommand = if (gate.awaitingRewindDuration) {
                     VoiceCommand.parseRewindDuration(text) ?: VoiceCommand.parseAfterWake(text)?.takeIf { it == VoiceCommand.Stop }
                 } else VoiceCommand.parseAfterWake(text)?.takeIf {
@@ -153,8 +187,51 @@ internal class VoiceStopDetector(
     }
 
     @Synchronized
+    fun queueContinuation(deadlineMs: Long): Boolean {
+        if (closed || gate.phase == RecordingStopCommandGate.Phase.STOPPED || deadlineMs <= SystemClock.elapsedRealtime()) return false
+        pendingContinuationDeadline = deadlineMs
+        return true
+    }
+
+    @Synchronized
+    fun queueContinuationReply(reply: RecordingContinuationReply, words: String, expectedGeneration: Long): Boolean {
+        if (closed || !gate.awaitingContinuation || gate.bareCommandGeneration(SystemClock.elapsedRealtime()) != expectedGeneration) return false
+        pendingContinuationReply = Triple(expectedGeneration, reply, words)
+        return true
+    }
+
+    @Synchronized
+    fun claimInactivityStop(): Boolean = !closed && pendingContinuationDeadline == null &&
+        pendingRewindRequest == null && pendingContinuationReply == null && gate.claimInactivityStop(SystemClock.elapsedRealtime())
+
+    @Synchronized
+    fun isHandlingCommand(): Boolean = closed || gate.phase != RecordingStopCommandGate.Phase.WAITING_WAKE ||
+        gate.suppressesCueAudio(SystemClock.elapsedRealtime()) || pendingContinuationDeadline != null ||
+        pendingRewindRequest != null || pendingContinuationReply != null
+
+    @Synchronized
+    fun isCurrentContinuationCue(generation: Long): Boolean = !closed && gate.isCurrentContinuationCue(generation)
+
+    @Synchronized
+    fun finishContinuationCue(generation: Long, tailMs: Long): Boolean {
+        if (closed || !gate.finishContinuationCue(generation, SystemClock.elapsedRealtime(), tailMs)) return false
+        resetPending = true
+        return true
+    }
+
+    @Synchronized
+    fun isCurrentContinuedCue(generation: Long): Boolean = !closed && gate.isCurrentContinuedCue(generation)
+
+    @Synchronized
+    fun finishContinuedCue(generation: Long, tailMs: Long): Boolean {
+        if (closed || !gate.finishContinuedCue(generation, SystemClock.elapsedRealtime(), tailMs)) return false
+        resetPending = true
+        return true
+    }
+
+    @Synchronized
     fun queueRewindDuration(words: String): Boolean {
-        if (closed || !gate.acceptsAudio(SystemClock.elapsedRealtime())) return false
+        if (closed || gate.awaitingContinuation || !gate.acceptsAudio(SystemClock.elapsedRealtime())) return false
         pendingRewindRequest = gate.generation to words
         return true
     }
@@ -194,6 +271,8 @@ internal class VoiceStopDetector(
         if (closed) return
         closed = true
         pendingRewindRequest = null
+        pendingContinuationDeadline = null
+        pendingContinuationReply = null
         gate.close()
         try {
             commandRecognizer?.close()

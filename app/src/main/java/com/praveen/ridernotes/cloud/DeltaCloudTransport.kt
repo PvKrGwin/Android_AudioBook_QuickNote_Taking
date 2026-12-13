@@ -79,7 +79,8 @@ object DeltaCloudTransport {
         checkCanContinue: () -> Unit = {},
         publishRevision: CloudRevision? = null,
         beforePublish: (String) -> Unit = {},
-        previousEntries: List<DeltaChangeJournal.Entry> = emptyList()
+        previousEntries: List<DeltaChangeJournal.Entry> = emptyList(),
+        timings: CloudUploadTimings? = null
     ): Stats {
         val canonical = entries.map { it.copy(pendingUpload = false) }
         val indexText = DeltaChangeJournal.encode(canonical)
@@ -96,9 +97,14 @@ object DeltaCloudTransport {
         val objects = root.findFile(OBJECT_DIRECTORY)
             ?: root.createDirectory(OBJECT_DIRECTORY)
             ?: error("Could not create $OBJECT_DIRECTORY")
+        val objectListing by lazy(LazyThreadSafetyMode.NONE) {
+            if (timings == null) CloudDirectorySnapshot.query(context, objects.uri)
+            else timings.measure(CloudUploadTimings.Phase.CHECKING) { CloudDirectorySnapshot.query(context, objects.uri) }
+        }
         val retired = if (usingFreshCheckpoint && publishRevision != null && previousEntries.isNotEmpty()) {
             val names = retiredCheckpointObjectNames(previousEntries, canonical)
-            if (names.isEmpty()) emptyList() else objects.listFiles().filter { it.name in names && it.isFile }
+            if (names.isEmpty()) emptyList() else objectListing.entries.filter { it.name in names && it.isFile }
+                .mapNotNull { DocumentFile.fromSingleUri(context, it.uriIn(objects.uri)) }
         } else emptyList()
         val writtenObjectNames = mutableSetOf<String>()
         entries.asSequence()
@@ -119,11 +125,13 @@ object DeltaCloudTransport {
                     unchanged += 1
                     return@forEach
                 }
-                val existing = objects.findFile(objectName)
+                val existing = objectListing.file(objectName)?.uriIn(objects.uri)
                 if (existing != null) {
-                    val matching = requireNotNull(context.contentResolver.openInputStream(existing.uri)) {
+                    fun verifyExisting() = requireNotNull(context.contentResolver.openInputStream(existing)) {
                         "Cloud file is unavailable: ${revision.relativePath}. Retry when the provider is ready."
                     }.use { copyMatchingObject(it, checksumSink, revision, checkCanContinue) }
+                    val matching = if (timings == null) verifyExisting()
+                        else timings.measure(CloudUploadTimings.Phase.VERIFYING, ::verifyExisting)
                     if (matching) {
                         unchanged += 1
                         return@forEach
@@ -140,7 +148,7 @@ object DeltaCloudTransport {
                         CloudFilePublication.Source(objectName, "application/octet-stream", revision.sizeBytes, revision.sha256) {
                             local.inputStream()
                         }
-                    ), checkCanContinue = checkCanContinue
+                    ), checkCanContinue = checkCanContinue, timings = timings
                 )
                 uploaded += 1
             }
@@ -162,7 +170,7 @@ object DeltaCloudTransport {
                 })
             }
         }
-        CloudFilePublication.publish(context, root, publication, beforePublish, checkCanContinue)
+        CloudFilePublication.publish(context, root, publication, beforePublish, checkCanContinue, timings)
         // The worker may compact only after confirming the verified checkpoint is current.
         return Stats(uploaded, unchanged, if (usingFreshCheckpoint) 1 else 0, indexHash, retired)
     }

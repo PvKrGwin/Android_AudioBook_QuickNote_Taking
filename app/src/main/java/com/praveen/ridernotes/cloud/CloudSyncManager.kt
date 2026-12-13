@@ -94,7 +94,8 @@ object CloudSyncManager {
         val secondaryUpload: DestinationStatus = DestinationStatus(
             DestinationSyncState.NOT_CONFIGURED,
             "Not configured"
-        )
+        ),
+        val lastUploadTiming: String? = null
     )
 
     fun destinationUri(
@@ -121,12 +122,9 @@ object CloudSyncManager {
         val secondaryUri = destinationUri(context, Destination.SECONDARY)
         val selectedMode = mode(context)
         val online = isNetworkReady(context, selectedMode)
-        val name = uri?.takeIf { online }?.let {
-            runCatching { DocumentFile.fromTreeUri(context, it)?.name }.getOrNull()
-        }
-        val secondaryName = secondaryUri?.takeIf { online }?.let {
-            runCatching { DocumentFile.fromTreeUri(context, it)?.name }.getOrNull()
-        }
+        // Status is read on every UI preference refresh. Never call a cloud provider here.
+        val name = cachedDestinationName(context, Destination.PRIMARY, uri)
+        val secondaryName = cachedDestinationName(context, Destination.SECONDARY, secondaryUri)
         val dirty = SyncRevisionStore.syncRecommended(context)
         val prefs = preferences(context)
         val uploadPause = prefs.getString(KEY_UPLOAD_PAUSE, null)
@@ -186,9 +184,54 @@ object CloudSyncManager {
             cloudRevision = SyncRevisionStore.cloudRevisionForDisplay(context),
             syncState = effectiveState,
             primaryUpload = primaryUpload,
-            secondaryUpload = secondaryUpload
+            secondaryUpload = secondaryUpload,
+            lastUploadTiming = prefs.getString(KEY_LAST_UPLOAD_TIMING, null)?.let { summary ->
+                ScopedUploadTiming(
+                    CloudUploadTimingScope(
+                        prefs.getString(KEY_TIMING_PRIMARY_URI, null),
+                        prefs.getString(KEY_TIMING_SECONDARY_URI, null)
+                    ), summary
+                ).visibleFor(CloudUploadTimingScope(uri?.toString(), secondaryUri?.toString()))
+            }
         )
     }
+
+    private fun cachedDestinationName(context: Context, destination: Destination, uri: Uri?): String? {
+        val prefs = preferences(context)
+        return prefs.getString(destinationNameKey(destination), null)
+            .takeIf { uri != null && prefs.getString(destinationNameUriKey(destination), null) == uri.toString() }
+    }
+
+    /** Called only by cloud workers after opening the folder, not by status/UI readers. */
+    internal fun rememberDestinationName(context: Context, uri: Uri, name: String?) {
+        if (name.isNullOrBlank()) return
+        configuredDestinations(context).filter { it.second == uri }.forEach { (destination, _) ->
+            if (cachedDestinationName(context, destination, uri) != name) {
+                preferences(context).edit().putString(destinationNameKey(destination), name)
+                    .putString(destinationNameUriKey(destination), uri.toString()).apply()
+            }
+        }
+    }
+
+    @Synchronized
+    internal fun recordUploadTiming(context: Context, id: UUID, scope: CloudUploadTimingScope, summary: String) {
+        // A failed attempt can clear its manual-upload preference while still owning
+        // the worker slot. Keep its useful timings, but never cross a folder change.
+        if (runningManualUpload != id || uploadTimingScope(context) != scope) return
+        preferences(context).edit()
+            .putString(KEY_LAST_UPLOAD_TIMING, summary)
+            .putString(KEY_TIMING_PRIMARY_URI, scope.primaryUri)
+            .putString(KEY_TIMING_SECONDARY_URI, scope.secondaryUri)
+            .apply()
+    }
+
+    internal fun uploadTimingScope(context: Context) = CloudUploadTimingScope(
+        destinationUri(context)?.toString(), destinationUri(context, Destination.SECONDARY)?.toString()
+    )
+
+    internal fun queuedUploadDelayMs(context: Context): Long =
+        preferences(context).getLong(KEY_MANUAL_UPLOAD_QUEUED_AT, 0L).takeIf { it > 0L }
+            ?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) } ?: 0L
 
     fun setDestinationWebUrl(
         context: Context,
@@ -214,6 +257,15 @@ object CloudSyncManager {
         if (previous != uri) cancelManualUpload(context)
         preferences(context).edit()
             .putString(treeUriKey(destination), uri.toString())
+            .apply {
+                if (previous != uri) {
+                    remove(destinationNameKey(destination))
+                    remove(destinationNameUriKey(destination))
+                    remove(KEY_LAST_UPLOAD_TIMING)
+                    remove(KEY_TIMING_PRIMARY_URI)
+                    remove(KEY_TIMING_SECONDARY_URI)
+                }
+            }
             .putString(
                 KEY_STATUS,
                 "${destination.label} selected — upload the baseline to finish setup"
@@ -253,6 +305,11 @@ object CloudSyncManager {
             .remove(destinationStateKey(destination))
             .remove(destinationMessageKey(destination))
             .remove(destinationUpdatedAtKey(destination))
+            .remove(destinationNameKey(destination))
+            .remove(destinationNameUriKey(destination))
+            .remove(KEY_LAST_UPLOAD_TIMING)
+            .remove(KEY_TIMING_PRIMARY_URI)
+            .remove(KEY_TIMING_SECONDARY_URI)
             .apply()
         if (destination == Destination.PRIMARY && previous != null) {
             SyncRevisionStore.clearRemoteReviewForDestinationChange(context)
@@ -797,6 +854,9 @@ object CloudSyncManager {
     private fun destinationUpdatedAtKey(destination: Destination): String =
         "destination_updated_at:${destination.key}"
 
+    private fun destinationNameKey(destination: Destination): String = "destination_name:${destination.key}"
+    private fun destinationNameUriKey(destination: Destination): String = "destination_name_uri:${destination.key}"
+
     private fun treeUriKey(destination: Destination): String = when (destination) {
         Destination.PRIMARY -> KEY_TREE_URI
         Destination.SECONDARY -> KEY_SECONDARY_TREE_URI
@@ -821,6 +881,9 @@ object CloudSyncManager {
     private const val KEY_SYNC_STATE_AT = "sync_state_at"
     private const val KEY_MANUAL_UPLOAD_ID = "manual_upload_id"
     private const val KEY_MANUAL_UPLOAD_QUEUED_AT = "manual_upload_queued_at"
+    private const val KEY_LAST_UPLOAD_TIMING = "last_upload_timing"
+    private const val KEY_TIMING_PRIMARY_URI = "last_upload_timing_primary_uri"
+    private const val KEY_TIMING_SECONDARY_URI = "last_upload_timing_secondary_uri"
     private const val KEY_UPLOAD_PAUSE = "upload_pause"
     private const val KEY_QUOTA_RETRY_AT = "quota_retry_at"
     private const val KEY_QUOTA_FAILURES = "quota_retry_failures"

@@ -27,24 +27,49 @@ light sweep highlight it while recording is active and the app is resumed;
 preparing, saving, background and disabled-animation states do not run the glow.
 The manual emergency Stop callback and existing tactile/star feedback remain.
 
-## Six-minute hands-free recording limit
+## Recording silence and six-minute continuation
 
-Each hands-free recording has a fixed six-minute limit measured from successful
-microphone startup using elapsed time. The limit covers both individual and
-media-linked hands-free notes. Wake calls, command retries, suspension prompts
-and returning to the app do not restart or remove it. The timer belongs to the
-recording, independently of the two-hour idle-listening session.
+Hands-free notes save and end after **15 seconds without detected speech**.
+This applies to individual and media-linked hands-free recordings. The silence
+check uses the bundled Silero voice-activity model on the existing 16 kHz PCM
+stream. It does not open a second microphone or send audio to a server. Sustained
+speech confidence resets the timer; isolated confidence spikes do not.
 
-At the deadline, the normal stop-and-save flow ends capture before announcing
-**“Six-minute recording limit reached”** and **“Recording ended.”** This avoids
-extending capture while the announcements play. The usual storage/failure
-feedback takes priority when applicable. A linked note follows its normal
-media-resume behavior after completion; an individual note simply finishes.
+The model classifies speech activity, not speaker identity. Ordinary non-speech
+noise is less likely to keep a note open, but nearby people, television speech,
+music vocals and difficult acoustic conditions can still affect the result.
+This feature does not remove noise from the saved audio or identify the user's
+voice separately from another speaker. If speech detection cannot initialize or
+fails, automatic silence stopping is disabled for that note and diagnostics show
+the problem; the normal recording deadline and manual Stop remain available.
+
+App prompts, their acoustic tails and active command/continuation windows suspend
+the silence check. Returning to ordinary recording gives a fresh 15-second grace
+period. When silence ends a note, the normal save flow stops the microphone first,
+then announces **“No speech detected”** and **“Recording ended.”**
+
+Each hands-free recording initially has a six-minute elapsed-time deadline from
+successful microphone startup. At **5 minutes 30 seconds**, the app requests a
+continuation check, waiting for any current wake/Back command stage to finish
+before it says
+**“Recording is about to end. To continue recording, say yes after the beep.”**
+A beep follows the question. A clear Yes before the current deadline renews the
+timer for six minutes from the accepted answer and plays **“Recording continues.”**
+No additional wake phrase is required for this answer.
+
+An unclear answer uses the existing repeat prompt and reopens only the remaining
+time before the same deadline. Noise, retries and the question itself do not
+extend the deadline. No/Stop ends the note; without an accepted Yes by six minutes,
+the normal stop-and-save flow ends capture and announces **“Recording ended.”**
+The usual storage/failure feedback takes priority when applicable. A linked note
+follows its normal media-resume behavior after completion; an individual note
+simply finishes.
 
 The deadline callback carries the exact recording lease. Stop, failure and
 cleanup cancel it, and an older timer cannot stop a replacement recording.
-Existing Bluetooth/manual recording timers and topic recording behavior are
-unchanged.
+The recording timers are independent of the two-hour idle-listening session and
+remain active after app entry. Bluetooth/manual and topic recording retain their
+own timer behavior.
 
 ## Automatic session exit
 
@@ -88,8 +113,8 @@ stays paused through speech and an 80 ms acoustic tail. Timers from an older
 window, an accepted command, manual cancellation, session exit, another owner,
 wake-cue setup or an inline-Back shortcut cannot claim this announcement. It
 uses the existing route-aware spoken feedback, with media held/restored as
-appropriate. The new bundled Alba-voice clip is about 1.49 seconds and measures
--17.03 LUFS, matching the other normalized announcements; it uses no runtime TTS.
+appropriate. The bundled Alba-voice clip is about 1.49 seconds and follows the
+spoken-prompt loudness profile below; it uses no runtime TTS.
 
 Idle hands-free listening feeds microphone audio to the local keyword spotter,
 with bounded audio buffering for the short Back shortcut. The full command
@@ -103,7 +128,8 @@ This still uses power: `HandsFreeMicrophone` continuously captures 16 kHz mono
 audio, the keyword model runs on the CPU with one inference thread, and the
 selected Bluetooth route or enabled echo cancellation/noise suppression can
 remain active. No explicit app wake lock is held for idle hands-free capture.
-An actual recording adds capture/file writing and a partial wake lock. Its
+An actual recording adds capture/file writing and a partial wake lock. A hands-free
+recording also runs the small, local speech-activity model on that same stream. Its
 bounded fallback may check isolated short utterances for a fully addressed
 ending command even if local keyword matching missed the wake. That is separate
 from idle wake listening; it is not continuous transcription of all dictation.
@@ -269,9 +295,9 @@ pausing media apps that do not duck for transient announcements. Other cues keep
 their existing temporary pause and same-item restoration behavior. An explicit
 Pause still cancels any older pending automatic resume.
 
-All 29 spoken prompts, including **media note taking mode started**, Playing,
+All 32 spoken prompts, including **media note taking mode started**, Playing,
 Pause, Back, recording status, retry, battery/storage warnings and the new
-**How many seconds?** question, now target -14.01 LUFS. The existing prompts
+**How many seconds?** and recording-continuation prompts, target -14.01 LUFS. The existing prompts
 gain 2.95–4.00 LU over the previous assets. A 70 Hz high-pass filter removes low
 rumble and a gentle 2 dB presence lift at 2.8 kHz emphasizes speech clarity.
 Oversampled peak limiting keeps headroom. Measured outputs range from -14.05 to
