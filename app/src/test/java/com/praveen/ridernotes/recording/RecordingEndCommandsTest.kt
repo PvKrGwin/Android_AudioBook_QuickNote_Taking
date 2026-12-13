@@ -94,4 +94,47 @@ class RecordingEndCommandsTest {
             assertEquals(command, recordingCommandForMediaContext(command, linkedMedia = true))
         }
     }
+
+    @Test fun spokenAmountAliasesStillRequireTheCurrentRecordingCommandGeneration() {
+        for ((amount, seconds) in mapOf("twenny" to 20, "plenty" to 20, "twin tea" to 20,
+            "thir tee" to 30, "thirsty" to 30, "dirty" to 30, "for tea" to 40,
+            "forest" to 40, "forrest" to 40, "fitty" to 50, "six tea" to 60)) {
+            val expected = VoiceCommand.Rewind(seconds)
+            assertEquals(expected, recordingEndCommandFromTranscript("Back $amount", 7L, 7L))
+            assertNull(recordingEndCommandFromTranscript("Back $amount"))
+            assertNull(recordingEndCommandFromTranscript("Back $amount", 7L, 8L))
+            assertEquals(expected, recordingEndCommandFromTranscript(amount, 7L, 7L, awaitingRewindDuration = true))
+            assertNull(recordingEndCommandFromTranscript(amount, 7L, 8L, awaitingRewindDuration = true))
+            assertNull(recordingEndCommandFromTranscript(amount, null, 7L, awaitingRewindDuration = true))
+            assertNull(recordingEndCommandFromTranscript(amount, 7L, 7L))
+            for (wake in listOf("Chit-Chat Notes", "Tik-Tik Nuts", "Panda Nodes", "Hey Notes")) {
+                assertEquals(expected, recordingEndCommandFromTranscript("$wake Back $amount"))
+                assertNull(recordingEndCommandFromTranscript("$wake Back $amount", 7L, 8L, awaitingRewindDuration = true))
+            }
+        }
+        for (text in listOf("13", "four teen", "fifteen", "six teen", "for tea and play", "six tee tomorrow",
+            "the forest", "very thirsty", "plenty of time", "dirty road", "forest road")) {
+            assertNull(text, recordingEndCommandFromTranscript(text, 7L, 7L, awaitingRewindDuration = true))
+            assertNull(text, recordingEndCommandFromTranscript("Back $text", 7L, 7L))
+        }
+    }
+
+    @Test fun exitAliasesKeepExitIntentAndCannotUseAnOldRecordingWindow() {
+        for (alias in listOf("ex it", "eggs it", "egg sit", "eggsit", "exsit", "exist")) {
+            assertEquals(alias, VoiceCommand.ExitHandsFree, recordingEndCommandFromTranscript(alias, 7L, 7L))
+            assertEquals(alias, VoiceCommand.ExitHandsFree, recordingEndCommandFromTranscript(alias, 7L, 7L, awaitingRewindDuration = true))
+            assertNull(alias, recordingEndCommandFromTranscript(alias))
+            assertNull(alias, recordingEndCommandFromTranscript(alias, 7L, 8L))
+            assertNull(alias, recordingEndCommandFromTranscript(alias, 7L, 8L, awaitingRewindDuration = true))
+            assertNull(alias, recordingEndCommandFromTranscript(alias, null, 7L, awaitingRewindDuration = true))
+            for (wake in listOf("Chit-Chat Notes", "Tik-Tik Nuts", "Panda Nodes", "Hey Notes")) {
+                assertEquals(VoiceCommand.ExitHandsFree, recordingEndCommandFromTranscript("$wake $alias"))
+                assertNull(recordingEndCommandFromTranscript("$wake $alias", 7L, 8L, awaitingRewindDuration = true))
+            }
+        }
+        for (text in listOf("exists", "I exist", "eggs it and play", "Panda Notes exist now")) {
+            assertNull(text, recordingEndCommandFromTranscript(text, 7L, 7L))
+            assertNull(text, recordingEndCommandFromTranscript(text, 7L, 7L, awaitingRewindDuration = true))
+        }
+    }
 }

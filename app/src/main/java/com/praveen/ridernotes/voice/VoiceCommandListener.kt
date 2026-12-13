@@ -25,10 +25,21 @@ internal sealed interface VoiceCommand {
     companion object {
         private val separators = Regex("[\\p{P}\\s]+")
         private val signedNumber = Regex("(?:^|\\s)[+\\-−]\\s*\\d")
-        private val duration = Regex("(10|20|30|40|50|60|ten|twenty|thirty|forty|fifty|sixty)(?: ?(?:s|secs?|seconds?))?")
         private val spokenSeconds = mapOf(
-            "ten" to 10, "twenty" to 20, "thirty" to 30,
-            "forty" to 40, "fifty" to 50, "sixty" to 60
+            "ten" to 10,
+            "twenty" to 20, "twenny" to 20, "twentie" to 20, "twen tee" to 20, "twen tea" to 20,
+            "plenty" to 20, "twin tea" to 20, "twin tee" to 20,
+            "thirty" to 30, "thirtee" to 30, "thurty" to 30, "thir tee" to 30, "thir tea" to 30,
+            "thirsty" to 30, "dirty" to 30,
+            "forty" to 40, "fourty" to 40, "fortie" to 40, "four tea" to 40, "four tee" to 40,
+            "for tea" to 40, "for tee" to 40, "forest" to 40, "forrest" to 40,
+            "fifty" to 50, "fitty" to 50, "fiftie" to 50, "fiftee" to 50, "fif tea" to 50, "fif tee" to 50,
+            "sixty" to 60, "sixtie" to 60, "sixtee" to 60, "six tea" to 60, "six tee" to 60
+        )
+        // Literal whole-amount aliases are used only after Back/Rewind or in an
+        // armed amount window. Teen numbers and extra words must never be guessed.
+        private val duration = Regex(
+            "(10|20|30|40|50|60|${spokenSeconds.keys.joinToString("|") { Regex.escape(it) }})(?: ?(?:s|secs?|seconds?))?"
         )
 
         fun parse(phrase: String?): VoiceCommand? {
@@ -44,7 +55,7 @@ internal sealed interface VoiceCommand {
                 "record", "record a note", "record note" -> Record
                 "record a standalone note", "record a stand alone note" -> RecordStandalone
                 "stop", "stop recording", "end", "end recording" -> Stop
-                "exit" -> ExitHandsFree
+                "exit", "ex it", "eggs it", "egg sit", "eggsit", "exsit", "exist" -> ExitHandsFree
                 else -> parseRewindWords(words, "rewind") ?: parseRewindWords(words, "back")
             }
 

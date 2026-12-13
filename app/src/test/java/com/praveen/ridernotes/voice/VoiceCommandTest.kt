@@ -55,6 +55,91 @@ class VoiceCommandTest {
     }
 
     @Test
+    fun amountPronunciationAliasesRequireBackRewindOrAPendingNumberWindow() {
+        val amounts = mapOf(
+            20 to listOf("twenny", "twentie", "twen tee", "twen tea", "plenty", "twin tea", "twin tee"),
+            30 to listOf("thirtee", "thurty", "thir tee", "thir tea", "thirsty", "dirty"),
+            40 to listOf("fourty", "fortie", "four tea", "four tee", "for tea", "for tee", "forest", "forrest"),
+            50 to listOf("fitty", "fiftie", "fiftee", "fif tea", "fif tee"),
+            60 to listOf("sixtie", "sixtee", "six tea", "six tee")
+        )
+        val names = listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TickTic", "Tic Tick", "Panda", "Ponda", "Pound", "Pan", "Hey")
+        for ((seconds, aliases) in amounts) for (alias in aliases) {
+            val expected = VoiceCommand.Rewind(seconds)
+            for (unit in listOf("", " seconds", " second", " sec", "s")) {
+                val amount = "$alias$unit"
+                assertNull(amount, VoiceCommand.parse(amount))
+                assertNull(amount, VoiceCommand.parseAfterWake(amount))
+                assertEquals(amount, expected, VoiceCommand.parseRewindDuration(amount))
+                for (verb in listOf("Back", "Rewind")) {
+                    assertEquals("$verb $amount", expected, VoiceCommand.parseAfterWake("$verb $amount"))
+                    assertEquals("$verb $amount", expected, VoiceCommand.parseRewindDuration("$verb $amount"))
+                }
+                for (name in names) {
+                    assertEquals("$name Back $amount", expected, VoiceCommand.parse("$name Back $amount"))
+                    for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
+                        assertEquals("$name $note Back $amount", expected, VoiceCommand.parse("$name $note Back $amount"))
+                        assertEquals("$name $note Rewind $amount", expected, VoiceCommand.parse("$name $note Rewind $amount"))
+                        assertNull("$name $note $amount", VoiceCommand.parse("$name $note $amount"))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun amountAliasesNeverTurnTeenNumbersExtraWordsOrSignedAmountsIntoTens() {
+        for (amount in listOf(
+            "13", "thirteen", "thir teen", "14", "fourteen", "four teen", "for teen",
+            "15", "fifteen", "fif teen", "16", "sixteen", "six teen",
+            "thir tin", "fif tin", "six tin", "-20", "+30", "−40",
+            "twenny five", "thir tea five", "four tea and play", "for tea tomorrow",
+            "fif tea minutes", "six tea seconds please", "twenty 30", "six tee seconds seconds",
+            "very thirsty", "the forest", "forest trail", "thirsty for tea",
+            "plenty of time", "dirty road", "forest road", "forrest road"
+        )) {
+            assertNull(amount, VoiceCommand.parseRewindDuration(amount))
+            for (verb in listOf("Back", "Rewind")) {
+                assertNull("$verb $amount", VoiceCommand.parseAfterWake("$verb $amount"))
+                assertNull("Panda Notes $verb $amount", VoiceCommand.parse("Panda Notes $verb $amount"))
+            }
+            assertNull("Panda Back $amount", VoiceCommand.parseShortBack("Panda Back $amount"))
+        }
+        for (seconds in 10..60 step 10) {
+            assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parseRewindDuration("$seconds"))
+            assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parseAfterWake("Back $seconds"))
+        }
+    }
+
+    @Test
+    fun exitPronunciationAliasesStayExactAndRequireWakeAuthorization() {
+        val aliases = listOf("Ex it", "Eggs it", "Egg sit", "Eggsit", "Exsit", "Exist")
+        for (alias in aliases) {
+            assertNull(alias, VoiceCommand.parse(alias))
+            assertNull(alias, VoiceCommand.parseShortBack(alias))
+            assertEquals(alias, VoiceCommand.ExitHandsFree, VoiceCommand.parseAfterWake(alias))
+            assertEquals(alias, VoiceCommand.ExitHandsFree, VoiceCommand.parseRewindDuration(alias))
+            for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TickTic", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
+                assertNull("$name $alias", VoiceCommand.parseAfterWake("$name $alias"))
+                for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
+                    val phrase = "$name $note $alias"
+                    assertEquals(phrase, VoiceCommand.ExitHandsFree, VoiceCommand.parse(phrase))
+                    assertEquals(phrase, VoiceCommand.ExitHandsFree, VoiceCommand.parseRewindDuration(phrase))
+                }
+            }
+        }
+        for (phrase in listOf(
+            "exists", "existing", "existence", "exited", "eggs", "it exists", "I exist",
+            "eggs it tomorrow", "egg sit down", "ex it and play", "exist now",
+            "Panda Notes eggs", "Panda Notes exist and record", "Ganesha Notes ex it"
+        )) {
+            assertNull(phrase, VoiceCommand.parse(phrase))
+            assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+            assertNull(phrase, VoiceCommand.parseRewindDuration(phrase))
+        }
+    }
+
+    @Test
     fun pausePronunciationAliasesRequireAWakeAndTheirWholeUtterance() {
         for (alias in listOf("Pause", "Bus", "Bose", "Boss", "Browse", "Puss")) {
             assertNull(alias, VoiceCommand.parse(alias))

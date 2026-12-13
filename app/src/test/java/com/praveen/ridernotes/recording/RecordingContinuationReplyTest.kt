@@ -23,7 +23,24 @@ class RecordingContinuationReplyTest {
         for (text in listOf("Exit", " EXIT! ", "Panda Notes Exit", "Tik-Tik Nodes Exit", "Hey Nuts Exit", "Chit-Chat Notes Exit")) {
             assertEquals(text, RecordingContinuationReply.EXIT, parseRecordingContinuationReply(text))
         }
+        for (alias in listOf("ex it", "eggs it", "egg sit", "eggsit", "exsit", "exist")) {
+            for (prefix in listOf("", "Panda Notes ", "Hey Nuts ")) {
+                val reply = prefix + alias
+                assertEquals(reply, RecordingContinuationReply.EXIT, parseRecordingContinuationReply(reply))
+            }
+        }
         for (text in listOf("exiting", "do not exit", "the exit is ahead", "exit yes", "yes exit")) {
+            assertEquals(text, RecordingContinuationReply.UNCLEAR, parseRecordingContinuationReply(text))
+        }
+    }
+
+    @Test fun amountAliasesAndOrdinaryPhrasesCannotAnswerTheContinuationQuestion() {
+        for (text in listOf(
+            "plenty", "twin tea", "thirsty", "dirty", "forest", "forrest", "fitty", "six tea",
+            "thirsty seconds", "forest seconds", "Back thirsty", "Panda Back forest",
+            "Panda Notes Rewind forest", "I am thirsty", "the forest road", "I exist",
+            "it exists", "eggs it tomorrow", "yes I am thirsty", "yes exit", "no exit"
+        )) {
             assertEquals(text, RecordingContinuationReply.UNCLEAR, parseRecordingContinuationReply(text))
         }
     }

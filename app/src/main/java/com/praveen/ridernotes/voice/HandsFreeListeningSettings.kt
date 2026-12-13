@@ -101,6 +101,8 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("For rewind, say “Panda Back” or say “Back” after the wake beep. The app asks “How many seconds?” Then say 10, 20, 30, 40, 50 or 60 within 15 seconds, without another wake phrase. Silence suspends the command without rewinding.",
                     style = MaterialTheme.typography.bodySmall)
+                Text("Say the normal number or Exit; the app accepts recognition variants for these commands. Number variants only work in a Back/Rewind command or when answering its number question.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text("During ordinary listening, the number stage gets its own one repeat prompt. Its question and answer still share the original 60-second wake limit, so less than 15 seconds may remain. Say Exit instead of a number to cancel Back and end hands-free.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("You can also say “Panda Back 20” or, after the wake beep, “Back 20” as one phrase. The shortcut works with Chit-Chat, Tik-Tik and Hey too. The word “seconds” is optional.",

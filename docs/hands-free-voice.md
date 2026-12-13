@@ -311,8 +311,31 @@ Supported amounts remain 10, 20, 30, 40, 50 and 60 seconds. Digits and their
 spoken number words are accepted; the word seconds is optional. The usual full
 addresses also accept Back, including Panda Nodes Back 20 and Tik-Tik Nuts
 Back 20. Existing addressed Rewind commands continue to work. A number on its
-own is accepted only in the pending-duration stage. The app holds the same input
-reservation through the spoken question and opens a window of up to 15 seconds
+own is accepted only in the pending-duration stage.
+
+Speak the normal number or **Exit**. The parser also accepts these deliberate
+transcription tolerances; there is no need to change your pronunciation:
+
+| Intended amount or command | Accepted alternative recognized text |
+| --- | --- |
+| Twenty / 20 | `twenny`, `twentie`, `twen tee`, `twen tea`, `plenty`, `twin tea`, `twin tee` |
+| Thirty / 30 | `thirtee`, `thurty`, `thir tee`, `thir tea`, `thirsty`, `dirty` |
+| Forty / 40 | `fourty`, `fortie`, `four tea`, `four tee`, `for tea`, `for tee`, `forest`, `forrest` |
+| Fifty / 50 | `fitty`, `fiftie`, `fiftee`, `fif tea`, `fif tee` |
+| Sixty / 60 | `sixtie`, `sixtee`, `six tea`, `six tee` |
+| Exit | `ex it`, `eggs it`, `egg sit`, `eggsit`, `exsit`, `exist` |
+
+Number variants match only a complete Back/Rewind amount or the answer to its
+pending number question, with optional seconds. They do not act as standalone
+ambient commands. Extra words such as `plenty of time`, `dirty road` or
+`forest road` are rejected. Recognized `13`, `14`, `15`, `16` and their spelled-out forms
+remain distinct from 30, 40, 50 and 60 and are rejected as unsupported amounts.
+Exit variants must be a complete addressed command or an answer in an open
+command window; longer phrases such as `I exist` do not count. For idle
+hands-free, keep the wake phrase, beep, then Exit sequence described above.
+
+The app holds the same input reservation through the spoken question and opens
+a window of up to 15 seconds
 after the prompt and its acoustic tail. Say the number without repeating the
 wake phrase. During ordinary listening, this accepted number stage gets one
 spoken unclear retry of its own, even if the command stage already used a retry.
