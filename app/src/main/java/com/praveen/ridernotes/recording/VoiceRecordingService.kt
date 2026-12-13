@@ -82,6 +82,7 @@ class VoiceRecordingService : Service() {
     private var recordingFlowRequestedAtElapsedMs = 0L
     private var recordingLease: ControlLease? = null
     private var recordingEndCommand: VoiceCommand? = null
+    private val recordingExitRequest = RecordingExitRequest()
     private var recordingEndCommandCanControlMedia = false
     private var recordedNotePlaybackLease: ControlLease? = null
     private val startCancellation = RecordingStartCancellation()
@@ -569,6 +570,11 @@ class VoiceRecordingService : Service() {
     private fun handleHandsFreeCommand(command: VoiceCommand, lease: ControlLease) {
         if (handsFreeCommandLease != lease || !ControlOwnership.isCurrent(lease)) return
         when (command) {
+            VoiceCommand.ExitHandsFree -> {
+                HandsFreeSession.updateMessage("Ending hands-free listening…")
+                updateNotification("Ending hands-free listening…")
+                announceHandsFreeCue(VoiceCommandFeedback.Cue.SESSION_CLOSE, lease, endSessionAfterCue = true)
+            }
             VoiceCommand.Record, VoiceCommand.RecordStandalone -> {
                 val refusal = runCatching {
                     RecordingController.prepareHandsFreeRecording(this,
@@ -640,10 +646,21 @@ class VoiceRecordingService : Service() {
         cue: VoiceCommandFeedback.Cue,
         lease: ControlLease,
         retryCapture: HandsFreeCommandCapture? = null,
-        retryPrompt: HandsFreeCommandTurn.Prompt? = null
+        retryPrompt: HandsFreeCommandTurn.Prompt? = null,
+        endSessionAfterCue: Boolean = false
     ) {
+        val expectedStartedAt = handsFreeStartedAt
         fun completeCue() {
             if (handsFreeCommandLease != lease) return
+            if (endSessionAfterCue) {
+                // Keep input reserved until the closing cue finishes. A late cue
+                // cannot end a different session or return this one to listening.
+                if (ControlOwnership.isCurrent(lease) &&
+                    HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) {
+                    endHandsFreeListening(HANDS_FREE_EXIT_MESSAGE)
+                } else finishHandsFreeCommand(lease)
+                return
+            }
             if (retryCapture != null && retryPrompt != null) {
                 // Multiple stages deliberately share a lease. An old callback
                 // must neither reopen input nor release a newer same-lease step.
@@ -796,6 +813,7 @@ class VoiceRecordingService : Service() {
     private fun startRecordingFlow(lease: ControlLease, topic: Boolean, useVoiceControl: Boolean, assistantSessionId: String?) {
         if (!isCurrentRecording(lease) || recordingFlowRequestedAtElapsedMs != 0L || stopping) return
         bindRecordingCallbacks(lease)
+        recordingExitRequest.bind(lease)
         topicOnly = topic
         voiceControlled = useVoiceControl && !topic
         recordingEndCommand = null
@@ -1007,8 +1025,12 @@ class VoiceRecordingService : Service() {
         }
         fun requestVoiceStop(source: String, words: String, command: VoiceCommand = VoiceCommand.Stop) {
             if (command != VoiceCommand.Stop && command != VoiceCommand.Pause &&
-                command != VoiceCommand.Play && command !is VoiceCommand.Rewind) return
+                command != VoiceCommand.Play && command != VoiceCommand.ExitHandsFree &&
+                command !is VoiceCommand.Rewind) return
             if (!stopRequested.compareAndSet(false, true)) return
+            // Claim Exit before posting. A recording-limit callback already in
+            // the main queue may save first, but must still end this session.
+            if (command == VoiceCommand.ExitHandsFree) recordingExitRequest.request(lease)
             handler.post {
                 if (lease.owner == ControlOwner.HANDS_FREE && isCurrentRecording(lease) &&
                     voiceStopDetector === detector && recordingStarted && !stopping) {
@@ -1127,7 +1149,11 @@ class VoiceRecordingService : Service() {
                                         handsFreeRecordingLimit.continueAfterYes(previousDeadline, lease, event.acceptedAtMs)
                                     } else null
                                     fallback?.discardForTimeout()
-                                    if (event.reply == RecordingContinuationReply.NO) {
+                                    if (event.reply == RecordingContinuationReply.EXIT) {
+                                        recordingExitRequest.request(lease)
+                                    }
+                                    if (event.reply == RecordingContinuationReply.NO ||
+                                        event.reply == RecordingContinuationReply.EXIT) {
                                         stopRequested.set(true)
                                         detectorFinished.set(true)
                                     }
@@ -1156,6 +1182,11 @@ class VoiceRecordingService : Service() {
                                             RecordingContinuationReply.NO -> stopAndSave(
                                                 HANDS_FREE_RECORDING_DECLINED_REASON,
                                                 deferMediaResume = recordingMediaResumeMustWaitForCall(), expectedLease = lease)
+                                            RecordingContinuationReply.EXIT -> {
+                                                recordingEndCommand = VoiceCommand.ExitHandsFree
+                                                stopAndSave("voice command",
+                                                    deferMediaResume = recordingMediaResumeMustWaitForCall(), expectedLease = lease)
+                                            }
                                             RecordingContinuationReply.UNCLEAR -> {
                                                 fun currentRetry(): Boolean = isCurrentRecording(lease) &&
                                                     voiceStopDetector === detector && recordingStarted && !stopping &&
@@ -1811,7 +1842,10 @@ class VoiceRecordingService : Service() {
         stopCompletionStarted = true
         announcement.play(RecordingAnnouncement.Cue.ENDED) {
             if (!isCurrentRecording(lease)) return@play
-            if (assistantSessionToClose == null) {
+            if (assistantSessionToClose == null ||
+                recordingExitRequest.commandFor(lease, recordingEndCommand) == VoiceCommand.ExitHandsFree) {
+                // Exit owns the one closing cue after the saved-note announcement.
+                if (assistantSessionToClose != null) completedAssistantVoiceSessionId = assistantSessionToClose
                 finishStopAfterAnnouncement(lease)
             } else {
                 announcement.playResource(R.raw.cue_voice_session_close) {
@@ -1825,6 +1859,16 @@ class VoiceRecordingService : Service() {
 
     private fun finishStopAfterAnnouncement(lease: ControlLease) {
         if (!isCurrentRecording(lease)) return
+        if (recordingExitRequest.commandFor(lease, recordingEndCommand) == VoiceCommand.ExitHandsFree) {
+            // The normal save/error path has completed before reaching here.
+            // Disable wake resumption while retaining recording ownership through
+            // the closing cue and normal media restoration/cleanup.
+            finishHandsFreeSession(HANDS_FREE_EXIT_MESSAGE)
+            announcement.playResource(R.raw.cue_voice_session_close) {
+                if (isCurrentRecording(lease)) finishRecordedNote(lease)
+            }
+            return
+        }
         if (handsFreeRecording && handsFreeStartedAt != 0L &&
             (handsFreeBatteryStopPending || HandsFreeSession.batteryTooLow(this))
         ) {
@@ -1837,8 +1881,8 @@ class VoiceRecordingService : Service() {
 
     private fun finishRecordedNote(lease: ControlLease) {
         if (!isCurrentRecording(lease)) return
-        val command = recordingEndCommand
-        if (!topicOnly && command != null && command != VoiceCommand.Stop) {
+        val command = recordingExitRequest.commandFor(lease, recordingEndCommand)
+        if (!topicOnly && command != null && command != VoiceCommand.Stop && command != VoiceCommand.ExitHandsFree) {
             // Explicit media choices replace the recording's delayed automatic
             // resume. Consume that context even for standalone notes or a failed
             // save, so Pause can never be undone by an older resume callback.
@@ -1922,6 +1966,7 @@ class VoiceRecordingService : Service() {
         cancelRecordingDeadline()
         stopHandler.removeCallbacksAndMessages(null)
         releaseStopTone()
+        recordingLease?.let(recordingExitRequest::clear)
         recordingLease = null
         recordingEndCommand = null
         recordingEndCommandCanControlMedia = false
@@ -2201,6 +2246,7 @@ class VoiceRecordingService : Service() {
             }
         }
         if (ownedRecording != null) RecordingController.markStopped(this, ownedRecording)
+        recordingLease?.let(recordingExitRequest::clear)
         recordingLease = null
         publishCompletedAssistantSession()
         super.onDestroy()
@@ -2262,7 +2308,8 @@ class VoiceRecordingService : Service() {
         private const val MEDIA_PAUSE_WAIT_MS = 3_000L
         private const val HANDS_FREE_SAFETY_CHECK_MS = 10_000L
         private const val HANDS_FREE_HANDOFF_TIMEOUT_MS = 5_000L
-        private const val HANDS_FREE_BATTERY_MESSAGE = "Hands-free listening stopped. Battery is below 15%."
+        private const val HANDS_FREE_BATTERY_MESSAGE = "Hands-free listening stopped. Battery is below 15% and no charger is connected."
+        private const val HANDS_FREE_EXIT_MESSAGE = "Hands-free listening ended by voice."
     }
 }
 

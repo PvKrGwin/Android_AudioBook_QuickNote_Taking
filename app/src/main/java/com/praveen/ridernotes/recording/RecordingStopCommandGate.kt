@@ -8,7 +8,7 @@ import com.praveen.ridernotes.voice.VoiceCommand
  * are excluded, and every callback belongs to one bounded wake generation.
  */
 internal class RecordingStopCommandGate {
-    enum class Keyword { WAKE, ADDRESSED_STOP, BARE_STOP }
+    enum class Keyword { WAKE, ADDRESSED_STOP, BARE_STOP, ADDRESSED_EXIT, BARE_EXIT }
     enum class Phase {
         WAITING_WAKE, WAITING_CUE, CUE_PLAYING, COMMAND_WINDOW, SUSPENSION_CUE,
         CONTINUATION_CUE, CONTINUATION_WINDOW, CONTINUED_CUE, STOPPED, CLOSED
@@ -94,7 +94,15 @@ internal class RecordingStopCommandGate {
     }
 
     fun match(keyword: Keyword, words: String, nowMs: Long): Event? {
-        if (!acceptsAudio(nowMs) || awaitingContinuation) return null
+        if (!acceptsAudio(nowMs)) return null
+        val exit = keyword == Keyword.ADDRESSED_EXIT || keyword == Keyword.BARE_EXIT
+        if (awaitingContinuation) {
+            // The announced Yes/No question also arms Exit, but its cue, tail
+            // and original answer deadline still exclude every keyword.
+            if (!exit) return null
+            val expected = bareCommandGeneration(nowMs) ?: return null
+            return acceptContinuationReply(RecordingContinuationReply.EXIT, words, expected, nowMs)
+        }
         if (keyword == Keyword.WAKE) {
             // Another recognition of the same address cannot restart an armed
             // interaction, postpone its deadline, or request another cue.
@@ -107,10 +115,11 @@ internal class RecordingStopCommandGate {
             quietSamples = 0
             return Event.WakeDetected(generation, words)
         }
-        if (keyword == Keyword.ADDRESSED_STOP || phase == Phase.WAITING_CUE ||
+        if (keyword == Keyword.ADDRESSED_STOP || keyword == Keyword.ADDRESSED_EXIT || phase == Phase.WAITING_CUE ||
             phase == Phase.COMMAND_WINDOW) {
             phase = Phase.STOPPED
-            return Event.Stop(words)
+            awaitingRewindDuration = false
+            return Event.Stop(words, if (exit) VoiceCommand.ExitHandsFree else VoiceCommand.Stop)
         }
         return null
     }
@@ -123,10 +132,12 @@ internal class RecordingStopCommandGate {
         nowMs: Long
     ): Event? {
         if (phase != Phase.COMMAND_WINDOW || bareCommandGeneration(nowMs) != expectedGeneration) return null
-        if (awaitingRewindDuration && command !is VoiceCommand.Rewind && command != VoiceCommand.Stop) return null
+        if (awaitingRewindDuration && command !is VoiceCommand.Rewind &&
+            command != VoiceCommand.Stop && command != VoiceCommand.ExitHandsFree) return null
         if (command == VoiceCommand.RequestRewindDuration) return requestRewindDuration(words, nowMs)
         if (!isRecordingEndCommand(command)) return null
         phase = Phase.STOPPED
+        awaitingRewindDuration = false
         return Event.Stop(words, command, "Local command decoder")
     }
 
@@ -176,7 +187,7 @@ internal class RecordingStopCommandGate {
         generation++
         phase = when (reply) {
             RecordingContinuationReply.YES -> Phase.CONTINUED_CUE
-            RecordingContinuationReply.NO -> Phase.STOPPED
+            RecordingContinuationReply.NO, RecordingContinuationReply.EXIT -> Phase.STOPPED
             RecordingContinuationReply.UNCLEAR -> Phase.CONTINUATION_CUE
         }
         cueAtMs = nowMs

@@ -136,7 +136,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             "NOTES" to "▁NOT ES", "NODES" to "▁NO DE S", "NOTS" to "▁NOT S",
             "NUTS" to "▁ N U T S", "NOTE" to "▁NOT E",
             "RECORD" to "▁RE C OR D", "RECORDING" to "▁RE C OR D ING",
-            "STOP" to "▁ST O P", "END" to "▁EN D", "PAUSE" to "▁PA U SE",
+            "STOP" to "▁ST O P", "END" to "▁EN D", "EXIT" to "▁EX IT", "PAUSE" to "▁PA U SE",
             "BUS" to "▁BU S", "BOSE" to "▁BO SE", "BOSS" to "▁BO S S",
             "BROWSE" to "▁B ROW SE", "PUSS" to "▁P US S",
             "WAIT" to "▁WA IT", "WEIGHT" to "▁WE IGHT", "WAY" to "▁WAY",
@@ -225,6 +225,9 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         val end = canonical.getValue("END")
         val recording = canonical.getValue("RECORDING")
         val rewind = canonical.getValue("REWIND")
+        // EXIT's SentencePiece path was verified from the same pinned bpe.model.
+        // As with Stop/End, use one suffix path to bound recording's live grammar.
+        val exitPaths = encodings("EXIT", limit = 1)
         // Back is only a wake/intent tag. Capture the complete utterance before
         // deciding whether it includes a duration or needs the number follow-up.
         val wakeLines = families.flatMap { family ->
@@ -236,7 +239,13 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                 lines(word, "${family.stem}_notes_stop", familyPrefixes.getValue(family.stem))
             }
         }.distinct()
+        val exitLines = families.flatMap { family ->
+            exitPaths.flatMap { word ->
+                lines(word, "${family.stem}_notes_exit", familyPrefixes.getValue(family.stem))
+            }
+        }.distinct()
         check(wakeLines.size <= 320 && stopLines.size <= 560) { "Wake grammar exceeded its bounded path budget" }
+        check(exitLines.size <= 280) { "Addressed Exit grammar exceeded its bounded path budget" }
         // Check the preferred full-phrase paths independently of the alternative
         // search. Every family/spelling must keep every Notes tolerance and addressed Stop.
         for (family in families) for (nameWords in family.nameVariants) {
@@ -247,10 +256,16 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                 check("$address @${family.stem}_wake" in wakeLines) { "Missing canonical wake path: $address" }
                 check("$address $stop @${family.stem}_notes_stop" in stopLines) { "Missing addressed Stop: $address" }
                 check("$address $end @${family.stem}_notes_stop" in stopLines) { "Missing addressed End: $address" }
+                for (exit in exitPaths) check("$address $exit @${family.stem}_notes_exit" in exitLines) {
+                    "Missing addressed Exit: $address"
+                }
             }
         }
         check(stopLines.none { it.substringBeforeLast(" @") in listOf(stop, end) }) {
             "Addressed Stop/End paths must retain their wake prefix"
+        }
+        check(exitLines.none { it.substringBeforeLast(" @") in exitPaths }) {
+            "Addressed Exit paths must retain their wake prefix"
         }
         // The recording-specific gate ignores the bare-command label until a
         // full wake phrase is accepted. Keep wake, cue and Stop on the same PCM
@@ -260,8 +275,9 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         }
         val recordingCommandLines = listOf(stop, "$stop $recording", end, "$end $recording")
             .map { "$it @recording_stop_command" }
-        val recordingLines = (stopLines + recordingWakeLines + recordingCommandLines).distinct()
-        check(recordingLines.size <= 850) { "Recording wake/Stop grammar exceeded its bounded path budget" }
+        val recordingExitLines = exitPaths.map { "$it @recording_exit_command" }
+        val recordingLines = (stopLines + exitLines + recordingWakeLines + recordingCommandLines + recordingExitLines).distinct()
+        check(recordingLines.size <= 1140) { "Recording wake/Stop/Exit grammar exceeded its bounded path budget" }
         write("chit_chat_wake.txt", wakeLines)
         write("chit_chat_stop.txt", recordingLines)
         val backPrefixes = (prefixes + shortPrefixes).distinct()
@@ -273,6 +289,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             "WAIT" to "pause", "WEIGHT" to "pause", "WAY" to "pause", "EIGHT" to "pause", "ATE" to "pause",
             "PLAY" to "play", "CLAY" to "play", "PRAY" to "play", "PREY" to "play", "REPLAY" to "reject"
         )) commandLines.addAll(lines(canonical.getValue(word), label))
+        for (exit in exitPaths) commandLines.addAll(lines(exit, "exit"))
         for ((duration, word) in listOf(10 to "TEN", 20 to "TWENTY", 30 to "THIRTY",
             40 to "FORTY", 50 to "FIFTY", 60 to "SIXTY", 15 to "FIFTEEN")) {
             val label = if (duration == 15) "reject" else "rewind_$duration"
@@ -286,7 +303,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         write("chit_chat_commands.txt", commandLines)
         println("Rider Notes: generated ${prefixes.size} addressed keyword paths across ${families.size} wake families")
         println("Rider Notes: generated ${shortPrefixes.size} short Back wake paths; ${wakeLines.size} wake paths total")
-        println("Rider Notes: generated ${stopLines.size} addressed Stop/End paths; ${recordingLines.size} gated recording paths total")
+        println("Rider Notes: generated ${stopLines.size} addressed Stop/End paths, ${exitLines.size} addressed Exit paths; ${recordingLines.size} gated recording paths total")
     }
 }
 

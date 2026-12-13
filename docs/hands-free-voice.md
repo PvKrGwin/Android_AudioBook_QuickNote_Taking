@@ -65,6 +65,8 @@ deadline. Neither another wake phrase nor a duplicate question request restarts
 this stage. Noise, retries and the question itself do not extend the deadline.
 No/Stop ends the note; without an accepted Yes by six minutes, the normal
 stop-and-save flow ends capture and announces **“Recording ended.”**
+Exit is also accepted in this answer window without another wake phrase. It
+saves the note, plays the ended and closing confirmations, then ends hands-free.
 The usual storage/failure feedback takes priority when applicable. A linked note
 follows its normal media-resume behavior after completion; an individual note
 simply finishes.
@@ -84,18 +86,42 @@ Hands-free listening ends at the earlier of these events:
   Bluetooth/manual control do not restart the timer.
 - **Opening or returning to Rider Notes.** This includes returning from the
   launcher, recent apps or a link that brings the app to the foreground.
-- **A reported battery level below 15%.** Listening stops, or is refused when
-  starting below that level. Exactly 15% remains allowed.
+- **A reported battery level below 15% while unplugged.** Listening stops, or is
+  refused when starting below that level without external power. Exactly 15%
+  remains allowed. Connection to power permits hands-free below 15%, including
+  when the charger temporarily pauses charging. Unplugging below 15% activates
+  the normal low-battery safeguard; external power does not renew the six-hour timer.
 
 Starting hands-free while Rider Notes is already open still works; it stays on
 when you lock the phone or switch away. Screen rotation and UI redraws do not
 count as reopening the app. A new listening session requires another deliberate
 tap on Start hands-free listening.
 
-Automatic exit ends background command listening and prevents it from restarting
-after a recording. An already accepted recording retains its normal Stop/save
-behavior and ownership. It is not discarded by the session exit. Manual End
-listening and the existing call/battery safeguards also remain available.
+The six-hour and app-entry exits end background command listening and prevent
+it from restarting after a recording. An already accepted recording retains its
+normal Stop/save behavior and ownership. Low-battery handling follows the
+recording save/cleanup path. Manual End listening and call safeguards also remain
+available. A phone restart ends the session; hands-free does not resume
+automatically after boot. Open Rider Notes and start a new session when needed.
+
+## End hands-free by voice
+
+While listening for a wake, say any supported wake phrase, wait for its beep,
+then say **Exit**. During hands-free recording, complete phrases such as
+**Chit-Chat Notes Exit**, **Tik-Tik Notes Exit**, **Panda Notes Exit** and
+**Hey Notes Exit** also work, with the same supported address variants.
+
+- While waiting for a command, Exit ends hands-free with audible confirmation.
+- During an active hands-free recording, Exit saves the note and announces
+  recording ended, plays the closing confirmation, then ends hands-free listening.
+- While answering **How many seconds?**, Exit cancels the pending Back request
+  and ends hands-free without rewinding. An active hands-free note saves first.
+- During the recording continuation question, Exit saves the note and ends
+  hands-free without another wake phrase.
+
+Exit ends the enabled listening session; a new session needs a deliberate Start.
+For a media-linked recording, Exit uses the normal Stop-style media restoration.
+It does not request a separate Play or Pause command.
 
 ## Listening, timing and battery
 
@@ -154,7 +180,8 @@ from idle wake listening; it is not continuous transcription of all dictation.
 Battery drain has not been measured on the user's phone, so this implementation
 does not establish a percentage-per-hour estimate or negligible drain. Listening
 ends after six hours or app entry, and the battery safeguard stops/refuses it
-below 15%. An accepted recording still follows its save/cleanup path.
+below 15% only while unplugged. External power permits listening even when actual
+charging is paused. An accepted recording still follows its save/cleanup path.
 
 ## Spoken addresses
 
@@ -168,11 +195,9 @@ also accepts spaced, hyphenated and joined combinations of `tik`, `tick` and
 The same alternatives are generated for the local wake, recording Stop, command
 and rewind keyword grammars. Each word is encoded against the actual model token
 inventory during the build. Canonical paths are checked against the pinned
-SentencePiece model before bounded alternate paths are added. The generated
-wake asset has 266 addressed paths plus 38 short Back paths; the recording asset
-has 532 addressed Stop/End paths, 266 wake paths and four gated bare Stop/End
-paths. The prior Ganesha/Rider/Hey Jarvis addresses are
-not active commands.
+SentencePiece model before bounded alternate paths are added. Generated assets
+contain the wake addresses, short Back paths and recording-ending labels. The
+prior Ganesha/Rider/Hey Jarvis addresses are not active commands.
 
 The token paths were also checked with the pinned model's actual SentencePiece
 tokenizer. In particular, NODES retains the canonical `▁NO DE S` path as well as
@@ -181,7 +206,7 @@ STOP's existing `▁ST O P` sequence and PAN's `▁PA N` sequence are canonical 
 this model. PAN also retains the valid alternate path `▁P AN`.
 
 In hands-free listening, say any address, wait for the beep, then say Record,
-Play, Pause, Stop or Back. **Clay, Pray and Prey** also mean Play. **Wait, Weight,
+Play, Pause, Stop, Back or Exit. **Clay, Pray and Prey** also mean Play. **Wait, Weight,
 Way, Eight, Ate, Bus, Bose, Boss, Browse and Puss** also mean Pause inside
 that window or as part of a complete addressed command; the ASR rendering `8`
 is accepted for Eight. Stop maps to Pause when no recording is active. During
@@ -195,7 +220,8 @@ an optional supported number. **Stop recording**, **End recording**, **Resume**
 and **Rewind** work too, as do the existing Pause pronunciation aliases. A full
 phrase such as **Panda Notes Stop** or **Pan Nuts End** remains accepted. A wake
 phrase alone does not stop the recording. Bare commands outside the armed
-recording command window cannot end it.
+recording command window cannot end it. **Exit** also ends an active hands-free
+recording and then ends its hands-free session.
 
 Every accepted ending command saves and ends the recording and plays the ended
 announcement before any requested media action:
@@ -207,6 +233,7 @@ announcement before any requested media action:
 | Play, Resume, Clay, Pray or Prey | Save, announce ended, then play the original linked media item | Save and announce ended; no media action |
 | Back or Rewind without a number | Keep recording while asking for seconds; after the number, save, announce ended, rewind that amount and play | Save and announce ended immediately; no duration question or media action |
 | Back 20, or another supported amount | Save, announce ended, rewind the linked item by that amount, then play | Save and announce ended; no media action |
+| Exit during hands-free | Save, announce ended, close hands-free with confirmation, then normal Stop-style media restoration | Save, announce ended, then close hands-free with confirmation; no media action |
 
 Back supports 10, 20, 30, 40, 50 and 60, with optional "seconds". The number can
 be in the same short utterance as Back, or spoken after the **How many seconds?**
@@ -214,7 +241,8 @@ prompt. A bare Back no longer chooses 10 seconds. A media-linked recording conti
 during the duration question; its independent six-minute limit still applies.
 An individual recording ends on Back without asking for an unused media duration.
 During a recording's amount window, explicit Stop or End can still finish the
-note immediately; Pause aliases such as Eight are not treated as amounts.
+note immediately; Exit saves it and ends hands-free. Pause aliases such as Eight
+are not treated as amounts.
 A changed or unavailable original media item produces the
 appropriate failure response; it does not select an unrelated item. If the media
 app exposes only its native rewind action, its own rewind interval still applies.
@@ -238,7 +266,7 @@ The small local streaming recognizer is initialized on the microphone reader
 when listening starts and receives audio only during command capture. It decodes
 the command while it is being spoken. Only
 after the full utterance endpoint is reached does the strict command parser
-authorize Record, Stop, Play, Pause or Back. Partial words never execute actions.
+authorize Record, Stop, Play, Pause, Back or Exit. Partial words never execute actions.
 Scrib receives the bounded utterance only if the local result is unclear or
 the local recognizer is unavailable. Inline Back phrases replay their complete
 retained audio through the same local-first path, including any number.
@@ -292,6 +320,8 @@ The question, answer and retry still share the original 60-second wake deadline.
 A second unclear result, silence until timeout or that absolute deadline ends
 the interaction with **Wake-up suspended**, without rewinding, followed by the
 five-second wake cooldown.
+Exit is also accepted instead of a duration, so this question never prevents
+ending hands-free by voice.
 Invalid or extra durations are rejected; Eight/8 is not a supported amount and
 cannot become a Pause action inside this duration stage.
 
@@ -380,8 +410,8 @@ manual Stop, cleanup or a later accepted wake makes older callbacks ineffective.
 
 Each PCM chunk is offered to the local detector first. A local Stop match
 directly requests stop-and-save without waiting for Scrib. Within an armed
-window, the local command recognizer also accepts Stop/End, Pause, Play and Back
-after a full-utterance parse. It waits for 500 ms of quiet and rejects overlong
+window, the local command recognizer also accepts Stop/End, Pause, Play, Back and
+Exit after a full-utterance parse. It waits for 500 ms of quiet and rejects overlong
 speech instead of executing a Back prefix before a following number. Record and
 unrelated dictation do not end the recording. If a short isolated
 utterance is missed, the optional Scrib fallback uses the existing 0.48-second

@@ -18,6 +18,7 @@ internal sealed interface VoiceCommand {
     data object Pause : VoiceCommand
     data object Play : VoiceCommand
     data object Stop : VoiceCommand
+    data object ExitHandsFree : VoiceCommand
     data object RequestRewindDuration : VoiceCommand
     data class Rewind(val seconds: Int) : VoiceCommand
 
@@ -43,6 +44,7 @@ internal sealed interface VoiceCommand {
                 "record", "record a note", "record note" -> Record
                 "record a standalone note", "record a stand alone note" -> RecordStandalone
                 "stop", "stop recording", "end", "end recording" -> Stop
+                "exit" -> ExitHandsFree
                 else -> parseRewindWords(words, "rewind") ?: parseRewindWords(words, "back")
             }
 
@@ -58,13 +60,14 @@ internal sealed interface VoiceCommand {
             return parse(phrase) ?: normalizedWords(phrase)?.let(::parseCommandWords)
         }
 
-        /** A pending Back amount accepts only a complete supported duration. */
-        fun parseRewindDuration(phrase: String?): Rewind? {
+        /** A pending Back amount accepts a supported duration or the explicit Exit command. */
+        fun parseRewindDuration(phrase: String?): VoiceCommand? {
             val words = normalizedWords(phrase) ?: return null
             parseSeconds(words)?.let { return Rewind(it) }
-            // Repeating "Back twenty" or its address is also safe. Other command
-            // aliases (especially Eight/Wait) never escape this duration stage.
-            return parseAfterWake(phrase) as? Rewind
+            // Repeating "Back twenty" or its address is also safe. Exit can end
+            // the session here; other command aliases (especially Eight/Wait)
+            // never escape this duration stage.
+            return parseAfterWake(phrase)?.takeIf { it is Rewind || it == ExitHandsFree }
         }
 
         private fun addressedWords(phrase: String?): String? {

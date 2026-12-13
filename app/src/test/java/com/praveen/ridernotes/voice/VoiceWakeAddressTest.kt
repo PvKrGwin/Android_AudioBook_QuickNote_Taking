@@ -8,7 +8,7 @@ import org.junit.Test
 
 class VoiceWakeAddressTest {
     @Test
-    fun everyFamilyHasDistinctWakeBackAndAddressedStopDiagnostics() {
+    fun everyFamilyHasDistinctWakeBackAndAddressedStopExitDiagnostics() {
         val families = listOf(
             Triple(VoiceWakeAddress.CHIT_CHAT, "chit_chat", "Chit-Chat"),
             Triple(VoiceWakeAddress.TIK_TIK, "tik_tik", "Tik-Tik"),
@@ -19,18 +19,24 @@ class VoiceWakeAddressTest {
             assertEquals(family, VoiceWakeAddress.fromKeyword("${stem}_wake"))
             assertEquals(family, VoiceWakeAddress.fromKeyword("${stem}_back"))
             assertEquals(family, VoiceWakeAddress.fromKeyword("${stem}_notes_stop"))
+            assertEquals(family, VoiceWakeAddress.fromKeyword("${stem}_notes_exit"))
             assertTrue(VoiceWakeAddress.isWakeKeyword("${stem}_wake"))
             assertTrue(VoiceWakeAddress.isBackKeyword("${stem}_back"))
             assertTrue(VoiceWakeAddress.isStopKeyword("${stem}_notes_stop"))
+            assertTrue(VoiceWakeAddress.isExitKeyword("${stem}_notes_exit"))
             assertFalse(VoiceWakeAddress.isWakeKeyword("${stem}_back"))
             assertFalse(VoiceWakeAddress.isBackKeyword("${stem}_wake"))
             assertFalse(VoiceWakeAddress.isStopKeyword("${stem}_wake"))
+            assertFalse(VoiceWakeAddress.isExitKeyword("${stem}_wake"))
+            assertFalse(VoiceWakeAddress.isExitKeyword("${stem}_notes_stop"))
+            assertFalse(VoiceWakeAddress.isStopKeyword("${stem}_notes_exit"))
             assertEquals("$name Notes", VoiceWakeAddress.displayForKeyword("${stem}_wake"))
             assertEquals("$name Back", VoiceWakeAddress.displayForKeyword("${stem}_back"))
             assertEquals("$name Notes Stop", VoiceWakeAddress.displayForKeyword("${stem}_notes_stop"))
+            assertEquals("$name Notes Exit", VoiceWakeAddress.displayForKeyword("${stem}_notes_exit"))
         }
-        assertEquals(12, families.flatMap { (family, _, _) ->
-            listOf(family.wakeKeyword, family.backKeyword, family.stopKeyword)
+        assertEquals(16, families.flatMap { (family, _, _) ->
+            listOf(family.wakeKeyword, family.backKeyword, family.stopKeyword, family.exitKeyword)
         }.toSet().size)
     }
 
@@ -46,24 +52,28 @@ class VoiceWakeAddressTest {
     }
 
     @Test
-    fun bareRecordingStopLabelCannotMasqueradeAsAWakeOrAddressedStop() {
-        val keyword = VoiceWakeAddress.RECORDING_STOP_COMMAND_KEYWORD
-        assertEquals("recording_stop_command", keyword)
-        assertNull(VoiceWakeAddress.fromKeyword(keyword))
-        assertNull(VoiceWakeAddress.displayForKeyword(keyword))
-        assertFalse(VoiceWakeAddress.isWakeKeyword(keyword))
-        assertFalse(VoiceWakeAddress.isBackKeyword(keyword))
-        assertFalse(VoiceWakeAddress.isStopKeyword(keyword))
-    }
-
-    @Test
-    fun unknownLabelsCannotAuthorizeAnyWakeOrStop() {
-        for (keyword in listOf(null, "", "stop", "back", "tik_tok_wake", "rider_notes", "panda_stop", "hey")) {
+    fun bareRecordingLabelsCannotMasqueradeAsAWakeOrAddressedCommand() {
+        assertEquals("recording_stop_command", VoiceWakeAddress.RECORDING_STOP_COMMAND_KEYWORD)
+        assertEquals("recording_exit_command", VoiceWakeAddress.RECORDING_EXIT_COMMAND_KEYWORD)
+        for (keyword in listOf(VoiceWakeAddress.RECORDING_STOP_COMMAND_KEYWORD, VoiceWakeAddress.RECORDING_EXIT_COMMAND_KEYWORD)) {
             assertNull(VoiceWakeAddress.fromKeyword(keyword))
             assertNull(VoiceWakeAddress.displayForKeyword(keyword))
             assertFalse(VoiceWakeAddress.isWakeKeyword(keyword))
             assertFalse(VoiceWakeAddress.isBackKeyword(keyword))
             assertFalse(VoiceWakeAddress.isStopKeyword(keyword))
+            assertFalse(VoiceWakeAddress.isExitKeyword(keyword))
+        }
+    }
+
+    @Test
+    fun unknownLabelsCannotAuthorizeAnyWakeOrStop() {
+        for (keyword in listOf(null, "", "stop", "exit", "back", "tik_tok_wake", "rider_notes", "panda_stop", "panda_exit", "hey")) {
+            assertNull(VoiceWakeAddress.fromKeyword(keyword))
+            assertNull(VoiceWakeAddress.displayForKeyword(keyword))
+            assertFalse(VoiceWakeAddress.isWakeKeyword(keyword))
+            assertFalse(VoiceWakeAddress.isBackKeyword(keyword))
+            assertFalse(VoiceWakeAddress.isStopKeyword(keyword))
+            assertFalse(VoiceWakeAddress.isExitKeyword(keyword))
         }
     }
 }

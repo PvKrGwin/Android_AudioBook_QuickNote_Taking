@@ -7,9 +7,10 @@ import com.praveen.ridernotes.voice.CommandWindowPcm
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.VoiceWakeAddress
 import com.praveen.ridernotes.voice.WakeListeningPreferences
+import java.util.Locale
 
 /**
- * Recording wake and Stop/End use the offline spotter and existing recording PCM.
+ * Recording wake, Stop/End and Exit use the offline spotter and existing recording PCM.
  * A warm local command decoder receives audio only after an accepted wake and
  * completed acknowledgement. It waits for the full utterance before accepting
  * Play/Pause/Back, including a Back amount. Neither path opens a second microphone.
@@ -94,15 +95,10 @@ internal class VoiceStopDetector(
             resetCommandCapture(gate.bareCommandGeneration(now))
             resetPending = false
         }
-        if (!gate.awaitingContinuation && detector.accept(samples, count)) {
-            val keyword = when {
-                VoiceWakeAddress.isStopKeyword(detector.lastMatchedKeyword.orEmpty()) ->
-                    RecordingStopCommandGate.Keyword.ADDRESSED_STOP
-                VoiceWakeAddress.isWakeKeyword(detector.lastMatchedKeyword.orEmpty()) ->
-                    RecordingStopCommandGate.Keyword.WAKE
-                else -> RecordingStopCommandGate.Keyword.BARE_STOP
+        if (detector.accept(samples, count)) {
+            recordingKeyword(detector.lastMatchedKeyword)?.let { keyword ->
+                gate.match(keyword, detector.lastMatchedText.orEmpty(), SystemClock.elapsedRealtime())?.let { return it }
             }
-            gate.match(keyword, detector.lastMatchedText.orEmpty(), now)?.let { return it }
         }
         val rms = kotlin.math.sqrt((0 until count).sumOf {
             val sample = samples[it] / 32768.0
@@ -139,8 +135,8 @@ internal class VoiceStopDetector(
                         gate.bareCommandGeneration(completedAtMs) != generation ->
                             "Continuation reply arrived after its recording window expired"
                         text.none { it.isLetterOrDigit() } ->
-                            "No continuation words decoded · still listening for Yes or No before the current deadline"
-                        else -> "Unclear continuation reply · still listening for Yes or No before the current deadline"
+                            "No continuation words decoded · still listening for Yes, No or Exit before the current deadline"
+                        else -> "Unclear continuation reply · still listening for Yes, No or Exit before the current deadline"
                     }
                     if (event == null) resetCommandCapture(generation)
                     return event
@@ -303,6 +299,19 @@ internal class VoiceStopDetector(
             check(assets.containsAll(listOf(ENCODER, DECODER, JOINER, TOKENS, KEYWORDS)))
             System.loadLibrary("sherpa-onnx-jni")
         }.isSuccess
+    }
+}
+
+/** Native labels carry distinct intent; an unknown label must never become Stop. */
+internal fun recordingKeyword(label: String?): RecordingStopCommandGate.Keyword? {
+    val keyword = label.orEmpty().trim().lowercase(Locale.ROOT)
+    return when {
+        VoiceWakeAddress.isExitKeyword(keyword) -> RecordingStopCommandGate.Keyword.ADDRESSED_EXIT
+        VoiceWakeAddress.isStopKeyword(keyword) -> RecordingStopCommandGate.Keyword.ADDRESSED_STOP
+        VoiceWakeAddress.isWakeKeyword(keyword) -> RecordingStopCommandGate.Keyword.WAKE
+        keyword == VoiceWakeAddress.RECORDING_EXIT_COMMAND_KEYWORD -> RecordingStopCommandGate.Keyword.BARE_EXIT
+        keyword == VoiceWakeAddress.RECORDING_STOP_COMMAND_KEYWORD -> RecordingStopCommandGate.Keyword.BARE_STOP
+        else -> null
     }
 }
 

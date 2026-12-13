@@ -9,6 +9,7 @@ class RecordingEndCommandsTest {
         val commands = mapOf(
             "Stop" to VoiceCommand.Stop,
             "End recording" to VoiceCommand.Stop,
+            "Exit" to VoiceCommand.ExitHandsFree,
             "Pause" to VoiceCommand.Pause,
             "Bus" to VoiceCommand.Pause,
             "Bose" to VoiceCommand.Pause,
@@ -34,6 +35,7 @@ class RecordingEndCommandsTest {
         for (wake in listOf("Chit-Chat", "Tik-Tik", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
             for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
                 assertEquals(VoiceCommand.Stop, recordingEndCommandFromTranscript("$wake $note End"))
+                assertEquals(VoiceCommand.ExitHandsFree, recordingEndCommandFromTranscript("$wake $note Exit"))
                 assertEquals(VoiceCommand.Play, recordingEndCommandFromTranscript("$wake $note Play"))
                 assertEquals(VoiceCommand.Pause, recordingEndCommandFromTranscript("$wake $note Puss"))
                 assertEquals(VoiceCommand.Rewind(30), recordingEndCommandFromTranscript("$wake $note Back thirty"))
@@ -46,7 +48,7 @@ class RecordingEndCommandsTest {
             "Record", "Record a standalone note", "the end", "please pause", "play this later",
             "back twenty three", "back 20 and play", "rewind -20", "back 25", "back 20 30",
             "Panda Notes record", "Pan Notes record a standalone note", "Panda Notes back tomorrow",
-            "stop recording tomorrow", "Scrib: decoding…", ""
+            "stop recording tomorrow", "exit and play", "there is an exit", "Panda exit", "Scrib: decoding…", ""
         )) assertNull(words, recordingEndCommandFromTranscript(words, 4L, 4L))
     }
 
@@ -71,6 +73,12 @@ class RecordingEndCommandsTest {
             assertEquals(VoiceCommand.Stop, recordingEndCommandFromTranscript(
                 text, 7L, 7L, awaitingRewindDuration = true))
         }
+        for (text in listOf("Exit", "Panda Notes Exit", "Tik-Tik Nuts Exit")) {
+            assertEquals(text, VoiceCommand.ExitHandsFree, recordingEndCommandFromTranscript(
+                text, 7L, 7L, awaitingRewindDuration = true))
+            assertNull(text, recordingEndCommandFromTranscript(text, 7L, 8L, awaitingRewindDuration = true))
+            assertNull(text, recordingEndCommandFromTranscript(text, null, 7L, awaitingRewindDuration = true))
+        }
         for (text in listOf("8", "eight", "wait", "weight", "way", "ate", "Back", "20 and pause", "25")) {
             assertNull(text, recordingEndCommandFromTranscript(text, 7L, 7L, awaitingRewindDuration = true))
         }
@@ -81,7 +89,7 @@ class RecordingEndCommandsTest {
             VoiceCommand.RequestRewindDuration, linkedMedia = false))
         assertEquals(VoiceCommand.RequestRewindDuration, recordingCommandForMediaContext(
             VoiceCommand.RequestRewindDuration, linkedMedia = true))
-        for (command in listOf(VoiceCommand.Play, VoiceCommand.Pause, VoiceCommand.Stop, VoiceCommand.Rewind(20))) {
+        for (command in listOf(VoiceCommand.Play, VoiceCommand.Pause, VoiceCommand.Stop, VoiceCommand.ExitHandsFree, VoiceCommand.Rewind(20))) {
             assertEquals(command, recordingCommandForMediaContext(command, linkedMedia = false))
             assertEquals(command, recordingCommandForMediaContext(command, linkedMedia = true))
         }

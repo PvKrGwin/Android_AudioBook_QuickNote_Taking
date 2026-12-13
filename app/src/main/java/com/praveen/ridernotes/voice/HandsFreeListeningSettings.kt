@@ -95,11 +95,13 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("Stop pauses media when no recording is active. During recording, Stop ends and saves the note.",
                     style = MaterialTheme.typography.bodySmall)
+                Text("To end hands-free without touching the phone, say any wake phrase, wait for the beep, then say Exit. During hands-free recording, a complete phrase such as “Panda Notes Exit” works too. The note saves and announces ended before the closing confirmation and hands-free exit.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text("For ordinary hands-free commands, another unclear answer or a timeout plays “Wake-up suspended”. Wait 5 seconds after the announcement before a new wake phrase. All command attempts, prompts and a Back follow-up share a 60-second limit from the wake; hands-free mode stays on.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("For rewind, say “Panda Back” or say “Back” after the wake beep. The app asks “How many seconds?” Then say 10, 20, 30, 40, 50 or 60 within 15 seconds, without another wake phrase. Silence suspends the command without rewinding.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("During ordinary listening, the number stage gets its own one repeat prompt. Its question and answer still share the original 60-second wake limit, so less than 15 seconds may remain.",
+                Text("During ordinary listening, the number stage gets its own one repeat prompt. Its question and answer still share the original 60-second wake limit, so less than 15 seconds may remain. Say Exit instead of a number to cancel Back and end hands-free.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("You can also say “Panda Back 20” or, after the wake beep, “Back 20” as one phrase. The shortcut works with Chit-Chat, Tik-Tik and Hey too. The word “seconds” is optional.",
                     style = MaterialTheme.typography.bodySmall)
@@ -109,7 +111,7 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("Hands-free recordings save and end after 15 seconds without detected speech. Nearby voices or TV speech may still count as speech. The silence check pauses while the app speaks or listens for a command.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("Around 5 minutes 30 seconds, after any current command finishes, the app asks whether to continue and beeps. Say Yes to renew the six-minute timer. An unclear answer gets one repeat prompt, then the app listens quietly for Yes, No or Stop until the original deadline. Silence or another unclear answer never extends it; without a clear Yes, the note saves and ends. Opening Rider Notes shows the red Stop and save control.",
+                Text("Around 5 minutes 30 seconds, after any current command finishes, the app asks whether to continue and beeps. Say Yes to renew the six-minute timer. An unclear answer gets one repeat prompt, then the app listens quietly for Yes, No or Stop until the original deadline. Exit also saves the note and ends hands-free. Silence or another unclear answer never extends the deadline; without a clear Yes, the note saves and ends. Opening Rider Notes shows the red Stop and save control.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. An individual recording simply ends without controlling media.",
                     style = MaterialTheme.typography.bodySmall)
@@ -117,9 +119,11 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text(
                     "Listening ends automatically after 6 hours or when you reopen Rider Notes. " +
-                        "You can also end it manually; listening stops below 15% battery. " +
+                        "Below 15% battery, listening is allowed while connected to power; unplugging ends it. Exactly 15% remains allowed. " +
                         "One reminder plays after 30 minutes, once any active command or recording finishes."
                 )
+                Text("Connected power permits listening even if charging is temporarily paused. A phone restart ends hands-free; tap Start hands-free listening again afterward.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text("Wake listening keeps the microphone active and uses a local keyword detector. Battery use depends on your phone and microphone route.",
                     style = MaterialTheme.typography.bodySmall)
                 ToggleChoice("Echo-cancelled microphone (speaker playback)", options.echoCancelled) {
@@ -205,7 +209,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                 if (state.suspendedForOwner) Text("Voice listening resumes after the current operation finishes.")
                 Text("Wake and recording Stop: local keywords · commands: local speech, then Scrib fallback")
                 Text("Status: " + (state.message ?: "Starting"))
-                Text("Auto-exit after 6 hours or when you reopen Rider Notes.",
+                Text("Auto-exit after 6 hours, when you reopen Rider Notes, or below 15% battery while unplugged.",
                     style = MaterialTheme.typography.bodySmall)
             }
         }

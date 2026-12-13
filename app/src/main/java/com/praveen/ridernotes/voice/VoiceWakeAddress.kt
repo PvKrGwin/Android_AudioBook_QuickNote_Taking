@@ -18,11 +18,13 @@ internal enum class VoiceWakeAddress(
     val wakeKeyword: String get() = "${keywordStem}_wake"
     val backKeyword: String get() = "${keywordStem}_back"
     val stopKeyword: String get() = "${keywordStem}_notes_stop"
+    val exitKeyword: String get() = "${keywordStem}_notes_exit"
     val displayName: String get() = "$spokenTitle Notes"
 
     companion object {
         /** Only the recording wake gate may authorize this native command-window label. */
         const val RECORDING_STOP_COMMAND_KEYWORD = "recording_stop_command"
+        const val RECORDING_EXIT_COMMAND_KEYWORD = "recording_exit_command"
         val noteVariants = listOf("notes", "nodes", "nuts", "nots", "note")
         internal val addressedPrefixes by lazy {
             values().flatMap { address ->
@@ -38,7 +40,7 @@ internal enum class VoiceWakeAddress(
         fun fromKeyword(keyword: String?): VoiceWakeAddress? {
             val label = normalizedKeyword(keyword)
             return values().firstOrNull {
-                label == it.wakeKeyword || label == it.backKeyword || label == it.stopKeyword
+                label == it.wakeKeyword || label == it.backKeyword || label == it.stopKeyword || label == it.exitKeyword
             }
         }
 
@@ -51,11 +53,15 @@ internal enum class VoiceWakeAddress(
         fun isStopKeyword(keyword: String?): Boolean =
             fromKeyword(keyword)?.stopKeyword == normalizedKeyword(keyword)
 
+        fun isExitKeyword(keyword: String?): Boolean =
+            fromKeyword(keyword)?.exitKeyword == normalizedKeyword(keyword)
+
         fun displayForKeyword(keyword: String?): String? {
             val address = fromKeyword(keyword) ?: return null
             return when (normalizedKeyword(keyword)) {
                 address.backKeyword -> "${address.spokenTitle} Back"
                 address.stopKeyword -> "${address.displayName} Stop"
+                address.exitKeyword -> "${address.displayName} Exit"
                 else -> address.displayName
             }
         }

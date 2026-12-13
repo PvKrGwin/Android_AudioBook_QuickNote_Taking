@@ -18,10 +18,27 @@ object PhoneBattery {
     internal fun percent(context: Context, onlyWhenUnplugged: Boolean = false): Int? {
         val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             ?: return null
-        if (!battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)) return null
-        if (onlyWhenUnplugged && battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) != 0) return null
-        val level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-        val scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 0)
+        return decodePercent(
+            level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+            scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 0),
+            present = battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true),
+            plugged = battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1),
+            onlyWhenUnplugged = onlyWhenUnplugged
+        )
+    }
+
+    /** Decode one battery broadcast so percentage and power source describe the same sample. */
+    internal fun decodePercent(
+        level: Int,
+        scale: Int,
+        present: Boolean,
+        plugged: Int,
+        onlyWhenUnplugged: Boolean
+    ): Int? {
+        if (!present) return null
+        // Zero explicitly means battery power. Preserve the existing unknown
+        // source behavior: no unplugged-only percentage until it is known.
+        if (onlyWhenUnplugged && plugged != 0) return null
         if (scale <= 0 || level !in 0..scale) return null
         return (level * 100L / scale).toInt()
     }

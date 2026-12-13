@@ -29,9 +29,18 @@ can remain active. Actual recording adds file writing, its partial wake lock and
 bounded recognition fallback work.
 
 No device battery-drain measurement establishes a percentage per hour or
-negligible consumption. The fixed six-hour limit, app-entry exit and below-15%
-battery safeguard remain active. Existing recordings still finish through their
-save/cleanup path when background listening exits.
+negligible consumption. The fixed six-hour limit and app-entry exit remain
+active. Below 15%, hands-free requires external power; exactly 15% remains
+allowed. A charger connection permits listening even if charging is temporarily
+paused, while unplugging below 15% activates the battery safeguard. Existing
+recordings still finish through their save/cleanup path when background
+listening exits. A phone restart ends the session without automatic resumption.
+
+After any supported wake phrase and its beep, Exit ends hands-free with audible
+confirmation. During recording, a complete addressed Exit phrase also works;
+the note saves and announces ended before the closing confirmation and exit.
+Exit is also accepted while waiting for a Back duration or recording-continuation
+answer. A pending Back is cancelled without performing that rewind.
 
 After the wake beep finishes, speak promptly. A short acoustic tail is excluded
 from capture, then the 15-second window covers both speech and recognition.
@@ -86,6 +95,12 @@ Also try Panda's Ponda, Pound and Pan variants with Notes, Nodes and Nuts.
 After the cue finishes, promptly say Record. To finish, say that family's wake
 phrase, wait for the cue, and say Stop, End, Pause, Play or Back 20. Finish within
 the 15-second command window. Also check the complete addressed Stop/End form.
+
+Check Exit after each family's beep, and check complete addressed Exit phrases
+during recording. Repeat while waiting for a Back number or continuation answer;
+the note must save and announce ended before the closing confirmation and exit.
+Below 15%, check connected power and then unplugging; the six-hour deadline must
+remain unchanged.
 
 Repeat ending-command checks in both media-linked and standalone recordings.
 Both must save the note and announce ended first. Media-linked Stop/End keeps

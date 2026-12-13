@@ -59,9 +59,10 @@ internal class ChitChatWakePcm(
             val keyword = result.keyword
             val accepted = when (target) {
                 Target.Wake -> VoiceWakeAddress.isWakeKeyword(keyword) || VoiceWakeAddress.isBackKeyword(keyword)
-                Target.RecordingStop -> VoiceWakeAddress.isStopKeyword(keyword) ||
+                Target.RecordingStop -> VoiceWakeAddress.isStopKeyword(keyword) || VoiceWakeAddress.isExitKeyword(keyword) ||
                     VoiceWakeAddress.isWakeKeyword(keyword) ||
-                    keyword == VoiceWakeAddress.RECORDING_STOP_COMMAND_KEYWORD
+                    keyword == VoiceWakeAddress.RECORDING_STOP_COMMAND_KEYWORD ||
+                    keyword == VoiceWakeAddress.RECORDING_EXIT_COMMAND_KEYWORD
             }
             if (accepted) {
                 lastMatchedKeyword = keyword

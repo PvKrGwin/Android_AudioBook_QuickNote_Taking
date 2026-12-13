@@ -87,7 +87,9 @@ accepted wake and acknowledgement. These commands first save the note and play
 the recording-ended cue. For a media-linked note, Pause keeps the original item
 paused, Play plays it, and Back rewinds it by the requested supported amount and
 then plays. Stop/End keeps the existing automatic resume path. A standalone
-recording only saves and announces ended, regardless of the ending command.
+recording saves and announces ended without an explicit media command. During
+hands-free recording, Exit also ends the enabled hands-free session after saving
+and the recording-ended announcement.
 
 For the explicit media actions, `RecordingController.completeForPlayback` calls
 the typed `ControlOwnership.completeRecordingForPlayback` transition. Only the
@@ -138,6 +140,25 @@ listening without discarding an active recording. A stale timeout or end request
 cannot end a newer session. Starting from the already open app and configuration
 recreation do not count as a new foreground entry.
 
+Below 15% battery, hands-free admission and continued listening require external
+power. Exactly 15% remains allowed. A connected charger counts even when charging
+is temporarily paused; unplugging below 15% activates the normal low-battery
+stop/save path. Power connection does not extend the fixed session deadline.
+The enabled session does not persist across a phone restart and does not resume
+automatically after boot.
+
+`ExitHandsFree` is accepted after any supported wake and its beep. Recording also
+accepts a complete addressed Exit phrase. Idle input ends listening with audible
+confirmation. An Exit owned by a hands-free recording completes that recording's
+save and ended announcement, then its closing confirmation and listening exit.
+A linked recording follows the normal Stop-style media restoration. Exit is also
+accepted during the Back amount and recording-continuation reply stages. It does
+not create another listening session when recording cleanup releases ownership.
+The recorder latches accepted Exit against its exact lease before posting to the
+main handler. If an already queued recording deadline saves first, completion
+still observes Exit and ends listening. Rebinding or clearing a different
+recording cannot consume that terminal request.
+
 An accepted hands-free recording has its own six-minute elapsed-time deadline
 from microphone startup, bound to that recording lease. Thirty seconds before
 the deadline, a continuation request waits for the current command stage to finish;
@@ -185,9 +206,10 @@ accepted operation.
 A bare Back/Rewind creates a pending-duration request, with no default seek.
 Idle capture keeps the same INPUT lease through the **How many seconds?** cue
 and opens a duration window of up to 15 seconds after the cue tail. That stage accepts
-only a supported amount (10, 20, 30, 40, 50 or 60); it does not interpret Eight/8
-as the normal Pause alias. An accepted transition to the number stage grants its
-own one-retry allowance, while keeping the same original 60-second wake deadline.
+a supported amount (10, 20, 30, 40, 50 or 60), or Exit to cancel Back and end
+hands-free; it does not interpret Eight/8 as the normal Pause alias. An accepted
+transition to the number stage grants its own one-retry allowance, while keeping
+the same original 60-second wake deadline.
 Its unclear retry remains in the duration stage; a second unclear result or
 timeout announces suspension without changing playback. Foreground voice input
 uses the same command intent and retains its session lease during this follow-up.

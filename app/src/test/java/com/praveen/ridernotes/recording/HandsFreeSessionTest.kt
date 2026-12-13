@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.recording
 
+import android.os.BatteryManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,6 +25,40 @@ class HandsFreeSessionTest {
         assertFalse(HandsFreeSession.batteryTooLow(15))
         assertFalse(HandsFreeSession.batteryTooLow(null))
     }
+
+    @Test
+    fun everyExternalPowerSourceAllowsHandsFreeBelowFifteenPercent() {
+        val sources = listOf(
+            BatteryManager.BATTERY_PLUGGED_AC,
+            BatteryManager.BATTERY_PLUGGED_USB,
+            BatteryManager.BATTERY_PLUGGED_WIRELESS,
+            BatteryManager.BATTERY_PLUGGED_DOCK
+        )
+        for (source in sources) {
+            for (level in listOf(0, 4, 14)) {
+                assertFalse("level=$level, power=$source", blocked(level, source))
+            }
+        }
+        assertTrue(blocked(14, plugged = 0))
+        assertFalse(blocked(15, plugged = 0))
+    }
+
+    @Test
+    fun connectingAndDisconnectingPowerReevaluatesTheCurrentBatterySample() {
+        assertTrue(blocked(10, plugged = 0))
+        assertFalse(blocked(10, plugged = BatteryManager.BATTERY_PLUGGED_USB))
+        assertTrue(blocked(10, plugged = 0))
+        assertFalse(blocked(15, plugged = 0))
+        // The unplugged-only reader has always treated an unknown source as
+        // unavailable, rather than inventing a low-battery stop.
+        assertFalse(blocked(10, plugged = -1))
+        assertFalse(blocked(-1, plugged = 0))
+    }
+
+    private fun blocked(level: Int, plugged: Int): Boolean = HandsFreeSession.batteryTooLow(
+        PhoneBattery.decodePercent(level, scale = 100, present = true,
+            plugged = plugged, onlyWhenUnplugged = true)
+    )
 
     @Test
     fun endingKeepsRecognizedWordsButClearsActiveOwnership() {

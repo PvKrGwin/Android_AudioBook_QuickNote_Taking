@@ -4,7 +4,7 @@ import com.praveen.ridernotes.voice.VoiceCommand
 
 /** Record/RecordStandalone never finish an existing recording. */
 internal fun isRecordingEndCommand(command: VoiceCommand): Boolean = when (command) {
-    VoiceCommand.Stop, VoiceCommand.Pause, VoiceCommand.Play, is VoiceCommand.Rewind -> true
+    VoiceCommand.Stop, VoiceCommand.Pause, VoiceCommand.Play, VoiceCommand.ExitHandsFree, is VoiceCommand.Rewind -> true
     VoiceCommand.Record, VoiceCommand.RecordStandalone, VoiceCommand.RequestRewindDuration -> false
 }
 

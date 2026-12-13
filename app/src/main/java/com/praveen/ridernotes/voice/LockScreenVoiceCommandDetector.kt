@@ -261,6 +261,7 @@ internal fun resultForHandsFreeKeyword(
         "stop" -> VoiceCommand.Stop
         "pause" -> VoiceCommand.Pause
         "play" -> VoiceCommand.Play
+        "exit" -> VoiceCommand.ExitHandsFree
         "rewind" -> verifyRewind(null)
         "rewind_10" -> verifyRewind(10)
         "rewind_20" -> verifyRewind(20)

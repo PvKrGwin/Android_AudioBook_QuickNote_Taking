@@ -13,7 +13,8 @@ class LockScreenVoiceCommandDetectorTest {
             "record" to VoiceCommand.Record,
             "stop" to VoiceCommand.Stop,
             "pause" to VoiceCommand.Pause,
-            "play" to VoiceCommand.Play
+            "play" to VoiceCommand.Play,
+            "exit" to VoiceCommand.ExitHandsFree
         )
         for ((keyword, command) in commands) {
             assertEquals(Result.Command(command), resultForHandsFreeKeyword(keyword) { error("No rewind to verify") })
@@ -27,6 +28,8 @@ class LockScreenVoiceCommandDetectorTest {
         }
         assertNull(resultForHandsFreeKeyword("") { error("No rewind to verify") })
         assertNull(resultForHandsFreeKeyword("rewind_15") { error("No rewind to verify") })
+        assertNull(resultForHandsFreeKeyword("recording_exit_command") { error("No rewind to verify") })
+        assertNull(resultForHandsFreeKeyword("panda_notes_exit") { error("No rewind to verify") })
     }
 
     @Test

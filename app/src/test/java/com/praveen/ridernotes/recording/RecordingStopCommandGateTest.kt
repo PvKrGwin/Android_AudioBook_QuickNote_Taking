@@ -17,6 +17,44 @@ class RecordingStopCommandGateTest {
             gate.match(Keyword.ADDRESSED_STOP, "PANDA NOTES END", 300L))
     }
 
+    @Test fun ordinaryExitDictationNeedsAWakeButAnAddressedExitKeepsItsIntent() {
+        val gate = RecordingStopCommandGate()
+        assertNull(gate.match(Keyword.BARE_EXIT, "EXIT", 100L))
+        assertNull(gate.acceptCommand(VoiceCommand.ExitHandsFree, "exit", 0L, 200L))
+        assertEquals(Phase.WAITING_WAKE, gate.phase)
+        assertEquals(Event.Stop("PANDA NOTES EXIT", VoiceCommand.ExitHandsFree),
+            gate.match(Keyword.ADDRESSED_EXIT, "PANDA NOTES EXIT", 300L))
+        assertEquals(Phase.STOPPED, gate.phase)
+        assertNull(gate.match(Keyword.ADDRESSED_EXIT, "PANDA NOTES EXIT", 301L))
+    }
+
+    @Test fun inlineBareExitCanFinishAnAcceptedWakeBeforeItsCue() {
+        val gate = RecordingStopCommandGate()
+        val wake = gate.match(Keyword.WAKE, "HEY NOTES", 100L) as Event.WakeDetected
+        assertEquals(Event.Stop("EXIT", VoiceCommand.ExitHandsFree),
+            gate.match(Keyword.BARE_EXIT, "EXIT", 300L))
+        assertNull(gate.afterAudio(false, 8_000, 600L))
+        assertFalse(gate.finishCue(wake.generation, 900L, 0L))
+    }
+
+    @Test fun exitRespectsCueTailAndExactCommandGeneration() {
+        val gate = RecordingStopCommandGate()
+        gate.match(Keyword.WAKE, "PANDA NOTES", 100L)
+        val cue = gate.afterAudio(false, 8_000, 600L) as Event.CueRequested
+        for (keyword in listOf(Keyword.BARE_EXIT, Keyword.ADDRESSED_EXIT)) {
+            assertNull(gate.match(keyword, "EXIT", 700L))
+        }
+        assertNull(gate.acceptCommand(VoiceCommand.ExitHandsFree, "exit", cue.generation, 700L))
+        assertTrue(gate.finishCue(cue.generation, 900L, 80L))
+        assertNull(gate.match(Keyword.ADDRESSED_EXIT, "PANDA NOTES EXIT", 979L))
+        assertNull(gate.acceptCommand(VoiceCommand.ExitHandsFree, "exit", cue.generation, 979L))
+        assertNull(gate.acceptCommand(VoiceCommand.ExitHandsFree, "exit", cue.generation - 1L, 1_000L))
+        assertEquals(Event.Stop("exit", VoiceCommand.ExitHandsFree, "Local command decoder"),
+            gate.acceptCommand(VoiceCommand.ExitHandsFree, "exit", cue.generation, 1_000L))
+        assertNull(gate.acceptCommand(VoiceCommand.ExitHandsFree, "exit", cue.generation, 1_001L))
+        assertNull(gate.expire(20_000L))
+    }
+
     @Test fun inlineStopWinsBeforeQueuedWakeCue() {
         val gate = RecordingStopCommandGate()
         assertTrue(gate.match(Keyword.WAKE, "PANDA NOTES", 100L) is Event.WakeDetected)
@@ -241,6 +279,22 @@ class RecordingStopCommandGateTest {
         assertFalse(gate.finishCue(amount.generation, 18_200L, 0L))
     }
 
+    @Test fun nativeOrDecodedExitCancelsAPendingBackAmountWithoutBecomingASeek() {
+        for (native in listOf(false, true)) {
+            val gate = RecordingStopCommandGate()
+            val amount = gate.requestRewindDuration("Panda Back", 100L)!!
+            assertNull(gate.match(Keyword.ADDRESSED_EXIT, "PANDA NOTES EXIT", 500L))
+            assertTrue(gate.finishCue(amount.generation, 1_500L, 80L))
+            assertNull(gate.acceptCommand(VoiceCommand.ExitHandsFree, "exit", amount.generation - 1L, 1_600L))
+            val event = if (native) gate.match(Keyword.BARE_EXIT, "EXIT", 1_600L)
+                else gate.acceptCommand(VoiceCommand.ExitHandsFree, "exit", amount.generation, 1_600L)
+            assertEquals(VoiceCommand.ExitHandsFree, (event as Event.Stop).command)
+            assertEquals(Phase.STOPPED, gate.phase)
+            assertFalse(gate.awaitingRewindDuration)
+            assertNull(gate.acceptCommand(VoiceCommand.Rewind(20), "twenty", amount.generation, 1_700L))
+        }
+    }
+
     @Test fun continuationQuestionAndBeepAreExcludedBeforeBoundedAnswerWindow() {
         val gate = RecordingStopCommandGate()
         val question = gate.requestContinuation(360_000L, 330_000L)!!
@@ -266,6 +320,39 @@ class RecordingStopCommandGateTest {
         assertTrue(gate.suppressesCueAudio(340_079L))
         assertTrue(gate.acceptsAudio(340_080L))
         assertEquals(Phase.WAITING_WAKE, gate.phase)
+    }
+
+    @Test fun continuationNativeExitRequiresTheOpenAnswerWindowAndKeepsItsIntent() {
+        for (keyword in listOf(Keyword.BARE_EXIT, Keyword.ADDRESSED_EXIT)) {
+            val gate = RecordingStopCommandGate()
+            val question = gate.requestContinuation(360_000L, 330_000L)!!
+            assertNull(gate.match(keyword, "EXIT", 335_000L))
+            assertNull(gate.acceptContinuationReply(RecordingContinuationReply.EXIT, "exit", question.generation, 335_000L))
+            assertTrue(gate.finishContinuationCue(question.generation, 336_000L, 80L))
+            assertNull(gate.match(keyword, "EXIT", 336_079L))
+            val answer = gate.match(keyword, "EXIT", 337_000L) as Event.ContinuationAnswered
+            assertEquals(RecordingContinuationReply.EXIT, answer.reply)
+            assertEquals(360_000L, answer.deadlineMs)
+            assertEquals(337_000L, answer.acceptedAtMs)
+            assertEquals(Phase.STOPPED, gate.phase)
+            assertNull(gate.match(keyword, "EXIT", 337_001L))
+        }
+    }
+
+    @Test fun staleOrExpiredContinuationExitCannotOverrideTheCurrentQuestion() {
+        val gate = RecordingStopCommandGate()
+        val question = gate.requestContinuation(360_000L, 330_000L)!!
+        assertTrue(gate.finishContinuationCue(question.generation, 336_000L, 80L))
+        val retry = gate.acceptContinuationReply(RecordingContinuationReply.UNCLEAR, "maybe", question.generation, 340_000L)!!
+        assertNull(gate.acceptContinuationReply(RecordingContinuationReply.EXIT, "exit", question.generation, 340_001L))
+        assertNull(gate.match(Keyword.ADDRESSED_EXIT, "PANDA NOTES EXIT", 340_001L))
+        assertTrue(gate.finishContinuationCue(retry.generation, 344_000L, 80L))
+        assertNull(gate.acceptContinuationReply(RecordingContinuationReply.EXIT, "exit", question.generation, 345_000L))
+        assertNull(gate.acceptContinuationReply(RecordingContinuationReply.EXIT, "exit", retry.generation, 360_000L))
+        assertNull(gate.match(Keyword.BARE_EXIT, "EXIT", 360_000L))
+        assertTrue(gate.expire(360_000L) is Event.ContinuationTimedOut)
+        gate.close()
+        assertNull(gate.match(Keyword.ADDRESSED_EXIT, "PANDA NOTES EXIT", 360_001L))
     }
 
     @Test fun unclearContinuationRepliesNeverResetTheOriginalDeadline() {
@@ -310,12 +397,14 @@ class RecordingStopCommandGateTest {
         assertEquals(Phase.CONTINUATION_CUE, gate.phase)
     }
 
-    @Test fun clearYesNoAndStopRemainAvailableAfterTheSpokenRetryIsUsed() {
+    @Test fun clearYesNoStopAndExitRemainAvailableAfterTheSpokenRetryIsUsed() {
         for ((words, expected) in mapOf(
             "yes" to RecordingContinuationReply.YES,
             "no" to RecordingContinuationReply.NO,
             "stop" to RecordingContinuationReply.NO,
-            "Panda Notes stop" to RecordingContinuationReply.NO
+            "Panda Notes stop" to RecordingContinuationReply.NO,
+            "exit" to RecordingContinuationReply.EXIT,
+            "Panda Notes exit" to RecordingContinuationReply.EXIT
         )) {
             val gate = RecordingStopCommandGate()
             val question = gate.requestContinuation(360_000L, 330_000L)!!

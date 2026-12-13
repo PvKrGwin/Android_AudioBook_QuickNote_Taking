@@ -43,7 +43,8 @@ internal object HandsFreeSession {
     private val current = MutableStateFlow(State())
     val state: StateFlow<State> = current.asStateFlow()
 
-    fun batteryTooLow(context: Context): Boolean = batteryTooLow(PhoneBattery.percent(context))
+    fun batteryTooLow(context: Context): Boolean =
+        batteryTooLow(PhoneBattery.percent(context, onlyWhenUnplugged = true))
 
     internal fun batteryTooLow(percent: Int?): Boolean = percent != null && percent < LOW_BATTERY_PERCENT
 
@@ -61,7 +62,7 @@ internal object HandsFreeSession {
         ) {
             return "Allow microphone access to start hands-free listening."
         }
-        if (batteryTooLow(context)) return "Charge your phone to at least 15% to start hands-free listening."
+        if (batteryTooLow(context)) return "Connect a charger or charge your phone to at least 15% to start hands-free listening."
 
         val startedAt = SystemClock.elapsedRealtime().coerceAtLeast(1L)
         current.value = State(startedAt, "Starting hands-free listening…")

@@ -13,6 +13,7 @@ class VoiceCommandTest {
             "pause" to VoiceCommand.Pause, "play" to VoiceCommand.Play,
             "stop" to VoiceCommand.Stop, "stop recording" to VoiceCommand.Stop,
             "end" to VoiceCommand.Stop, "end recording" to VoiceCommand.Stop,
+            "exit" to VoiceCommand.ExitHandsFree,
             "back 20" to VoiceCommand.Rewind(20), "rewind forty seconds" to VoiceCommand.Rewind(40)
         )
         for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TikTik", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
@@ -24,6 +25,33 @@ class VoiceCommandTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun exitNeedsAnAddressOrConfirmedWakeAndNeverMatchesDictationFragments() {
+        assertNull(VoiceCommand.parse("Exit"))
+        assertEquals(VoiceCommand.ExitHandsFree, VoiceCommand.parseAfterWake(" EXIT! "))
+        for (phrase in listOf(
+            "exit recording", "exit now", "exit and play", "exited", "exciting",
+            "there is an exit", "please exit", "Panda exit", "Panda Notes exiting",
+            "Panda Notes exit and record", "I said Panda Notes exit", "Ganesha Notes exit"
+        )) {
+            assertNull(phrase, VoiceCommand.parse(phrase))
+            assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+            assertNull(phrase, VoiceCommand.parseRewindDuration(phrase))
+        }
+    }
+
+    @Test
+    fun exitRemainsAvailableWhileWaitingForABackAmount() {
+        for (phrase in listOf("Exit", "Chit-Chat Nodes Exit", "Tik-Tik Nuts Exit", "Panda Notes Exit", "Hey Notes Exit")) {
+            assertEquals(phrase, VoiceCommand.ExitHandsFree, VoiceCommand.parseRewindDuration(phrase))
+        }
+        for (phrase in listOf("20 exit", "exit 20", "Back exit", "eight", "wait", "Play", "Pause", "Record")) {
+            assertNull(phrase, VoiceCommand.parseRewindDuration(phrase))
+        }
+        assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parseRewindDuration("Twenty"))
+        assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parseRewindDuration("Panda Back 20"))
     }
 
     @Test
@@ -69,6 +97,7 @@ class VoiceCommandTest {
             for (name in listOf("$first $second", "$first-$second", "$first$second")) {
                 for (note in listOf("notes", "nodes", "nuts", "nots", "note")) {
                     assertEquals("$name $note Stop", VoiceCommand.Stop, VoiceCommand.parse("$name $note Stop"))
+                    assertEquals("$name $note Exit", VoiceCommand.ExitHandsFree, VoiceCommand.parse("$name $note Exit"))
                 }
                 assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parseShortBack("$name Back twenty"))
             }
@@ -91,7 +120,7 @@ class VoiceCommandTest {
                 assertNull("$name Back $suffix", VoiceCommand.parseShortBack("$name Back $suffix"))
                 assertNull("$name Notes Back $suffix", VoiceCommand.parse("$name Notes Back $suffix"))
             }
-            for (command in listOf("Stop", "End", "Record", "Play", "Pause", "Rewind 20")) {
+            for (command in listOf("Stop", "End", "Exit", "Record", "Play", "Pause", "Rewind 20")) {
                 assertNull("$name $command", VoiceCommand.parse("$name $command"))
             }
             assertNull(VoiceCommand.parse("Please $name Notes Stop"))
@@ -109,6 +138,7 @@ class VoiceCommandTest {
             "pause" to VoiceCommand.Pause,
             "play" to VoiceCommand.Play,
             "stop" to VoiceCommand.Stop,
+            "exit" to VoiceCommand.ExitHandsFree,
             "rewind" to VoiceCommand.RequestRewindDuration,
             "back" to VoiceCommand.RequestRewindDuration
         )
@@ -196,7 +226,7 @@ class VoiceCommandTest {
     @Test
     fun shortAddressDoesNotAuthorizeOtherCommands() {
         for (prefix in listOf("Chit-Chat", "ChitChat", "chit chat")) {
-            for (command in listOf("", "Record", "Record a standalone note", "Pause", "Play", "Stop", "Stop recording", "Rewind", "Rewind 20")) {
+            for (command in listOf("", "Record", "Record a standalone note", "Pause", "Play", "Stop", "Stop recording", "Exit", "Rewind", "Rewind 20")) {
                 val phrase = "$prefix $command"
                 assertNull(phrase, VoiceCommand.parse(phrase))
                 assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
@@ -249,6 +279,7 @@ class VoiceCommandTest {
             "Pause" to VoiceCommand.Pause,
             "Play" to VoiceCommand.Play,
             "Stop" to VoiceCommand.Stop,
+            "Exit" to VoiceCommand.ExitHandsFree,
             "Rewind 20 seconds" to VoiceCommand.Rewind(20),
             "Back 20" to VoiceCommand.Rewind(20)
         )
@@ -267,7 +298,7 @@ class VoiceCommandTest {
     @Test
     fun rejectsPreviousWakeNamesInBothParsingModes() {
         for (prefix in listOf("Ganesha Notes", "Ganesh Nots", "Ganesha Nuts", "Rider Notes", "Hey Jarvis")) {
-            for (command in listOf("record", "pause", "play", "stop", "rewind 20 seconds")) {
+            for (command in listOf("record", "pause", "play", "stop", "exit", "rewind 20 seconds")) {
                 val phrase = "$prefix $command"
                 assertNull(phrase, VoiceCommand.parse(phrase))
                 assertNull(phrase, VoiceCommand.parseAfterWake(phrase))

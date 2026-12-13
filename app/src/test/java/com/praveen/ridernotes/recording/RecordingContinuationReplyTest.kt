@@ -18,4 +18,13 @@ class RecordingContinuationReplyTest {
             assertEquals(text, RecordingContinuationReply.NO, parseRecordingContinuationReply(text))
         }
     }
+
+    @Test fun exitKeepsItsSeparateSessionEndingIntent() {
+        for (text in listOf("Exit", " EXIT! ", "Panda Notes Exit", "Tik-Tik Nodes Exit", "Hey Nuts Exit", "Chit-Chat Notes Exit")) {
+            assertEquals(text, RecordingContinuationReply.EXIT, parseRecordingContinuationReply(text))
+        }
+        for (text in listOf("exiting", "do not exit", "the exit is ahead", "exit yes", "yes exit")) {
+            assertEquals(text, RecordingContinuationReply.UNCLEAR, parseRecordingContinuationReply(text))
+        }
+    }
 }

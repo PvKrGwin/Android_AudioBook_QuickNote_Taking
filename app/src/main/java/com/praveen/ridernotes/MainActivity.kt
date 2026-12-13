@@ -1124,6 +1124,12 @@ class MainActivity : ComponentActivity() {
             ControlOwnership.markActive(session.lease)
         }
         when (command) {
+            VoiceCommand.ExitHandsFree -> {
+                HandsFreeSession.end(this)
+                completeVoiceCommand("Voice listening ended.", VoiceCommandFeedback.Cue.SESSION_CLOSE) {
+                    if (session.assistantId != null) returnFromAssistantSession()
+                }
+            }
             VoiceCommand.Record, VoiceCommand.RecordStandalone -> {
                 closeVoiceCommand(releaseOwnership = false)
                 val result = RecordingController.startVoice(
