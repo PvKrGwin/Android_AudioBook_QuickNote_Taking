@@ -127,6 +127,54 @@
       }
     },
     {
+      "file": "cue_hands_free_recording_limit.wav",
+      "method": "linear gain",
+      "input_gain_db": 0.64,
+      "before": {
+        "integrated_lufs": -17.65,
+        "true_peak_dbtp": -1.9,
+        "sample_peak_dbfs": -1.9387,
+        "rms_dbfs": -17.7443,
+        "clipped_samples": 0,
+        "frames": 49384,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "54c43c0eeeaf48182e8ecf1005d49621534a3b36c0947d248761af94c74d1ee0"
+      },
+      "after": {
+        "integrated_lufs": -17.01,
+        "true_peak_dbtp": -1.26,
+        "sample_peak_dbfs": -1.2988,
+        "rms_dbfs": -17.1043,
+        "clipped_samples": 0,
+        "frames": 49384,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "294fbc43a602d88d2e1511255b36142f9b3ca4149b528b1b358faac01ebf77f3"
+      },
+      "generation": {
+        "spoken_text": "Six-minute recording limit reached.",
+        "engine": "piper-tts 1.9.1",
+        "runtime": "onnxruntime 1.32.0",
+        "voice": "en_GB-alba-medium",
+        "model_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx",
+        "model_sha256": "1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7",
+        "config_sha256": "ed4b1f015a8aae5eb26d4bdeed7b712c660f5698a0dd954aa6df9c8be60b900b",
+        "seed": 42,
+        "length_scale": 1.0,
+        "noise_scale": 0.5,
+        "noise_w_scale": 0.333,
+        "volume": 0.8,
+        "leading_padding_ms": 40,
+        "trailing_padding_ms": 60,
+        "edge_fade_ms": 5,
+        "duration_seconds": 2.239637,
+        "attribution": "app/src/main/assets/voice-feedback/ATTRIBUTION.txt"
+      }
+    },
+    {
       "file": "cue_hands_free_rewinding.wav",
       "method": "linear gain",
       "input_gain_db": 1.75,

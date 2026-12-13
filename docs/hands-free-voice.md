@@ -19,6 +19,33 @@ the card and each new session starts compact. Expand/collapse controls expose
 their state to accessibility services. Last-session raw diagnostics keep their
 separate show/hide control within expanded setup details.
 
+An active voice recording has a separate, prominent red **Stop and save**
+control near the top of the app, before cloud notices and outside these collapsed
+cards. Returning to the app restores that control from the recorder's current
+state even though idle hands-free listening ends on app entry. A slow glow and
+light sweep highlight it while recording is active and the app is resumed;
+preparing, saving, background and disabled-animation states do not run the glow.
+The manual emergency Stop callback and existing tactile/star feedback remain.
+
+## Six-minute hands-free recording limit
+
+Each hands-free recording has a fixed six-minute limit measured from successful
+microphone startup using elapsed time. The limit covers both individual and
+media-linked hands-free notes. Wake calls, command retries, suspension prompts
+and returning to the app do not restart or remove it. The timer belongs to the
+recording, independently of the two-hour idle-listening session.
+
+At the deadline, the normal stop-and-save flow ends capture before announcing
+**“Six-minute recording limit reached”** and **“Recording ended.”** This avoids
+extending capture while the announcements play. The usual storage/failure
+feedback takes priority when applicable. A linked note follows its normal
+media-resume behavior after completion; an individual note simply finishes.
+
+The deadline callback carries the exact recording lease. Stop, failure and
+cleanup cancel it, and an older timer cannot stop a replacement recording.
+Existing Bluetooth/manual recording timers and topic recording behavior are
+unchanged.
+
 ## Automatic session exit
 
 Hands-free listening ends at the earlier of these events:

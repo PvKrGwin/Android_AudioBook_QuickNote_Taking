@@ -9,6 +9,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -16,6 +18,10 @@ import androidx.compose.ui.unit.dp
 import com.praveen.ridernotes.appearance.TactileButton
 import com.praveen.ridernotes.appearance.TactileTextButton
 import com.praveen.ridernotes.appearance.ToggleChoice
+import com.praveen.ridernotes.appearance.RecordingStopControl
+import com.praveen.ridernotes.recording.ControlOperation
+import com.praveen.ridernotes.recording.ControlOwnership
+import com.praveen.ridernotes.recording.ControlPhase
 
 @Composable
 internal fun VoiceCommandSettings(
@@ -63,9 +69,25 @@ internal fun VoiceCommandStatus(
     onStop: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val control by ControlOwnership.state.collectAsState()
     if (!listening && !recording && message == null) return
+    if (recording && control.operation == ControlOperation.RECORDING) {
+        when (control.phase) {
+            ControlPhase.PREPARING, ControlPhase.ACTIVE -> RecordingStopControl(
+                recordingInProgress = control.phase == ControlPhase.ACTIVE,
+                onStop = onStop
+            )
+            ControlPhase.FINISHING -> Text(
+                "Saving recording…",
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            else -> Unit
+        }
+        return
+    }
+    if (!listening && message == null) return
     val label = when {
-        recording -> "Voice mode · wake, beep, then Stop, End, Pause, Play or Back"
         listening -> "Listening · say your wake phrase + Record"
         else -> message.orEmpty()
     }
@@ -76,7 +98,6 @@ internal fun VoiceCommandStatus(
     ) {
         Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
         when {
-            recording -> TactileTextButton(onClick = onStop, playTapSound = false) { Text("Stop and save") }
             listening -> TactileTextButton(onClick = onCancel, playTapSound = false) { Text("Cancel") }
             else -> TactileTextButton(onClick = onDismiss) { Text("Dismiss") }
         }

@@ -138,16 +138,25 @@ listening without discarding an active recording. A stale timeout or end request
 cannot end a newer session. Starting from the already open app and configuration
 recreation do not count as a new foreground entry.
 
+An accepted hands-free recording has its own six-minute elapsed-time deadline
+from microphone startup, bound to that recording lease. It remains in force
+after app entry or the two-hour session exit, and wake/retry/cue activity cannot
+extend it. The normal stop-and-save path stops capture before announcing the
+limit and completion. Cleanup cancels the deadline; stale timers cannot stop
+another recording. The manual emergency Stop stays visible near the app header,
+with a red glow only during active foreground recording.
+
 `HandsFreeCommandCapture` binds its command window, native wake and Scrib result
-to the same lease and its existing window generation. Expiry/cancellation
-releases a window-owned INPUT lease. A result transfers its lease to the service;
+to the same lease and its existing window generation. Command-window expiry
+transfers the INPUT lease to the suspension announcement and releases it after
+the cue and acoustic tail; cancellation releases a capture-owned lease. A result transfers its lease to the service;
 closing the capture after transfer must not release the active recording.
 An unclear result returns that same INPUT/ACCEPTED lease to capture after the
 repeat cue, opening a fresh 15-second command window without another wake.
 This is the full capture/recognition deadline, not another 15 seconds from the
 start of speech; the user should speak promptly after the cue finishes.
 The handoff has no idle gap. A late cue cannot reopen input once its lease was
-released, promoted or replaced, and expiry releases the capture-owned lease.
+released, promoted or replaced.
 The keyword detector, local command decoder, Scrib fallback and recorder failure
 callback also check the captured recording identity.
 

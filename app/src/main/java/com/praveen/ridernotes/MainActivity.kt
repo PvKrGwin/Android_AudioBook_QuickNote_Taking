@@ -2877,6 +2877,8 @@ private fun DetectorScreen(
             }
 
             handsFreeStatus()
+            // Keep the manual recording Stop visible above expandable cloud notices on every tab.
+            voiceModeStatus()
 
             lowBattery?.let { percent ->
                 Card(
@@ -3085,7 +3087,6 @@ private fun DetectorScreen(
                 Text(message, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            voiceModeStatus()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)

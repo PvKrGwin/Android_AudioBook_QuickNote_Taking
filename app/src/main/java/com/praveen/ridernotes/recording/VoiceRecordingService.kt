@@ -68,6 +68,8 @@ class VoiceRecordingService : Service() {
     private var voiceWarningTone: ToneGenerator? = null
     private var warningBeepCount = 0
     private var autoStopAtElapsedMs = 0L
+    private val handsFreeRecordingLimit = HandsFreeRecordingLimit()
+    private var handsFreeRecordingAutoStop: Runnable? = null
     private var deferResumeUntilCallEnds = false
     private var stopCompletionStarted = false
     private var topicOnly = false
@@ -192,6 +194,10 @@ class VoiceRecordingService : Service() {
                     audio.mode == AudioManager.MODE_RINGTONE
                 ) {
                     stopAndSave("incoming cellular call", deferMediaResume = true, expectedLease = lease)
+                } else if (stopAtHandsFreeRecordingLimit()) {
+                    // The single deadline callback is primary; this existing
+                    // safety check also catches a delayed handler dispatch.
+                    return
                 } else {
                     handler.postDelayed(this, CALL_SAFETY_CHECK_MS)
                 }
@@ -844,8 +850,10 @@ class VoiceRecordingService : Service() {
             outputFile = file
 
             if (voiceControlled) startVoiceRecorder(file, lease) else startMediaRecorder(file)
+            val microphoneStartedAt = SystemClock.elapsedRealtime()
             recordingStarted = true
             check(RecordingController.markMicrophoneStarted(lease)) { "Recording ownership expired" }
+            scheduleHandsFreeRecordingLimit(lease, microphoneStartedAt)
             if (topicOnly) {
                 val startedAt = SystemClock.elapsedRealtime()
                 RecordingController.topicRecordingStartedAtElapsedMs = startedAt
@@ -859,7 +867,7 @@ class VoiceRecordingService : Service() {
                 if (voiceControlled) VOICE_RECORDING_NOTIFICATION
                 else "Recording voice note…"
             )
-            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · say your wake phrase, wait for the beep, then Stop, End, Pause, Play or Back to save.")
+            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · auto-saves after 6 minutes. To finish sooner, say your wake phrase, wait for the beep, then Stop, End, Pause, Play or Back.")
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "Recording started using $recordingInputLabel " +
@@ -869,7 +877,7 @@ class VoiceRecordingService : Service() {
             )
             when {
                 voiceControlled -> handler.postDelayed(voiceWarning, MAX_RECORDING_MS - WARNING_WINDOW_MS)
-                !topicOnly -> scheduleRecordingDeadline()
+                !topicOnly && !handsFreeRecording -> scheduleRecordingDeadline()
             }
             handler.post(callSafetyCheck)
         } catch (error: Exception) {
@@ -1330,6 +1338,17 @@ class VoiceRecordingService : Service() {
             playStorageWarning(status, cue) { finishStopAfterAnnouncement(lease) }
         } else if (handsFreeRecording && !saved && reason == "voice capture error") {
             announcement.playResource(R.raw.cue_hands_free_record_unavailable) { finishStopAfterAnnouncement(lease) }
+        } else if (handsFreeRecording && reason == HANDS_FREE_RECORDING_LIMIT_REASON) {
+            // Capture and metadata handling have already finished. Do not spend
+            // extra recording time speaking the automatic-stop reason.
+            stopHandler.postDelayed({
+                if (!isCurrentRecording(lease)) return@postDelayed
+                HandsFreeSession.updateMessage("Six-minute recording limit reached. Recording ended.")
+                updateNotification(if (saved) "Six-minute limit reached · recording saved" else "Six-minute limit reached · recording ended")
+                announcement.playResource(R.raw.cue_hands_free_recording_limit) {
+                    if (isCurrentRecording(lease)) announceRecordEndedAndComplete(null, lease)
+                }
+            }, ROUTE_SETTLE_MS)
         } else if (handsFreeRecording && reason == "voice command") {
             stopHandler.postDelayed({
                 if (isCurrentRecording(lease)) {
@@ -1377,6 +1396,44 @@ class VoiceRecordingService : Service() {
         refreshRecordingWakeLock()
     }
 
+    private fun scheduleHandsFreeRecordingLimit(lease: ControlLease, microphoneStartedAt: Long) {
+        handsFreeRecordingAutoStop?.let(handler::removeCallbacks)
+        handsFreeRecordingAutoStop = null
+        val deadline = handsFreeRecordingLimit.onMicrophoneStarted(lease, handsFreeRecording, microphoneStartedAt) ?: return
+        val callback = object : Runnable {
+            override fun run() {
+                if (!isCurrentRecording(deadline.lease)) return
+                val remaining = handsFreeRecordingLimit.remaining(
+                    deadline, recordingLease, recordingStarted, stopping, SystemClock.elapsedRealtime()
+                ) ?: return
+                if (remaining == 0L) stopAtHandsFreeRecordingLimit(deadline)
+                else handler.postDelayed(this, remaining)
+            }
+        }
+        handsFreeRecordingAutoStop = callback
+        handler.postDelayed(callback, (deadline.expiresAtElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        ButtonEventStore.record(ButtonEvent.recordingResult(
+            "HANDS_FREE_RECORDING_LIMIT_SCHEDULED: fixed 6 minutes from microphone start", true
+        ))
+    }
+
+    private fun stopAtHandsFreeRecordingLimit(
+        deadline: HandsFreeRecordingLimit.Deadline? = handsFreeRecordingLimit.activeDeadline
+    ): Boolean {
+        if (deadline == null || !isCurrentRecording(deadline.lease) ||
+            handsFreeRecordingLimit.remaining(
+                deadline, recordingLease, recordingStarted, stopping, SystemClock.elapsedRealtime()
+            ) != 0L) return false
+        val audioMode = getSystemService(AudioManager::class.java).mode
+        stopAndSave(
+            HANDS_FREE_RECORDING_LIMIT_REASON,
+            deferMediaResume = audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_RINGTONE ||
+                CallControlGateway.hasOngoingCall(this),
+            expectedLease = deadline.lease
+        )
+        return true
+    }
+
     private fun openExtensionWindow() {
         if (RecordingController.isExtensionWindowOpen || !recordingStarted || stopping) return
         RecordingController.isExtensionWindowOpen = true
@@ -1399,7 +1456,9 @@ class VoiceRecordingService : Service() {
             runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP, WARNING_BEEP_MS) }
             handler.postDelayed(releaseVoiceWarning, WARNING_BEEP_MS + 50L)
         }
-        ButtonEventStore.record(ButtonEvent.recordingResult("Voice note continues until stopped", true))
+        ButtonEventStore.record(ButtonEvent.recordingResult(
+            if (handsFreeRecording) "Voice note continues with a fixed six-minute limit" else "Voice note continues until stopped", true
+        ))
     }
 
     private fun releaseVoiceWarningTone() {
@@ -1408,6 +1467,9 @@ class VoiceRecordingService : Service() {
     }
 
     private fun cancelRecordingDeadline(updateController: Boolean = true) {
+        handsFreeRecordingAutoStop?.let(handler::removeCallbacks)
+        handsFreeRecordingAutoStop = null
+        handsFreeRecordingLimit.cancel()
         handler.removeCallbacks(deadlineWatchdog)
         handler.removeCallbacks(warningBeep)
         handler.removeCallbacks(voiceWarning)
@@ -1940,6 +2002,7 @@ class VoiceRecordingService : Service() {
         private const val VOICE_RECORDING_NOTIFICATION = "Recording · wake, then Stop, Pause, Play or Back after the beep"
         private const val WAV_HEADER_BYTES = 44L
         private const val MAX_RECORDING_MS = 40_000L
+        private const val HANDS_FREE_RECORDING_LIMIT_REASON = "six-minute hands-free recording limit"
         private const val CALL_SAFETY_CHECK_MS = 500L
         private const val WARNING_WINDOW_MS = 4_000L
         private const val WARNING_BEEP_COUNT = 8
