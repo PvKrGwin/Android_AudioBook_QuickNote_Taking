@@ -3,7 +3,7 @@ package com.praveen.ridernotes.recording
 /**
  * One elapsed-time deadline per hands-free recording window. Only an explicit
  * continuation Yes can renew it; wake phrases and other callbacks cannot. This is
- * independent of the wake-listening session, so app entry or its two-hour limit
+ * independent of the wake-listening session, so app entry or its six-hour limit
  * cannot remove the cap from an already accepted note.
  */
 internal class HandsFreeRecordingLimit {

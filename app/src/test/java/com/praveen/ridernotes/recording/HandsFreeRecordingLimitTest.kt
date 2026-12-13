@@ -31,7 +31,7 @@ class HandsFreeRecordingLimitTest {
         val limit = HandsFreeRecordingLimit()
         val microphoneStart = HandsFreeSessionLifetime.DURATION_MS - 60_000L
         val deadline = checkNotNull(limit.onMicrophoneStarted(lease, true, microphoneStart))
-        // The separate wake session reaches its two-hour limit one minute into
+        // The separate wake session reaches its six-hour limit one minute into
         // this note. Its recording still has five minutes before automatic save.
         assertEquals(300_000L, limit.remaining(deadline, lease, true, false, HandsFreeSessionLifetime.DURATION_MS))
         assertEquals(0L, limit.remaining(deadline, lease, true, false, microphoneStart + 360_000L))

@@ -131,7 +131,7 @@ again if that same session is still enabled and call/battery guards permit it.
 Choosing End listening while suspended prevents automatic restart. Playback
 transactions similarly pause the other loop and return it to ready when done.
 
-The enabled session has a fixed two-hour elapsed-time deadline. Owning a command,
+The enabled session has a fixed six-hour elapsed-time deadline. Owning a command,
 recording, or waiting for another controller does not extend it. Returning Rider
 Notes to the foreground also ends the session. Both exits disable future wake
 listening without discarding an active recording. A stale timeout or end request
@@ -142,10 +142,14 @@ An accepted hands-free recording has its own six-minute elapsed-time deadline
 from microphone startup, bound to that recording lease. Thirty seconds before
 the deadline, a continuation request waits for the current command stage to finish;
 its generation-fenced question and beep then open a Yes/No reply stage. Only an
-accepted Yes before the deadline renews six minutes from
-that answer; unclear-answer retries use the remaining current budget. The timer
-remains active after app entry or the two-hour session exit. No answer, No or
-Stop ends through normal stop/save; capture stops before the completion cue.
+accepted Yes before the deadline renews six minutes from that answer. Each
+continuation question permits one spoken retry for a nonblank unclear answer;
+its cue reopens only the remaining current budget. Blank results do not consume
+that retry. After it is used, further unclear results remain silent and leave the
+same window open for clear Yes, No or Stop until the original deadline. Duplicate
+question requests cannot reset this budget. The timer remains active after app
+entry or the six-hour session exit. No answer, No or Stop ends through normal
+stop/save; capture stops before the completion cue.
 Cleanup cancels the deadline; stale timers cannot stop or renew another recording.
 
 The separate 15-second speech-inactivity gate is also tied to the recording lease.
@@ -157,22 +161,34 @@ The manual emergency Stop stays visible near the app header, with a red glow onl
 during active foreground recording.
 
 `HandsFreeCommandCapture` binds its command window, native wake and Scrib result
-to the same lease and its existing window generation. Command-window expiry
-transfers the INPUT lease to the suspension announcement and releases it after
-the cue and acoustic tail; cancellation releases a capture-owned lease. A result transfers its lease to the service;
-closing the capture after transfer must not release the active recording.
-An unclear result returns that same INPUT/ACCEPTED lease to capture after the
-repeat cue, opening a fresh 15-second command window without another wake.
-This is the full capture/recognition deadline, not another 15 seconds from the
-start of speech; the user should speak promptly after the cue finishes.
-The handoff has no idle gap. A late cue cannot reopen input once its lease was
-released, promoted or replaced.
+to the same lease and window generation. An ordinary wake interaction has an
+absolute 60-second deadline from admission, covering cues, recognition, retries
+and a Back duration follow-up. Each attempt has up to 15 seconds after its cue
+tail, capped by that original deadline. Capture and recognition must both finish
+within the window; starting speech does not extend it.
+
+Each ordinary command stage permits one spoken unclear retry. The same
+INPUT/ACCEPTED lease returns to capture after the repeat cue without an idle gap
+or another wake phrase. The new window generation rejects stale results, but
+does not reset the stage's retry count or the absolute deadline. A second unclear
+result, an attempt timeout or the absolute deadline transfers the INPUT lease to
+one suspension announcement. The lease releases after its cue and acoustic tail;
+a five-second cooldown then excludes both normal wake and inline-Back audio
+before fresh wake admission resumes. The enabled session stays on.
+
+Cancellation releases a capture-owned lease. An accepted command transfers its
+lease to the service; closing capture after that transfer must not release an
+active recording or playback operation. A late cue cannot reopen input once its
+lease was released, promoted or replaced, and an old input timer cannot stop the
+accepted operation.
 
 A bare Back/Rewind creates a pending-duration request, with no default seek.
 Idle capture keeps the same INPUT lease through the **How many seconds?** cue
-and opens a fresh 15-second duration window after the cue tail. That stage accepts
+and opens a duration window of up to 15 seconds after the cue tail. That stage accepts
 only a supported amount (10, 20, 30, 40, 50 or 60); it does not interpret Eight/8
-as the normal Pause alias. Unknown-duration retries keep the duration stage, and
+as the normal Pause alias. An accepted transition to the number stage grants its
+own one-retry allowance, while keeping the same original 60-second wake deadline.
+Its unclear retry remains in the duration stage; a second unclear result or
 timeout announces suspension without changing playback. Foreground voice input
 uses the same command intent and retains its session lease during this follow-up.
 During a media-linked recording, the duration stage belongs to the existing
@@ -180,6 +196,14 @@ recording lease and wake generation. The note continues until a complete ending
 command is accepted or its six-minute recording limit is reached. For individual
 or topic-only recording, bare Back is normalized to Stop in the recording context
 and ends/saves immediately, without an unused duration question.
+
+The recording command gate admits a new normal wake only from `WAITING_WAKE`.
+Duplicates during a pending cue or open command/amount window cannot create a
+new generation, replay the cue or extend that window. Addressed Stop and armed
+ending commands still work. Ordinary unrecognized recording-ending words stay
+silent within their existing 15-second window; these recording stages do not use
+the idle command retry/cooldown policy. Continuation answers instead use the
+separate one-retry rule and fixed recording deadline described above.
 
 Stop is parsed as its own intent. Idle/foreground playback dispatch maps it to
 Pause; a recording-owned Stop continues through the normal recording end/save
@@ -231,6 +255,11 @@ foreign owner, stale recording and playback cases. Hands-free lifecycle checks
 cover suspension, resumption and ending an enabled session while suspended.
 Additional checks cover the finishing-recording to playback transition, rotated
 operation identity and rejection of a stale recording lease after handoff.
+Command-policy checks cover one unclear retry per stage, the absolute 60-second
+wake deadline across Back follow-up, and the five-second wake cooldown. Recording
+gate checks cover duplicate wake rejection, one continuation retry, silent blank
+or exhausted replies, and timely Yes/No/Stop after that retry without deadline
+renewal from noise. Session checks use the six-hour expiry boundary.
 Existing command, duration, recording-ending fallback and recording-startup
 tests remain in the Android unit-test run.
 

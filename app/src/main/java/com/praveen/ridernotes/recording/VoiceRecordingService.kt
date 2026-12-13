@@ -476,8 +476,12 @@ class VoiceRecordingService : Service() {
                     when (result) {
                         is LockScreenVoiceCommandDetector.Result.Command -> handleHandsFreeCommand(result.command, lease)
                         LockScreenVoiceCommandDetector.Result.Unclear -> {
-                            HandsFreeSession.updateMessage("Command not clear. Please say just the command again.")
-                            announceHandsFreeCue(VoiceCommandFeedback.Cue.UNCLEAR, lease, retryCapture = capture)
+                            val prompt = capture.prepareUnclearRetry(lease)
+                            if (prompt != null) {
+                                HandsFreeSession.updateMessage("Command not clear. Please say just the command again.")
+                                announceHandsFreeCue(VoiceCommandFeedback.Cue.UNCLEAR, lease,
+                                    retryCapture = capture, retryPrompt = prompt)
+                            } else suspendHandsFreeCommand(capture, lease)
                         }
                     }
                 } else {
@@ -487,12 +491,7 @@ class VoiceRecordingService : Service() {
             onCommandWindowExpired = { lease ->
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L &&
                     ControlOwnership.isCurrent(lease) && canHandleHandsFreeCommand()) {
-                    // The capture transfers its exact input reservation and stays
-                    // paused until this cue finishes, so it cannot hear itself.
-                    handsFreeCommandLease = lease
-                    HandsFreeSession.updateMessage("Wake-up suspended · say your wake phrase again.")
-                    updateNotification("Hands-free · waiting for your next wake phrase")
-                    announceHandsFreeCue(VoiceCommandFeedback.Cue.WAKE_SUSPENDED, lease)
+                    suspendHandsFreeCommand(capture, lease)
                 } else {
                     ControlOwnership.release(lease)
                 }
@@ -596,9 +595,14 @@ class VoiceRecordingService : Service() {
                 }
             }
             VoiceCommand.RequestRewindDuration -> {
-                HandsFreeSession.updateMessage("Back · how many seconds?")
-                announceHandsFreeCue(VoiceCommandFeedback.Cue.REWIND_AMOUNT, lease,
-                    retryCapture = handsFreeCapture)
+                val capture = handsFreeCapture
+                val prompt = capture?.prepareRewindDuration(lease)
+                if (prompt != null) {
+                    HandsFreeSession.updateMessage("Back · how many seconds?")
+                    announceHandsFreeCue(VoiceCommandFeedback.Cue.REWIND_AMOUNT, lease,
+                        retryCapture = capture, retryPrompt = prompt)
+                } else if (capture != null) suspendHandsFreeCommand(capture, lease)
+                else finishHandsFreeCommand(lease)
             }
             VoiceCommand.Stop, VoiceCommand.Pause, VoiceCommand.Play, is VoiceCommand.Rewind -> {
                 if (!ControlOwnership.promote(lease, ControlOperation.PLAYBACK)) {
@@ -621,20 +625,38 @@ class VoiceRecordingService : Service() {
         }
     }
 
+    private fun suspendHandsFreeCommand(capture: HandsFreeCommandCapture, lease: ControlLease) {
+        if (handsFreeCapture !== capture || !ControlOwnership.isCurrent(lease) ||
+            !capture.suspendTurn(lease)) return
+        // Claim the terminal transition once before speaking. The capture stays
+        // paused through the cue, then excludes five seconds of wake audio.
+        handsFreeCommandLease = lease
+        HandsFreeSession.updateMessage("Wake-up suspended · wake listening resumes in 5 seconds.")
+        updateNotification("Hands-free · waiting for your next wake phrase")
+        announceHandsFreeCue(VoiceCommandFeedback.Cue.WAKE_SUSPENDED, lease)
+    }
+
     private fun announceHandsFreeCue(
         cue: VoiceCommandFeedback.Cue,
         lease: ControlLease,
-        retryCapture: HandsFreeCommandCapture? = null
+        retryCapture: HandsFreeCommandCapture? = null,
+        retryPrompt: HandsFreeCommandTurn.Prompt? = null
     ) {
         fun completeCue() {
             if (handsFreeCommandLease != lease) return
-            if (retryCapture != null && handsFreeCapture === retryCapture &&
-                canHandleHandsFreeCommand() && (if (cue == VoiceCommandFeedback.Cue.REWIND_AMOUNT)
-                        retryCapture.retryAfterUnclear(lease, durationOnly = true)
-                    else retryCapture.retryAfterUnclear(lease))) {
-                // The capture adopted the same reservation. Do not release it
-                // between the retry prompt and the next bare command.
-                handsFreeCommandLease = null
+            if (retryCapture != null && retryPrompt != null) {
+                // Multiple stages deliberately share a lease. An old callback
+                // must neither reopen input nor release a newer same-lease step.
+                if (handsFreeCapture !== retryCapture || !retryCapture.isCurrentPrompt(retryPrompt) ||
+                    !canHandleHandsFreeCommand()) return
+                when (retryCapture.resumeAfterPrompt(retryPrompt)) {
+                    is HandsFreeCommandTurn.Resume.Ready -> {
+                        // Capture adopted the reservation without an ownership gap.
+                        handsFreeCommandLease = null
+                    }
+                    HandsFreeCommandTurn.Resume.Expired -> suspendHandsFreeCommand(retryCapture, lease)
+                    HandsFreeCommandTurn.Resume.Stale -> Unit
+                }
             } else finishHandsFreeCommand(lease)
         }
         try {
@@ -722,7 +744,7 @@ class VoiceRecordingService : Service() {
         handler.removeCallbacks(handsFreeSafetyCheck)
         cancelHandsFreeExpiration()
         // An accepted recording-end command belongs to the recording, even when
-        // app entry or the two-hour limit ends the idle listening session.
+        // app entry or the six-hour limit ends the idle listening session.
         val commandLease = handsFreeCommandLease
         val preserveRecordedCommand = !serviceDestroyed && commandLease != null &&
             recordedNotePlaybackLease == commandLease

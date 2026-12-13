@@ -57,4 +57,43 @@ class HandsFreeCommandTimeoutTest {
             if (owner != ControlOwner.HANDS_FREE) assertFalse(allowed(machine, next))
         }
     }
+
+    @Test fun totalTurnDeadlineStillExpiresWhileACueHasNoOpenCaptureWindow() {
+        val machine = ControlStateMachine()
+        val lease = checkNotNull(machine.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT))
+        val turns = HandsFreeCommandTurn()
+        val turn = checkNotNull(turns.begin(lease, 1_000L))
+        checkNotNull(turns.prepareRetry(lease, 4_000L))
+        assertFalse(allowed(machine, lease, now = turn.deadlineMs,
+            paused = true, commandWindowOpen = false))
+        assertFalse(canExpireHandsFreeTurn(machine.snapshot, turn, turns.current(), turn.deadlineMs - 1L, false))
+        assertTrue(canExpireHandsFreeTurn(machine.snapshot, turn, turns.current(), turn.deadlineMs, false))
+        assertFalse(canExpireHandsFreeTurn(machine.snapshot, turn, turns.current(), turn.deadlineMs, true))
+        assertFalse(canExpireHandsFreeTurn(machine.snapshot, turn.copy(), turns.current(), turn.deadlineMs, false))
+        assertTrue(turns.suspend(lease))
+        assertFalse(canExpireHandsFreeTurn(machine.snapshot, turn, turns.current(), turn.deadlineMs, false))
+    }
+
+    @Test fun totalTurnTimerCannotInterruptAPromotedOrReplacedOwner() {
+        for (operation in listOf(ControlOperation.RECORDING, ControlOperation.PLAYBACK)) {
+            val machine = ControlStateMachine()
+            val lease = checkNotNull(machine.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT))
+            val turns = HandsFreeCommandTurn()
+            val turn = checkNotNull(turns.begin(lease, 1_000L))
+            assertTrue(machine.promote(lease, operation))
+            assertFalse(canExpireHandsFreeTurn(machine.snapshot, turn, turn, turn.deadlineMs, false))
+        }
+        val machine = ControlStateMachine()
+        val lease = checkNotNull(machine.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT))
+        val turns = HandsFreeCommandTurn()
+        val turn = checkNotNull(turns.begin(lease, 1_000L))
+        machine.markFinishing(lease)
+        assertFalse(canExpireHandsFreeTurn(machine.snapshot, turn, turn, turn.deadlineMs, false))
+        machine.release(lease)
+        val replacement = checkNotNull(machine.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT))
+        assertFalse(canExpireHandsFreeTurn(machine.snapshot, turn, turn, turn.deadlineMs, false))
+        turns.cancel(lease)
+        val replacementTurn = checkNotNull(turns.begin(replacement, turn.deadlineMs))
+        assertFalse(canExpireHandsFreeTurn(machine.snapshot, turn, replacementTurn, turn.deadlineMs, false))
+    }
 }

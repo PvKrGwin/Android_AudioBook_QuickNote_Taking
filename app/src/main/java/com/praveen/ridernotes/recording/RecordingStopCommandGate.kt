@@ -39,6 +39,7 @@ internal class RecordingStopCommandGate {
         private set
     val awaitingContinuation: Boolean get() = phase == Phase.CONTINUATION_CUE || phase == Phase.CONTINUATION_WINDOW
     private var continuationDeadlineMs = 0L
+    private var continuationRetryUsed = false
     private var wakeWords = ""
     private var wakeAtMs = 0L
     private var cueAtMs = 0L
@@ -95,6 +96,9 @@ internal class RecordingStopCommandGate {
     fun match(keyword: Keyword, words: String, nowMs: Long): Event? {
         if (!acceptsAudio(nowMs) || awaitingContinuation) return null
         if (keyword == Keyword.WAKE) {
+            // Another recognition of the same address cannot restart an armed
+            // interaction, postpone its deadline, or request another cue.
+            if (phase != Phase.WAITING_WAKE) return null
             generation++
             phase = Phase.WAITING_CUE
             awaitingRewindDuration = false
@@ -137,9 +141,11 @@ internal class RecordingStopCommandGate {
     /** The timed recording warning owns its own purpose and cannot be extended by noise. */
     fun requestContinuation(deadlineMs: Long, nowMs: Long): Event.ContinuationRequested? {
         if (phase == Phase.CLOSED || phase == Phase.STOPPED || deadlineMs <= nowMs) return null
+        if (awaitingContinuation || phase == Phase.CONTINUED_CUE) return null
         generation++
         awaitingRewindDuration = false
         continuationDeadlineMs = deadlineMs
+        continuationRetryUsed = false
         phase = Phase.CONTINUATION_CUE
         cueAtMs = nowMs
         quietSamples = 0
@@ -161,6 +167,12 @@ internal class RecordingStopCommandGate {
         reply: RecordingContinuationReply, words: String, expectedGeneration: Long, nowMs: Long
     ): Event.ContinuationAnswered? {
         if (phase != Phase.CONTINUATION_WINDOW || bareCommandGeneration(nowMs) != expectedGeneration) return null
+        if (reply == RecordingContinuationReply.UNCLEAR) {
+            // A blank decode is silence. One spoken retry belongs to the whole
+            // question, even when its cue creates a new decoder generation.
+            if (words.none { it.isLetterOrDigit() } || continuationRetryUsed) return null
+            continuationRetryUsed = true
+        }
         generation++
         phase = when (reply) {
             RecordingContinuationReply.YES -> Phase.CONTINUED_CUE
@@ -229,6 +241,7 @@ internal class RecordingStopCommandGate {
         generation++
         awaitingRewindDuration = false
         continuationDeadlineMs = 0L
+        continuationRetryUsed = false
         phase = Phase.CLOSED
     }
 

@@ -3,12 +3,12 @@ package com.praveen.ridernotes.recording
 internal enum class HandsFreeEndReason(val message: String) {
     USER("Hands-free listening ended."),
     APP_OPEN("Hands-free listening ended when Rider Notes opened."),
-    TIMEOUT("Hands-free listening ended after 2 hours.")
+    TIMEOUT("Hands-free listening ended after 6 hours.")
 }
 
 /** A session's elapsed-time deadline is fixed when listening is accepted. */
 internal object HandsFreeSessionLifetime {
-    const val DURATION_MS = 2 * 60 * 60 * 1_000L
+    const val DURATION_MS = 6 * 60 * 60 * 1_000L
 
     fun deadline(startedAtElapsedMs: Long): Long =
         if (startedAtElapsedMs > 0L) startedAtElapsedMs + DURATION_MS else 0L

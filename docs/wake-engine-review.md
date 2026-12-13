@@ -29,7 +29,7 @@ can remain active. Actual recording adds file writing, its partial wake lock and
 bounded recognition fallback work.
 
 No device battery-drain measurement establishes a percentage per hour or
-negligible consumption. The fixed two-hour limit, app-entry exit and below-15%
+negligible consumption. The fixed six-hour limit, app-entry exit and below-15%
 battery safeguard remain active. Existing recordings still finish through their
 save/cleanup path when background listening exits.
 

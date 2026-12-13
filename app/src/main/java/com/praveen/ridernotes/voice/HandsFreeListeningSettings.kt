@@ -91,29 +91,33 @@ internal fun HandsFreeListeningSettings(
                 Text("Chit-Chat Notes · Tik-Tik Notes · Panda Notes · Hey Notes", fontWeight = FontWeight.SemiBold)
                 Text("Notes, Nodes and Nuts work with each phrase. Panda also accepts Ponda, Pound and Pan; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("After the beep, Play also accepts Clay, Pray or Prey. Pause also accepts Wait, Weight, Way, Eight, Ate, Bus, Bose, Boss, Browse or Puss. If a command is unclear, wait for the repeat prompt and say just the command again within 15 seconds.",
+                Text("After the beep, Play also accepts Clay, Pray or Prey. Pause also accepts Wait, Weight, Way, Eight, Ate, Bus, Bose, Boss, Browse or Puss. An unclear ordinary command gets one repeat prompt; say just the command again within the next 15-second window.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("Stop pauses media when no recording is active. During recording, Stop ends and saves the note.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("When the command window times out, “Wake-up suspended” plays and the app waits for another wake phrase. Hands-free stays on, and an active recording continues.",
+                Text("For ordinary hands-free commands, another unclear answer or a timeout plays “Wake-up suspended”. Wait 5 seconds after the announcement before a new wake phrase. All command attempts, prompts and a Back follow-up share a 60-second limit from the wake; hands-free mode stays on.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("For rewind, say “Panda Back” or say “Back” after the wake beep. The app asks “How many seconds?” Then say 10, 20, 30, 40, 50 or 60 within 15 seconds, without another wake phrase. Silence suspends the command without rewinding.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("During ordinary listening, the number stage gets its own one repeat prompt. Its question and answer still share the original 60-second wake limit, so less than 15 seconds may remain.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("You can also say “Panda Back 20” or, after the wake beep, “Back 20” as one phrase. The shortcut works with Chit-Chat, Tik-Tik and Hey too. The word “seconds” is optional.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("To finish a voice recording, say your wake phrase, wait for the beep to finish, then say Stop, End, Pause, Play or Back with an optional number. Speak promptly and finish within the 15-second window. “Pan Notes End” also works as one phrase.",
                     style = MaterialTheme.typography.bodySmall)
+                Text("Repeating the wake phrase while a recording command is pending does not restart its window or beep again. If the window expires, “Wake-up suspended” plays; the recording continues under its own silence and six-minute timers.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text("Hands-free recordings save and end after 15 seconds without detected speech. Nearby voices or TV speech may still count as speech. The silence check pauses while the app speaks or listens for a command.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("Around 5 minutes 30 seconds, after any current command finishes, the app asks whether to continue and beeps. Say Yes to renew the six-minute timer. An unclear answer gets the repeat prompt; without a clear Yes by the deadline, the note saves and ends. Opening Rider Notes shows the red Stop and save control.",
+                Text("Around 5 minutes 30 seconds, after any current command finishes, the app asks whether to continue and beeps. Say Yes to renew the six-minute timer. An unclear answer gets one repeat prompt, then the app listens quietly for Yes, No or Stop until the original deadline. Silence or another unclear answer never extends it; without a clear Yes, the note saves and ends. Opening Rider Notes shows the red Stop and save control.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. An individual recording simply ends without controlling media.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
                     style = MaterialTheme.typography.bodySmall)
                 Text(
-                    "Listening ends automatically after 2 hours or when you reopen Rider Notes. " +
-                        "You can also end it manually; the battery limit remains 15%. " +
+                    "Listening ends automatically after 6 hours or when you reopen Rider Notes. " +
+                        "You can also end it manually; listening stops below 15% battery. " +
                         "One reminder plays after 30 minutes, once any active command or recording finishes."
                 )
                 Text("Wake listening keeps the microphone active and uses a local keyword detector. Battery use depends on your phone and microphone route.",
@@ -201,7 +205,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                 if (state.suspendedForOwner) Text("Voice listening resumes after the current operation finishes.")
                 Text("Wake and recording Stop: local keywords · commands: local speech, then Scrib fallback")
                 Text("Status: " + (state.message ?: "Starting"))
-                Text("Auto-exit after 2 hours or when you reopen Rider Notes.",
+                Text("Auto-exit after 6 hours or when you reopen Rider Notes.",
                     style = MaterialTheme.typography.bodySmall)
             }
         }

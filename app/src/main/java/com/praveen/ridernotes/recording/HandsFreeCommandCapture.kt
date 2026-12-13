@@ -73,12 +73,49 @@ internal class HandsFreeCommandCapture(
     private val windowLock = Any()
     private var windowGeneration = 0L
     private var windowLease: ControlLease? = null
+    private val commandTurn = HandsFreeCommandTurn()
+    private var turnExpiry: Runnable? = null
+    private var cooldownObserved = false // Reader-thread-owned.
     private var scribProbe: ScribCommandProbe? = null // Main-thread-owned, one per submission.
     private val commandAudio = RecentVoiceSamples(16000 * 4)
     private val inlineBackAudio = InlineBackCommandCapture()
     private var speechStart = -1L
     private var quiet = 0
     private var expiry: Runnable? = null
+
+    /** This timer remains live while a retry/question cue has paused capture. */
+    private fun scheduleTurnExpiry(turn: HandsFreeCommandTurn.Turn) {
+        if (!commandTurn.isCurrent(turn) || closed.get()) return
+        turnExpiry?.let(main::removeCallbacks)
+        val check = object : Runnable {
+            override fun run() {
+                if (!commandTurn.isCurrent(turn) || closed.get()) return
+                val now = SystemClock.elapsedRealtime()
+                if (now < turn.deadlineMs) {
+                    main.postDelayed(this, turn.deadlineMs - now)
+                    return
+                }
+                if (!canExpireHandsFreeTurn(ControlOwnership.snapshot, turn,
+                        currentTurn = commandTurn.current(), nowMs = now, captureClosed = closed.get())) {
+                    // A promoted recording or playback command owns its own
+                    // lifetime. This old input timer must not interrupt it.
+                    commandTurn.cancel(turn.lease)
+                    return
+                }
+                paused.set(true)
+                endWindow(releaseLease = false)
+                scribText = "Wake interaction reached its total time limit"
+                onCommandWindowExpired(turn.lease)
+            }
+        }
+        turnExpiry = check
+        main.postDelayed(check, (turn.deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+    }
+
+    private fun cancelTurnExpiry() {
+        turnExpiry?.let(main::removeCallbacks)
+        turnExpiry = null
+    }
 
     private fun scheduleWindowExpiry(generation: Long) {
         expiry?.let(main::removeCallbacks)
@@ -116,23 +153,30 @@ internal class HandsFreeCommandCapture(
 
     private fun beginWindow(directBack: Boolean, after: Long, until: Long): Long? =
         synchronized(windowLock) {
-            if (closed.get() || paused.get() || commandUntil != 0L) return@synchronized null
+            val now = SystemClock.elapsedRealtime()
+            if (closed.get() || paused.get() || commandUntil != 0L || !commandTurn.canWake(now)) return@synchronized null
             val lease = ControlOwnership.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT)
                 ?: return@synchronized null
+            val turn = commandTurn.begin(lease, now)
+            if (turn == null) {
+                ControlOwnership.release(lease)
+                return@synchronized null
+            }
             windowGeneration++
             windowLease = lease
             directBackWindow = directBack
             awaitingRewindDuration = false
             commandAfter = after
-            commandUntil = until
+            commandUntil = minOf(until, turn.deadlineMs)
             submitted = false
+            postIfOpen { scheduleTurnExpiry(turn) }
             windowGeneration
         }
 
     private fun isCurrentWindow(generation: Long): Boolean = synchronized(windowLock) {
         windowGeneration == generation && commandUntil != 0L &&
             windowLease?.let(ControlOwnership::isCurrent) == true &&
-            !closed.get() && !paused.get() && SystemClock.elapsedRealtime() <= commandUntil
+            !closed.get() && !paused.get() && SystemClock.elapsedRealtime() < commandUntil
     }
 
     private fun finishCommand(generation: Long, command: VoiceCommand?) {
@@ -141,6 +185,10 @@ internal class HandsFreeCommandCapture(
         // The service keeps this exact input lease through command acknowledgement
         // or promotes it into a recording. Closing this window must not release it.
         endWindow(releaseLease = false)
+        if (command != null && command != VoiceCommand.RequestRewindDuration) {
+            commandTurn.cancel(lease)
+            cancelTurnExpiry()
+        }
         if (command != null) onResult(LockScreenVoiceCommandDetector.Result.Command(command), lease)
         else onResult(LockScreenVoiceCommandDetector.Result.Unclear, lease)
     }
@@ -321,7 +369,8 @@ internal class HandsFreeCommandCapture(
         if (!isCurrentWindow(generation)) return
         wakeCueStatus = cue
         commandAfter = SystemClock.elapsedRealtime() + delayMs
-        commandUntil = commandAfter + 15000L
+        val lease = synchronized(windowLock) { windowLease } ?: return
+        commandUntil = commandTurn.boundDeadline(lease, commandAfter + HandsFreeCommandTurn.COMMAND_WINDOW_MS)
         resetRequested.set(true)
         scribText = "Wake detected · say command"
         onWakeStatus("Wake detected · say “Record” or another command.")
@@ -355,7 +404,11 @@ internal class HandsFreeCommandCapture(
         tone = null
         if (focusHeld) runCatching { manager.abandonAudioFocusRequest(focus) }
         focusHeld = false
-        if (releaseLease && lease != null) ControlOwnership.release(lease)
+        if (releaseLease && lease != null) {
+            commandTurn.cancel(lease)
+            cancelTurnExpiry()
+            ControlOwnership.release(lease)
+        }
         return true
     }
 
@@ -441,52 +494,96 @@ internal class HandsFreeCommandCapture(
     }
 
     fun continueListening() {
-        if (closed.get() || ControlOwnership.snapshot.lease != null) return
-        if (paused.get() && Looper.myLooper() == Looper.getMainLooper()) endWindow()
-        awaitingRewindDuration = false
-        resetRequested.set(true)
-        paused.set(false)
+        synchronized(windowLock) {
+            // The PCM thread can admit inline Back. Recheck ownership under the
+            // same lock so a duplicate resume cannot erase its newly opened turn.
+            if (closed.get() || ControlOwnership.snapshot.lease != null) return
+            if (paused.get() && Looper.myLooper() == Looper.getMainLooper()) endWindow()
+            commandTurn.resumeWake(SystemClock.elapsedRealtime())
+            cancelTurnExpiry()
+            awaitingRewindDuration = false
+            resetRequested.set(true)
+            paused.set(false)
+        }
+        if (commandTurn.cooldownRemaining(SystemClock.elapsedRealtime()) > 0L) {
+            onWakeStatus("Wake-up suspended · wake listening resumes in 5 seconds.")
+        }
     }
 
-    /**
-     * The service calls this after its unclear-command cue has finished. Adopt
-     * the same input reservation so another loop cannot take control between
-     * "please repeat" and the user's next command. No second wake is required.
-     */
-    fun retryAfterUnclear(lease: ControlLease, durationOnly: Boolean = awaitingRewindDuration): Boolean {
-        if (Looper.myLooper() != Looper.getMainLooper()) return false
+    private fun canPreparePrompt(lease: ControlLease): Boolean = canRetryHandsFreeCommand(
+        ControlOwnership.snapshot, lease,
+        capturePaused = paused.get(), captureClosed = closed.get(),
+        windowActive = windowLease != null || commandUntil != 0L
+    )
+
+    /** Reserve before speaking, so noise cannot purchase another unlimited retry. */
+    fun prepareUnclearRetry(lease: ControlLease): HandsFreeCommandTurn.Prompt? = synchronized(windowLock) {
+        if (!canPreparePrompt(lease)) null else commandTurn.prepareRetry(lease, SystemClock.elapsedRealtime())
+    }
+
+    fun prepareRewindDuration(lease: ControlLease): HandsFreeCommandTurn.Prompt? = synchronized(windowLock) {
+        if (!canPreparePrompt(lease)) null else commandTurn.prepareRewindDuration(lease, SystemClock.elapsedRealtime())
+    }
+
+    fun isCurrentPrompt(prompt: HandsFreeCommandTurn.Prompt): Boolean =
+        !closed.get() && commandTurn.isCurrentPrompt(prompt)
+
+    /** Claim once, before the service releases input and resumes wake listening. */
+    fun suspendTurn(lease: ControlLease): Boolean {
+        if (!commandTurn.suspend(lease)) return false
+        cancelTurnExpiry()
+        return true
+    }
+
+    /** A one-use cue token keeps an old callback from reopening or releasing a newer step. */
+    fun resumeAfterPrompt(prompt: HandsFreeCommandTurn.Prompt): HandsFreeCommandTurn.Resume {
+        if (Looper.myLooper() != Looper.getMainLooper()) return HandsFreeCommandTurn.Resume.Stale
+        val lease = prompt.lease
+        var admission: HandsFreeCommandTurn.Resume = HandsFreeCommandTurn.Resume.Stale
         val generation = synchronized(windowLock) {
-            if (!canRetryHandsFreeCommand(
-                    ControlOwnership.snapshot, lease,
-                    capturePaused = paused.get(), captureClosed = closed.get(),
-                    windowActive = windowLease != null || commandUntil != 0L
-                )) return@synchronized null
+            if (!commandTurn.isCurrentPrompt(prompt) || !canPreparePrompt(lease)) return@synchronized null
+            val after = SystemClock.elapsedRealtime() + 80L
+            val result = commandTurn.resume(prompt, after)
+            admission = result
+            if (result !is HandsFreeCommandTurn.Resume.Ready) return@synchronized null
             windowGeneration++
             windowLease = lease
             directBackWindow = false
-            awaitingRewindDuration = durationOnly
+            awaitingRewindDuration = result.stage == HandsFreeCommandTurn.Stage.REWIND_DURATION
             submitted = false
-            commandAfter = SystemClock.elapsedRealtime() + 80L
-            commandUntil = commandAfter + 15000L
+            commandAfter = after
+            commandUntil = result.deadlineMs
             // Publish a fresh decoder/audio buffer before the reader is unpaused.
             resetRequested.set(true)
             paused.set(false)
             windowGeneration
-        } ?: return false
+        } ?: return admission
         focusHeld = runCatching {
             manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         }.getOrDefault(false)
         if (!isCurrentWindow(generation)) {
+            val expired = synchronized(windowLock) {
+                if (windowGeneration == generation && windowLease == lease &&
+                    ControlOwnership.isCurrent(lease) && !closed.get() && !paused.get() &&
+                    SystemClock.elapsedRealtime() >= commandUntil) {
+                    // Audio focus can return after the remaining deadline. Keep
+                    // the turn reserved for the same single suspension path.
+                    paused.set(true)
+                    endWindow(releaseLease = false, expectedGeneration = generation)
+                    true
+                } else false
+            }
+            if (expired) return HandsFreeCommandTurn.Resume.Expired
             endWindow(expectedGeneration = generation)
-            return false
+            return HandsFreeCommandTurn.Resume.Stale
         }
-        scribText = if (durationOnly) "Back amount ready · say a number without another wake phrase"
+        scribText = if (awaitingRewindDuration) "Back amount ready · say a number without another wake phrase"
             else "Retry ready · say the command without another wake phrase"
-        onWakeStatus(if (durationOnly) "Say 10, 20, 30, 40, 50 or 60 · no wake phrase needed."
+        onWakeStatus(if (awaitingRewindDuration) "Say 10, 20, 30, 40, 50 or 60 · no wake phrase needed."
             else "Please say the command again · no wake phrase needed.")
         onDiagnostics(commandDiagnostics())
         if (isCurrentWindow(generation)) scheduleWindowExpiry(generation)
-        return true
+        return admission
     }
 
     fun ownsLease(lease: ControlLease): Boolean = synchronized(windowLock) {
@@ -494,7 +591,11 @@ internal class HandsFreeCommandCapture(
     }
 
     fun close() {
-        if (closed.compareAndSet(false, true)) microphone.close()
+        if (closed.compareAndSet(false, true)) {
+            commandTurn.current()?.let { commandTurn.cancel(it.lease) }
+            cancelTurnExpiry()
+            microphone.close()
+        }
     }
 
     private fun accept(samples: ShortArray, count: Int) {
@@ -530,14 +631,26 @@ internal class HandsFreeCommandCapture(
             }
             commandUntil != 0L -> captureCommand(samples, count)
             else -> {
-                inlineBackAudio.accept(samples, count)
-                if (active.accept(samples, count)) {
-                    // Copy native match fields now; the next PCM accept resets them.
-                    val keyword = active.lastMatchedKeyword
-                    val phrase = active.lastMatchedText?.takeIf { it.isNotBlank() }
-                        ?: VoiceWakeAddress.displayForKeyword(keyword) ?: "Wake phrase"
-                    if (VoiceWakeAddress.isBackKeyword(keyword)) beginInlineBack(phrase)
-                    else wake(phrase)
+                val now = SystemClock.elapsedRealtime()
+                if (commandTurn.canWake(now)) {
+                    if (cooldownObserved) {
+                        cooldownObserved = false
+                        postIfOpen { if (!paused.get() && commandUntil == 0L)
+                            onWakeStatus("Waiting for Chit-Chat Notes, Tik-Tik Notes, Panda Notes or Hey Notes.") }
+                    }
+                    inlineBackAudio.accept(samples, count)
+                    if (active.accept(samples, count)) {
+                        // Copy native match fields now; the next PCM accept resets them.
+                        val keyword = active.lastMatchedKeyword
+                        val phrase = active.lastMatchedText?.takeIf { it.isNotBlank() }
+                            ?: VoiceWakeAddress.displayForKeyword(keyword) ?: "Wake phrase"
+                        if (VoiceWakeAddress.isBackKeyword(keyword)) beginInlineBack(phrase)
+                        else wake(phrase)
+                    }
+                } else if (commandTurn.cooldownRemaining(now) > 0L) {
+                    // Neither the normal wake nor inline Back receives cooldown
+                    // audio. The first re-armed stream therefore starts fresh.
+                    cooldownObserved = true
                 }
             }
         }
@@ -547,7 +660,12 @@ internal class HandsFreeCommandCapture(
             val db = (20 * log10(rms.coerceAtLeast(0.000001))).toInt()
             val info = "$microphoneLabel\nRMS $db dBFS · PCM peak $peak / 32768 · session peak $sessionPeak\n" +
                 "Local keyword spotter · decoded frames: ${active.decodedFrames} · threshold: ${active.threshold}\n" +
-                "Mode: ${if (directBackWindow) "Inline Back phrase" else if (commandUntil == 0L) "Waiting for wake phrase / Back shortcut" else "Command window"}\n" +
+                "Mode: ${when {
+                    commandTurn.cooldownRemaining(now) > 0L -> "Wake cooldown · ${(commandTurn.cooldownRemaining(now) + 999L) / 1000L}s"
+                    directBackWindow -> "Inline Back phrase"
+                    commandUntil == 0L -> "Waiting for wake phrase / Back shortcut"
+                    else -> "Command window"
+                }}\n" +
                 commandDiagnostics()
             postIfOpen { if (!paused.get()) onDiagnostics(info) }
             lastDiagnosticAt = now

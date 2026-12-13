@@ -131,10 +131,17 @@ internal class VoiceStopDetector(
                     .onFailure(::disableCommandRecognizer).getOrNull() ?: return null
                 if (text.isNotBlank()) finalCommandWords = text
                 if (gate.phase == RecordingStopCommandGate.Phase.CONTINUATION_WINDOW) {
+                    val completedAtMs = SystemClock.elapsedRealtime()
                     val event = gate.acceptContinuationReply(parseRecordingContinuationReply(text), text,
-                        generation, SystemClock.elapsedRealtime())
-                    commandStatus = if (event != null) "Recording continuation reply decoded: ${event.reply}"
-                        else "Continuation reply arrived after its recording window expired"
+                        generation, completedAtMs)
+                    commandStatus = when {
+                        event != null -> "Recording continuation reply decoded: ${event.reply}"
+                        gate.bareCommandGeneration(completedAtMs) != generation ->
+                            "Continuation reply arrived after its recording window expired"
+                        text.none { it.isLetterOrDigit() } ->
+                            "No continuation words decoded · still listening for Yes or No before the current deadline"
+                        else -> "Unclear continuation reply · still listening for Yes or No before the current deadline"
+                    }
                     if (event == null) resetCommandCapture(generation)
                     return event
                 }
