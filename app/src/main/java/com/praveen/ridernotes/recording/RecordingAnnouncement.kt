@@ -10,7 +10,11 @@ import androidx.annotation.RawRes
 import com.praveen.ridernotes.R
 
 /** Plays local speech cues without waiting for a phone text-to-speech engine. */
-internal class RecordingAnnouncement(context: Context, private val commandCue: Boolean = false) {
+internal class RecordingAnnouncement(
+    context: Context,
+    private val commandCue: Boolean = false,
+    private val audioUsage: () -> Int = { AudioAttributes.USAGE_MEDIA }
+) {
     enum class Cue(@RawRes val resourceId: Int) {
         INDIVIDUAL(R.raw.cue_start_individual),
         MEDIA(R.raw.cue_start_media),
@@ -66,7 +70,7 @@ internal class RecordingAnnouncement(context: Context, private val commandCue: B
         try {
             player.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(audioUsage())
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -115,7 +119,7 @@ internal class RecordingAnnouncement(context: Context, private val commandCue: B
         if (playback !== active) return
         active = null
         main.removeCallbacks(playback.timeout)
-        playback.player.release()
+        runCatching { playback.player.release() }
         notify?.invoke()
     }
 
@@ -142,3 +146,4 @@ internal class RecordingAnnouncement(context: Context, private val commandCue: B
         const val MAX_CUE_PLAYBACK_MS = 4_000L
     }
 }
+

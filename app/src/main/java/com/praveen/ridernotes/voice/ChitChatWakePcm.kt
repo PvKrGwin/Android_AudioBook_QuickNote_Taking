@@ -13,9 +13,9 @@ internal class ChitChatWakePcm(
     val threshold: Float,
     private val target: Target = Target.Wake
 ) : AutoCloseable {
-    enum class Target(internal val assetFileName: String, internal val resultKeyword: String) {
-        Wake("chit_chat_wake.txt", "chit_chat_wake"),
-        RecordingStop("chit_chat_stop.txt", "chit_chat_notes_stop")
+    enum class Target(internal val assetFileName: String) {
+        Wake("chit_chat_wake.txt"),
+        RecordingStop("chit_chat_stop.txt")
     }
 
     private val spotter = KeywordSpotter(
@@ -30,11 +30,11 @@ internal class ChitChatWakePcm(
                 ),
                 tokens = "voice-keyword/tokens.txt", numThreads = 1, provider = "cpu", modelType = "zipformer2"
             ),
-            maxActivePaths = 12, keywordsFile = "voice-keyword/${target.assetFileName}",
+            maxActivePaths = 24, keywordsFile = "voice-keyword/${target.assetFileName}",
             keywordsScore = 2.0f, keywordsThreshold = threshold, numTrailingBlanks = 2
         )
     )
-    private val stream = try { spotter.createStream() } catch (error: Throwable) {
+    private var stream = try { spotter.createStream() } catch (error: Throwable) {
         spotter.release()
         throw error
     }
@@ -42,20 +42,30 @@ internal class ChitChatWakePcm(
         private set
     var lastMatchedKeyword: String? = null
         private set
+    var lastMatchedText: String? = null
+        private set
     private var closed = false
 
     fun accept(samples: ShortArray, count: Int): Boolean {
         lastMatchedKeyword = null
+        lastMatchedText = null
         if (closed || count <= 0) return false
+        require(count <= samples.size)
         stream.acceptWaveform(FloatArray(count) { samples[it] / 32768f }, 16000)
         while (spotter.isReady(stream)) {
             spotter.decode(stream)
             decodedFrames++
-            val keyword = spotter.getResult(stream).keyword
-            if (keyword == target.resultKeyword ||
-                (target == Target.Wake && keyword == BACK_SHORTCUT_KEYWORD)) {
+            val result = spotter.getResult(stream)
+            val keyword = result.keyword
+            val accepted = when (target) {
+                Target.Wake -> VoiceWakeAddress.isWakeKeyword(keyword) || VoiceWakeAddress.isBackKeyword(keyword)
+                Target.RecordingStop -> VoiceWakeAddress.isStopKeyword(keyword)
+            }
+            if (accepted) {
                 lastMatchedKeyword = keyword
-                spotter.reset(stream)
+                lastMatchedText = result.tokens.joinToString("").replace('\u2581', ' ').trim()
+                    .ifBlank { VoiceWakeAddress.displayForKeyword(keyword).orEmpty() }
+                replaceStream()
                 return true
             }
         }
@@ -63,9 +73,19 @@ internal class ChitChatWakePcm(
     }
 
     fun reset() {
-        if (!closed) spotter.reset(stream)
+        // A fresh stream discards buffered feature frames as well as decoder
+        // state. Audio from the preceding cue/window must not leak into a later wake.
+        if (!closed) replaceStream()
         decodedFrames = 0
         lastMatchedKeyword = null
+        lastMatchedText = null
+    }
+
+    private fun replaceStream() {
+        val next = spotter.createStream()
+        val previous = stream
+        stream = next
+        previous.release()
     }
 
     override fun close() {

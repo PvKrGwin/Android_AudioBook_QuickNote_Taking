@@ -1,0 +1,72 @@
+# Wake-engine review and recognition changes
+
+Reviewed 13 December 2026 for the four-phrase comparison build.
+
+## Decision
+
+Keep Sherpa-ONNX for configurable, local wake matching and add its small local
+streaming recognizer for commands after wake. Use Scrib only when the complete
+local command cannot be parsed. This removes a mandatory service/model handoff
+for every short command without adding credentials or separately trained wake
+models. It is an integration decision, not a measured accuracy ranking.
+
+There is no device recording or acoustic benchmark in this change that proves
+which engine or phrase is most accurate for Praveen's voice and headset.
+Compilation and grammar/parser tests cannot establish microphone recognition
+rates or physical beep audibility.
+
+## Options checked
+
+| Engine | Relevant support | Consequence for this app |
+| --- | --- | --- |
+| Sherpa-ONNX open-vocabulary keyword spotting | Custom keyword lists without retraining; keyword boost and threshold controls; Android integration already present | All four requested phrases can be tested together with the existing pinned model. Retained for this build. |
+| Picovoice Porcupine | Official Android SDK; custom keyword models exported as `.ppn`; account and AccessKey required | A possible comparison prototype, but it requires its credential/model setup and current licensing review. No claim that it will outperform this build on the user's microphone. |
+| openWakeWord | Custom phrase-specific training workflow, with positive and negative training data | Renaming a bundled wake model does not teach a new phrase. The four requested names would require suitable trained models and Android integration/validation. |
+
+Primary sources:
+
+- [Sherpa-ONNX keyword spotting](https://k2-fsa.github.io/sherpa/onnx/kws/index.html)
+- [Porcupine Android quick start](https://picovoice.ai/docs/quick-start/porcupine-android/)
+- [Picovoice current general FAQ](https://picovoice.ai/docs/faq/general/)
+- [openWakeWord upstream documentation](https://github.com/dscripka/openWakeWord)
+
+## Code findings addressed
+
+1. Every post-wake command previously waited for a bounded utterance and then
+   bound to Scrib. Even Record had no local command path. Local streaming text
+   now gets a strict full-utterance parse first; only unclear results fall back.
+2. Both the wake clip and its fallback targeted media audio even when a Bluetooth
+   communication route was selected. Cue output now follows that route, and the
+   diagnostic snapshot reports its stream volume. No global volume is forced.
+3. Command-window expiry was scheduled only after cue completion. Independent
+   window/cue watchdogs and generation checks now bound failed or stale callbacks.
+4. A delayed pause cleanup could run after a resumed/new window. Cleanup now
+   carries the window identity rather than unconditionally clearing current work.
+5. Once the microphone reported ready, a missing route could continue forever.
+   Empty/missing routed audio now gets a bounded phone-mic retry and explicit
+   failure, and nonblocking reads let that recovery clock advance.
+6. Opening the app automatically ended the session and discarded its diagnostic
+   state. Recognized words and the last detailed snapshot now survive session
+   exit and can be inspected afterward.
+
+The old wake spotter did reset after a hit; no permanent one-shot wake latch was
+found. Fresh native streams now isolate successive windows, but the reported
+rare wake-up rate still needs the actual voice/headset comparison below.
+
+## Phone comparison
+
+Use the same microphone route, distance and speaking volume for each phrase.
+Start a new session for each comparison, because opening the app ends listening.
+Try Chit-Chat Notes, Tik-Tik Notes, Panda Notes and Hey Notes several times each.
+After the cue, say Record, then stop with that family's full addressed Stop.
+
+Record successful wakes, whether the cue is audible, the displayed wake words,
+the actual decoded command, and whether Local or Scrib completed it. Compare a
+quiet test with the user's usual speaker/Bluetooth playback afterward. Also
+check that ordinary speech/music does not produce unwanted wakes. A phrase's
+shorter length alone is not evidence that it is more reliable.
+
+The last snapshot remains visible after app-open exit. A missed wake with rising
+native frame counts and healthy microphone levels points to a different issue
+from a missing route or a stalled reader; those details make the next adjustment
+evidence-based.

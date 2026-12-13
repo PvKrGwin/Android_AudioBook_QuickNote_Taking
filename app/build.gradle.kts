@@ -101,12 +101,36 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             check(destination.resolve("voice-keyword/$file").isFile) { "Voice keyword archive is missing $file" }
         }
 
-        // Generate the Chit-Chat Notes grammar using the vocabulary shipped with the model.
+        // Generate all spoken addresses against the vocabulary shipped with the pinned model.
         // Never feed unknown token strings into Sherpa's native keyword parser.
         val folder = destination.resolve("voice-keyword")
         val tokens = folder.resolve("tokens.txt").readLines()
             .map { it.substringBeforeLast(' ') }.toSet()
-        fun encodings(word: String, limit: Int = 3): List<String> {
+        // Canonical SentencePiece paths were verified from this archive's bpe.model:
+        // SHA-256 c8a2a0129c4ab8e463164c142f82d25649661b122c8cd0b7aab5c9e80b90ad24.
+        // A shortest-token search alone can omit preferred paths, notably NODES and NUTS.
+        val canonical = mapOf(
+            "CHIT" to "▁CHI T", "CHAT" to "▁CHA T", "CHITCHAT" to "▁CHI T CH AT",
+            "TIK" to "▁T I K", "TICK" to "▁T IC K", "TIC" to "▁T IC",
+            "TIKTIK" to "▁T I K TI K", "TIKTICK" to "▁T I K TIC K", "TIKTIC" to "▁T I K TIC",
+            "TICKTIK" to "▁T IC K TI K", "TICKTICK" to "▁T IC K TIC K", "TICKTIC" to "▁T IC K TIC",
+            "TICTIK" to "▁T IC TI K", "TICTICK" to "▁T IC TIC K", "TICTIC" to "▁T IC TIC",
+            "PANDA" to "▁PA ND A", "HEY" to "▁HE Y",
+            "NOTES" to "▁NOT ES", "NODES" to "▁NO DE S", "NOTS" to "▁NOT S",
+            "NUTS" to "▁ N U T S", "NOTE" to "▁NOT E",
+            "RECORD" to "▁RE C OR D", "STOP" to "▁ST O P", "PAUSE" to "▁PA U SE",
+            "PLAY" to "▁PLAY", "REPLAY" to "▁RE P LA Y", "REWIND" to "▁RE W IN D", "BACK" to "▁BACK",
+            "TEN" to "▁T EN", "TWENTY" to "▁TWENTY", "THIRTY" to "▁TH IR TY",
+            "FORTY" to "▁FOR TY", "FIFTY" to "▁FI F TY", "SIXTY" to "▁SIX TY",
+            "FIFTEEN" to "▁FI F TE EN", "SECONDS" to "▁SECOND S"
+        )
+        for ((word, path) in canonical) check(
+            path.split(' ').all { it in tokens } && path.replace(" ", "") == "▁$word"
+        ) { "Invalid canonical keyword path for $word" }
+
+        fun encodings(word: String, limit: Int = 2): List<String> {
+            require(limit > 0)
+            val preferred = canonical.getValue(word)
             val text = "▁" + word
             val paths = Array(text.length + 1) { emptyList<List<String>>() }
             paths[0] = listOf(emptyList())
@@ -120,36 +144,50 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                     compareBy<List<String>> { it.size }.thenByDescending { it.firstOrNull()?.length ?: 0 }
                 ).take(limit)
             }
-            return paths.last().map { it.joinToString(" ") }
+            return (listOf(preferred) + paths.last().map { it.joinToString(" ") }).distinct().take(limit)
         }
-        val prefixes = linkedSetOf<String>()
-        val shortPrefixes = linkedSetOf<String>()
-        // Encode each spoken word separately so both CHIT and CHAT keep their word boundary.
-        // Also cover the joined spelling emitted by some speech recognizers.
-        val nameVariants = listOf(listOf("CHIT", "CHAT"), listOf("CHITCHAT"))
-        val noteVariants = listOf("NOTES", "NODES", "NOTS", "NUTS", "NOTE")
-        for (nameWords in nameVariants) {
-            var namePaths = listOf("")
-            for (word in nameWords) {
-                val alternatives = encodings(word, 2)
-                namePaths = namePaths.flatMap { prefix ->
-                    alternatives.map { tokenPath -> if (prefix.isEmpty()) tokenPath else "$prefix $tokenPath" }
+
+        data class WakeFamily(val stem: String, val nameVariants: List<List<String>>)
+        val tikSyllables = listOf("TIK", "TICK", "TIC")
+        val families = listOf(
+            WakeFamily("chit_chat", listOf(listOf("CHIT", "CHAT"), listOf("CHITCHAT"))),
+            WakeFamily("tik_tik", tikSyllables.flatMap { first ->
+                tikSyllables.flatMap { second -> listOf(listOf(first, second), listOf(first + second)) }
+            }),
+            WakeFamily("panda", listOf(listOf("PANDA"))),
+            WakeFamily("hey", listOf(listOf("HEY")))
+        )
+        val noteVariants = listOf("NOTES", "NODES", "NUTS", "NOTS", "NOTE")
+        val familyPrefixes = linkedMapOf<String, List<String>>()
+        val familyShortPrefixes = linkedMapOf<String, List<String>>()
+        for (family in families) {
+            val shortPrefixes = linkedSetOf<String>()
+            for (nameWords in family.nameVariants) {
+                // Natural tick/tic spellings get their canonical path only, keeping
+                // the graph bounded while primary names retain pronunciation alternatives.
+                val limit = if (family.stem == "tik_tik" &&
+                    nameWords != listOf("TIK", "TIK") && nameWords != listOf("TIKTIK")) 1 else 2
+                var namePaths = listOf("")
+                for (word in nameWords) {
+                    namePaths = namePaths.flatMap { prefix ->
+                        encodings(word, limit).map { tokenPath ->
+                            if (prefix.isEmpty()) tokenPath else "$prefix $tokenPath"
+                        }
+                    }
                 }
+                shortPrefixes.addAll(namePaths)
             }
-            shortPrefixes.addAll(namePaths)
-            for (note in noteVariants) {
-                // The pinned model's SentencePiece encoding for NODES is ▁NO DE S;
-                // it ranks after the equally vocabulary-valid ▁NO D ES in this search.
+            val prefixes = linkedSetOf<String>()
+            for (namePath in shortPrefixes) for (note in noteVariants) {
                 val notePaths = encodings(note, if (note == "NOTES" || note == "NODES") 2 else 1)
-                if (note == "NODES") check("▁NO DE S" in notePaths) {
-                    "Missing the model's canonical NODES keyword path"
-                }
-                for (namePath in namePaths) for (notePath in notePaths) prefixes.add("$namePath $notePath")
+                prefixes.addAll(notePaths.map { "$namePath $it" })
             }
+            check(prefixes.isNotEmpty()) { "The speech model cannot encode ${family.stem}" }
+            familyPrefixes[family.stem] = prefixes.toList()
+            familyShortPrefixes[family.stem] = shortPrefixes.toList()
         }
-        check(prefixes.isNotEmpty() && listOf("CHIT", "CHAT", "NOTES").all { encodings(it).isNotEmpty() }) {
-            "The speech model cannot encode Chit-Chat Notes"
-        }
+        val prefixes = familyPrefixes.values.flatten().distinct()
+        val shortPrefixes = familyShortPrefixes.values.flatten().distinct()
         fun lines(suffix: String, label: String, addresses: Collection<String> = prefixes) = addresses.map {
             if (suffix.isBlank()) "$it @$label" else "$it $suffix @$label"
         }
@@ -159,34 +197,52 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             }
             folder.resolve(name).writeText(lines.distinct().joinToString("\n", postfix = "\n"))
         }
-        // Verified with the pinned model's SentencePiece BPE: BACK is the single token ▁BACK.
-        val back = "▁BACK"
-        check(encodings("BACK", 1).singleOrNull() == back) { "Missing the model's canonical BACK keyword path" }
-        // This is a wake/intent tag only. Capture the complete utterance before deciding
-        // whether Back means the default ten seconds or has a number following it.
-        write("chit_chat_wake.txt", lines("", "chit_chat_wake") + lines(back, "chit_chat_back", shortPrefixes))
-        // Retain the established token sequence for STOP and the other command words.
-        val stop = "▁ST O P"
-        val rewind = "▁RE W IN D"
-        write("chit_chat_stop.txt", lines(stop, "chit_chat_notes_stop"))
-        val backPrefixes = prefixes + shortPrefixes
+        val back = canonical.getValue("BACK")
+        val stop = canonical.getValue("STOP")
+        val rewind = canonical.getValue("REWIND")
+        // Back is only a wake/intent tag. Capture the complete utterance before
+        // deciding whether it means the default ten seconds or has a number following.
+        val wakeLines = families.flatMap { family ->
+            lines("", "${family.stem}_wake", familyPrefixes.getValue(family.stem)) +
+                lines(back, "${family.stem}_back", familyShortPrefixes.getValue(family.stem))
+        }.distinct()
+        val stopLines = families.flatMap { family ->
+            lines(stop, "${family.stem}_notes_stop", familyPrefixes.getValue(family.stem))
+        }.distinct()
+        check(wakeLines.size <= 300 && stopLines.size <= 260) { "Wake grammar exceeded its bounded path budget" }
+        // Check the preferred full-phrase paths independently of the alternative
+        // search. Every family/spelling must keep every Notes tolerance and addressed Stop.
+        for (family in families) for (nameWords in family.nameVariants) {
+            val name = nameWords.joinToString(" ") { canonical.getValue(it) }
+            check("$name $back @${family.stem}_back" in wakeLines) { "Missing canonical short Back path" }
+            for (note in noteVariants) {
+                val address = "$name ${canonical.getValue(note)}"
+                check("$address @${family.stem}_wake" in wakeLines) { "Missing canonical wake path: $address" }
+                check("$address $stop @${family.stem}_notes_stop" in stopLines) { "Missing addressed Stop: $address" }
+            }
+        }
+        check(stopLines.none { it.substringBeforeLast(" @") == stop }) { "Bare Stop must never arm the recording detector" }
+        write("chit_chat_wake.txt", wakeLines)
+        write("chit_chat_stop.txt", stopLines)
+        val backPrefixes = (prefixes + shortPrefixes).distinct()
         write("chit_chat_rewind.txt", lines(rewind, "rewind") + lines(back, "rewind", backPrefixes))
         val commandLines = mutableListOf<String>()
-        for ((suffix, label) in listOf(
-            "▁RE C OR D" to "record", stop to "stop", "▁PA U SE" to "pause", "▁PLAY" to "play",
-            "▁RE P LA Y" to "reject"
-        )) commandLines.addAll(lines(suffix, label))
-        for ((duration, word) in listOf(10 to "▁T EN", 20 to "▁TWENTY", 30 to "▁TH IR TY",
-            40 to "▁FOR TY", 50 to "▁FI F TY", 60 to "▁SIX TY", 15 to "▁FI F TE EN")) {
+        for ((word, label) in listOf(
+            "RECORD" to "record", "STOP" to "stop", "PAUSE" to "pause", "PLAY" to "play", "REPLAY" to "reject"
+        )) commandLines.addAll(lines(canonical.getValue(word), label))
+        for ((duration, word) in listOf(10 to "TEN", 20 to "TWENTY", 30 to "THIRTY",
+            40 to "FORTY", 50 to "FIFTY", 60 to "SIXTY", 15 to "FIFTEEN")) {
             val label = if (duration == 15) "reject" else "rewind_$duration"
-            commandLines.addAll(lines("$rewind $word", label))
-            commandLines.addAll(lines("$rewind $word ▁SECOND S", label))
-            commandLines.addAll(lines("$back $word", label, backPrefixes))
-            commandLines.addAll(lines("$back $word ▁SECOND S", label, backPrefixes))
+            val amount = canonical.getValue(word)
+            val seconds = canonical.getValue("SECONDS")
+            commandLines.addAll(lines("$rewind $amount", label))
+            commandLines.addAll(lines("$rewind $amount $seconds", label))
+            commandLines.addAll(lines("$back $amount", label, backPrefixes))
+            commandLines.addAll(lines("$back $amount $seconds", label, backPrefixes))
         }
         write("chit_chat_commands.txt", commandLines)
-        println("Rider Notes: generated ${prefixes.size} Chit-Chat Notes keyword paths")
-        println("Rider Notes: generated ${shortPrefixes.size} short Chit-Chat Back wake paths")
+        println("Rider Notes: generated ${prefixes.size} addressed keyword paths across ${families.size} wake families")
+        println("Rider Notes: generated ${shortPrefixes.size} short Back wake paths; ${wakeLines.size} wake paths total")
     }
 }
 

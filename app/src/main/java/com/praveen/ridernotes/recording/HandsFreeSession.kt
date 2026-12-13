@@ -17,6 +17,9 @@ internal object HandsFreeSession {
         val message: String? = null,
         val diagnostics: String? = null,
         val lastCommand: String? = null,
+        val lastWakePhrase: String? = null,
+        val lastCommandEngine: String? = null,
+        val lastCommandDecodeMs: Long? = null,
         val lastVoiceStopSource: String? = null,
         val controlOwner: ControlOwner? = null,
         val controlPhase: ControlPhase? = null,
@@ -25,6 +28,14 @@ internal object HandsFreeSession {
         val isActive: Boolean get() = startedAtElapsedMs != 0L
         val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
         val expiresAtElapsedMs: Long get() = HandsFreeSessionLifetime.deadline(startedAtElapsedMs)
+
+        fun ended(message: String?): State = copy(
+            startedAtElapsedMs = 0L,
+            message = message,
+            controlOwner = null,
+            controlPhase = null,
+            suspendedForOwner = false
+        )
     }
 
     private const val REMINDER_INTERVAL_MS = 30 * 60 * 1_000L
@@ -113,7 +124,22 @@ internal object HandsFreeSession {
     @MainThread
     fun recordVoiceStopSource(source: String) {
         val session = state.value
-        if (session.isActive) current.value = session.copy(lastVoiceStopSource = source)
+        current.value = session.copy(lastVoiceStopSource = source)
+    }
+
+    @MainThread
+    fun recordWakePhrase(words: String) {
+        if (words.isNotBlank()) current.value = state.value.copy(lastWakePhrase = words.trim())
+    }
+
+    @MainThread
+    fun recordCommandWords(words: String, engine: String, decodeMs: Long? = null) {
+        if (words.isBlank()) return
+        current.value = state.value.copy(
+            lastCommand = words.trim(),
+            lastCommandEngine = engine,
+            lastCommandDecodeMs = decodeMs?.coerceAtLeast(0L)
+        )
     }
 
     @MainThread
@@ -128,7 +154,8 @@ internal object HandsFreeSession {
 
     @MainThread
     fun finish(message: String? = null, expectedStartedAt: Long = state.value.startedAtElapsedMs) {
-        if (state.value.startedAtElapsedMs == expectedStartedAt) current.value = State(message = message)
+        val session = state.value
+        if (session.startedAtElapsedMs == expectedStartedAt) current.value = session.ended(message)
     }
 }
 

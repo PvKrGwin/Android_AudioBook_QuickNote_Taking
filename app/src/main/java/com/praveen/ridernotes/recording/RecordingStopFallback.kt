@@ -15,7 +15,7 @@ import kotlin.math.sqrt
  */
 internal class RecordingStopFallback(
     context: Context,
-    private val onMatch: () -> Unit,
+    private val onMatch: (String) -> Unit,
     private val onDiagnostic: (String) -> Unit,
     private val primaryAvailable: () -> Boolean = { true }
 ) : AutoCloseable {
@@ -35,7 +35,7 @@ internal class RecordingStopFallback(
                 if (isHandsFreeStopTranscript(text)) {
                     close()
                     onDiagnostic("Scrib fallback · exact stop command recognized")
-                    onMatch()
+                    onMatch(text)
                 } else {
                     // Do not display or store unrelated dictation.
                     onDiagnostic("Scrib fallback · no stop command in last checked utterance")

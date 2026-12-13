@@ -47,15 +47,18 @@ internal fun HandsFreeListeningSettings(
             Text("Hands-free listening", fontWeight = FontWeight.Bold)
             Text(
                 "Start before locking the phone. The connected Bluetooth headset mic is preferred; otherwise the phone mic checks for commands on this device. " +
-                    "Say “Chit-Chat Notes”, wait for the beep, then say “Record”. Voice stop during recording still uses Chit-Chat Notes Stop."
+                    "Say any wake phrase below, wait for the beep, then say “Record”."
             )
-            Text("“Chit-Chat Nodes” and “Chit-Chat Nuts” also work, including with Stop.",
+            Text("Chit-Chat Notes · Tik-Tik Notes · Panda Notes · Hey Notes", fontWeight = FontWeight.SemiBold)
+            Text("Notes, Nodes and Nuts work with each phrase, including Stop. Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
                 style = MaterialTheme.typography.bodySmall)
-            Text("For rewind, say “Chit-Chat Back” for 10 seconds, or “Chit-Chat Back 20” for 20 seconds, as one phrase. Choose 10, 20, 30, 40, 50 or 60.",
+            Text("For rewind, say “Panda Back” for 10 seconds, or “Panda Back 20” for 20 seconds, as one phrase. The same shortcut works with Chit-Chat, Tik-Tik and Hey. Choose 10, 20, 30, 40, 50 or 60.",
                 style = MaterialTheme.typography.bodySmall)
             Text("After the normal wake beep, you can also say “Back 20”. The word “seconds” is optional.",
                 style = MaterialTheme.typography.bodySmall)
             Text("During recording, the local keyword listener handles the full Stop phrase directly. Scrib checks a short utterance only if needed.",
+                style = MaterialTheme.typography.bodySmall)
+            Text("Commands after the wake beep are decoded locally first. Scrib is a fallback when the local result is unclear. During recording, say your wake phrase followed by Stop, for example “Panda Notes Stop”.",
                 style = MaterialTheme.typography.bodySmall)
             Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
                 style = MaterialTheme.typography.bodySmall)
@@ -82,6 +85,17 @@ internal fun HandsFreeListeningSettings(
             }
             (startError ?: state.message)?.let {
                 Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (state.diagnostics != null || state.lastWakePhrase != null || state.lastCommand != null) {
+                Text("Last hands-free diagnostics", fontWeight = FontWeight.SemiBold)
+                HandsFreeRecognitionSummary(state)
+                var showDetails by remember { mutableStateOf(false) }
+                TactileTextButton(onClick = { showDetails = !showDetails }, playTapSound = false) {
+                    Text(if (showDetails) "Hide last diagnostics" else "Show last diagnostics")
+                }
+                if (showDetails) state.diagnostics?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                Text("The last recognized words remain here after automatic exit. Starting a new session clears them.",
+                    style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -135,8 +149,8 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                 Text(if (expanded) "Hide voice diagnostics" else "Voice diagnostics")
             }
             if (expanded) {
+                HandsFreeRecognitionSummary(state)
                 Text(state.diagnostics ?: "Waiting for microphone samples…")
-                Text("Last command: " + (state.lastCommand ?: "None detected"))
                 Text("Control owner: " + when (state.controlOwner) {
                     ControlOwner.BLUETOOTH -> "Bluetooth buttons"
                     ControlOwner.HANDS_FREE -> "Voice"
@@ -144,11 +158,19 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                     null -> "None · ready"
                 })
                 if (state.suspendedForOwner) Text("Voice listening resumes after the current operation finishes.")
-                state.lastVoiceStopSource?.let { Text("Last voice stop: $it") }
-                Text("Wake and recording stop: local keyword listener · other commands: Scrib")
+                Text("Wake and recording Stop: local keywords · commands: local speech, then Scrib fallback")
                 Text("Status: " + (state.message ?: "Starting"))
             }
         }
     }
+}
+
+@Composable
+private fun HandsFreeRecognitionSummary(state: HandsFreeSession.State) {
+    Text("Last wake words: " + (state.lastWakePhrase ?: "None detected"))
+    Text("Last command words: " + (state.lastCommand ?: "None decoded"))
+    state.lastCommandEngine?.let { Text("Command engine: $it") }
+    state.lastCommandDecodeMs?.let { Text("Final decode after speech capture: $it ms") }
+    state.lastVoiceStopSource?.let { Text("Last voice stop: $it") }
 }
 

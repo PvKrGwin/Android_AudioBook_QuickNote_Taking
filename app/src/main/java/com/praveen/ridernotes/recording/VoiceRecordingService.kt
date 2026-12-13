@@ -453,7 +453,8 @@ class VoiceRecordingService : Service() {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L &&
                     ControlOwnership.isCurrent(lease) && canHandleHandsFreeCommand()) {
                     handsFreeCommandLease = lease
-                    HandsFreeSession.updateDiagnostics("Command detected · processing", result.toString())
+                    // Capture has already published the recognized words and
+                    // decoder status. Keep those visible through command handling.
                     when (result) {
                         is LockScreenVoiceCommandDetector.Result.Command -> handleHandsFreeCommand(result.command, lease)
                         LockScreenVoiceCommandDetector.Result.Unclear -> {
@@ -468,8 +469,8 @@ class VoiceRecordingService : Service() {
             onReady = {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
                     if (ControlOwnership.snapshot.lease == null) {
-                        HandsFreeSession.updateMessage("Say “Chit-Chat Notes” or “Chit-Chat Back 20”.")
-                        updateNotification("Hands-free · Chit-Chat Notes or Chit-Chat Back 20")
+                        HandsFreeSession.updateMessage("Say Chit-Chat Notes, Tik-Tik Notes, Panda Notes or Hey Notes.")
+                        updateNotification("Hands-free · say your wake phrase")
                         if (handsFreeReminderPending && capture.pauseForAnnouncement()) announceHandsFreeReminder(capture)
                     } else reconcileControlOwnership()
                 }
@@ -483,6 +484,16 @@ class VoiceRecordingService : Service() {
             onDiagnostics = { details ->
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
                     HandsFreeSession.updateDiagnostics(details)
+                }
+            },
+            onWakeDetected = { words ->
+                if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
+                    HandsFreeSession.recordWakePhrase(words)
+                }
+            },
+            onCommandDecoded = { words, engine, decodeMs ->
+                if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
+                    HandsFreeSession.recordCommandWords(words, engine, decodeMs)
                 }
             },
             onFailure = { message ->
@@ -744,7 +755,7 @@ class VoiceRecordingService : Service() {
 
     private fun failIndividualAnnouncement(lease: ControlLease) {
         if (!isCurrentRecording(lease) || stopping) return
-        val message = if (handsFreeRecording) "Start announcement couldn't play. Say “Chit-Chat Notes, Record” again."
+        val message = if (handsFreeRecording) "Start announcement couldn't play. Say your wake phrase, then Record again."
             else "Start announcement couldn't play. Tap Record again."
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         failRecordingStart(message, expectedLease = lease)
@@ -790,7 +801,7 @@ class VoiceRecordingService : Service() {
                 if (voiceControlled) VOICE_RECORDING_NOTIFICATION
                 else "Recording voice note…"
             )
-            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · say “Chit-Chat Notes, Stop” to save.")
+            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · say your wake phrase followed by Stop to save.")
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "Recording started using $recordingInputLabel " +
@@ -895,14 +906,15 @@ class VoiceRecordingService : Service() {
                 }
             }
         }
-        fun requestVoiceStop(source: String) {
+        fun requestVoiceStop(source: String, words: String) {
             if (!stopRequested.compareAndSet(false, true)) return
             handler.post {
                 if (lease.owner == ControlOwner.HANDS_FREE && isCurrentRecording(lease) &&
                     voiceStopDetector === detector && recordingStarted && !stopping) {
                     if (handsFreeRecording) {
                         HandsFreeSession.recordVoiceStopSource(source)
-                        HandsFreeSession.updateDiagnostics("Stop recognized by $source", "Chit-Chat Notes Stop")
+                        HandsFreeSession.recordCommandWords(words, source)
+                        HandsFreeSession.updateDiagnostics("Stop recognized by $source · $words")
                     }
                     ButtonEventStore.record(ButtonEvent.recordingResult("Voice stop recognized by $source", true))
                     stopAndSave("voice command", expectedLease = lease)
@@ -911,7 +923,7 @@ class VoiceRecordingService : Service() {
         }
         val fallback = if (handsFreeRecording) RecordingStopFallback(
             this,
-            onMatch = { requestVoiceStop("Scrib fallback") },
+            onMatch = { words -> requestVoiceStop("Scrib fallback", words) },
             onDiagnostic = { details ->
                 fallbackStatus.set(details)
                 publishStopDiagnostics()
@@ -929,7 +941,7 @@ class VoiceRecordingService : Service() {
                     runCatching { detector.accept(samples, count) }
                         .onSuccess { matched ->
                             if (matched && detectorFinished.compareAndSet(false, true)) {
-                                requestVoiceStop("Local keyword detector")
+                                requestVoiceStop("Local keyword detector", detector.lastMatchedText ?: "Addressed Stop")
                             }
                         }.onFailure { error ->
                             if (detectorFinished.compareAndSet(false, true)) {
@@ -941,7 +953,7 @@ class VoiceRecordingService : Service() {
                                         if (fallback != null) {
                                             fallbackStatus.set("Scrib fallback: active because the local listener is unavailable")
                                             publishStopDiagnostics()
-                                            updateNotification("Recording · say Chit-Chat Notes Stop or tap Stop and save")
+                                            updateNotification("Recording · say your wake phrase + Stop, or tap Stop and save")
                                         } else {
                                             reportVoiceStopUnavailable()
                                             updateNotification("Recording voice note · tap Stop and save")
@@ -1728,7 +1740,7 @@ class VoiceRecordingService : Service() {
 
         private const val CHANNEL_ID = "rider_notes_recording"
         private const val NOTIFICATION_ID = 2001
-        private const val VOICE_RECORDING_NOTIFICATION = "Recording voice note · say “Chit-Chat Notes, Stop” to save"
+        private const val VOICE_RECORDING_NOTIFICATION = "Recording voice note · say your wake phrase + Stop to save"
         private const val WAV_HEADER_BYTES = 44L
         private const val MAX_RECORDING_MS = 40_000L
         private const val CALL_SAFETY_CHECK_MS = 500L

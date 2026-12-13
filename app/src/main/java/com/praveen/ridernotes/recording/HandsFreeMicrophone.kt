@@ -29,6 +29,7 @@ internal class HandsFreeMicrophone(
     private var started = false
     private var input: AudioRecord? = null
     private var communicationRouteRequested = false
+    private var requestedCommunicationDeviceId: Int? = null
     private var selectedBluetoothId: Int? = null
 
     fun start() {
@@ -39,7 +40,7 @@ internal class HandsFreeMicrophone(
         }
     }
 
-    /** Stops a blocking read without waiting on the service's main thread. */
+    /** Stops native capture without waiting on the service's main thread. */
     override fun close() {
         val active = synchronized(lock) {
             if (closing) return
@@ -137,9 +138,15 @@ internal class HandsFreeMicrophone(
 
     private fun releaseRoute(manager: AudioManager) {
         if (communicationRouteRequested && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching { manager.clearCommunicationDevice() }
+            // A later route selection can supersede this capture's request.
+            runCatching {
+                if (manager.communicationDevice?.id == requestedCommunicationDeviceId) {
+                    manager.clearCommunicationDevice()
+                }
+            }
         }
         communicationRouteRequested = false
+        requestedCommunicationDeviceId = null
     }
 
     private fun selectInput(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo) {
@@ -150,6 +157,7 @@ internal class HandsFreeMicrophone(
             val output = manager.availableCommunicationDevices.firstOrNull { isBluetooth(it) }
             if (output != null) {
                 communicationRouteRequested = runCatching { manager.setCommunicationDevice(output) }.getOrDefault(false)
+                requestedCommunicationDeviceId = output.id.takeIf { communicationRouteRequested }
                 if (communicationRouteRequested &&
                     runCatching { audio.setPreferredDevice(bluetooth) }.getOrDefault(false)) return
                 releaseRoute(manager)
@@ -164,10 +172,16 @@ internal class HandsFreeMicrophone(
         var ready = false
         var recheckAt = 0L
         var lastRouteId: Int? = null
+        val recovery = HandsFreeMicrophoneRecovery(ROUTE_TIMEOUT_MS)
         while (!closing) {
-            val count = audio.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
+            // A disconnected device must not trap this reader inside a native
+            // blocking read, preventing the route/audio deadline from advancing.
+            val count = audio.read(samples, 0, samples.size, AudioRecord.READ_NON_BLOCKING)
             if (closing) return
             check(count >= 0) { "The microphone stopped supplying audio ($count)." }
+            // Yield for every empty read, including the missing-route branches.
+            if (count == 0) SystemClock.sleep(10L)
+            if (closing) return
             val now = SystemClock.elapsedRealtime()
             if (now >= recheckAt) {
                 if (bluetoothInput(manager)?.id != selectedBluetoothId) {
@@ -182,9 +196,27 @@ internal class HandsFreeMicrophone(
                 recheckAt = now + ROUTE_RECHECK_MS
             }
             val route = audio.routedDevice
+            // Startup keeps its existing bound. Once ready, a disappearing route
+            // or repeated zero reads must also recover or close, rather than leave
+            // an apparently active session with no audio reaching the detector.
+            if (ready) {
+                when (recovery.observe(now, route != null, count)) {
+                    HandsFreeMicrophoneRecovery.Action.CONTINUE -> Unit
+                    HandsFreeMicrophoneRecovery.Action.RETRY_PHONE -> {
+                        if (closing) return
+                        releaseRoute(manager)
+                        audio.setPreferredDevice(phoneMic)
+                        routeDeadline = now + ROUTE_TIMEOUT_MS
+                        lastRouteId = null
+                        onRoute("Microphone audio interrupted · trying phone mic$effects")
+                        continue
+                    }
+                    HandsFreeMicrophoneRecovery.Action.FAIL ->
+                        error("Hands-free microphone audio did not recover. Start hands-free listening again.")
+                }
+            }
             if (route == null) {
                 check(now < routeDeadline || ready) { "Hands-free microphone route unavailable." }
-                if (count == 0) SystemClock.sleep(10L)
                 continue
             }
             if (route.id != lastRouteId) {
@@ -199,8 +231,6 @@ internal class HandsFreeMicrophone(
             }
             if (count > 0) {
                 if (!closing) onPcm(samples, count)
-            } else {
-                SystemClock.sleep(10L)
             }
         }
     }
@@ -218,3 +248,33 @@ internal class HandsFreeMicrophone(
         const val ROUTE_RECHECK_MS = 500L
     }
 }
+
+/** One phone-mic retry per audio gap; only usable routed PCM restores the budget. */
+internal class HandsFreeMicrophoneRecovery(private val timeoutMs: Long) {
+    enum class Action { CONTINUE, RETRY_PHONE, FAIL }
+
+    private var gapStartedAt: Long? = null
+    private var phoneRetried = false
+
+    init {
+        require(timeoutMs > 0L)
+    }
+
+    fun observe(nowMs: Long, hasRoute: Boolean, sampleCount: Int): Action {
+        if (hasRoute && sampleCount > 0) {
+            gapStartedAt = null
+            phoneRetried = false
+            return Action.CONTINUE
+        }
+        val since = gapStartedAt ?: run {
+            gapStartedAt = nowMs
+            return Action.CONTINUE
+        }
+        if (nowMs - since < timeoutMs) return Action.CONTINUE
+        if (phoneRetried) return Action.FAIL
+        phoneRetried = true
+        gapStartedAt = nowMs
+        return Action.RETRY_PHONE
+    }
+}
+

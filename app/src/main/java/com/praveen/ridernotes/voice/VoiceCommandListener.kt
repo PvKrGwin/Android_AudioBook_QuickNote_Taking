@@ -20,10 +20,6 @@ internal sealed interface VoiceCommand {
     data class Rewind(val seconds: Int) : VoiceCommand
 
     companion object {
-        private const val PREFIX = "chit chat notes "
-        private val addressedPrefixes = listOf("chit chat", "chitchat")
-            .flatMap { name -> listOf("notes", "nodes", "nots", "nuts", "note").map { "$name $it " } }.distinct()
-        private val shortBackPrefixes = listOf("chit chat ", "chitchat ")
         private val separators = Regex("[\\p{P}\\s]+")
         private val signedNumber = Regex("(?:^|\\s)[+\\-−]\\s*\\d")
         private val duration = Regex("(10|20|30|40|50|60|ten|twenty|thirty|forty|fifty|sixty)(?: ?(?:s|secs?|seconds?))?")
@@ -34,7 +30,11 @@ internal sealed interface VoiceCommand {
 
         fun parse(phrase: String?): VoiceCommand? {
             val words = addressedWords(phrase) ?: return parseShortBack(phrase)
-            return when (words) {
+            return parseCommandWords(words)
+        }
+
+        private fun parseCommandWords(words: String): VoiceCommand? =
+            when (words) {
                 "pause", "pause playback" -> Pause
                 "play", "resume", "resume playback" -> Play
                 "record", "record a note", "record note" -> Record
@@ -42,24 +42,22 @@ internal sealed interface VoiceCommand {
                 "stop", "stop recording" -> Stop
                 else -> parseRewindWords(words, "rewind") ?: parseRewindWords(words, "back")
             }
-        }
 
         /** The shorter address is a dedicated Back shortcut, never a general command prefix. */
         fun parseShortBack(phrase: String?): Rewind? {
             val normalized = normalizedWords(phrase) ?: return null
-            val prefix = shortBackPrefixes.firstOrNull { normalized.startsWith(it) } ?: return null
+            val prefix = VoiceWakeAddress.shortBackPrefixes.firstOrNull { normalized.startsWith(it) } ?: return null
             return parseRewindWords(normalized.removePrefix(prefix), "back")
         }
 
         /** Inside a confirmed wake window, accept either the bare command or a full addressed phrase. */
         fun parseAfterWake(phrase: String?): VoiceCommand? {
-            val text = phrase.orEmpty().trim()
-            return parse(text) ?: parse(PREFIX + text)
+            return parse(phrase) ?: normalizedWords(phrase)?.let(::parseCommandWords)
         }
 
         private fun addressedWords(phrase: String?): String? {
             val normalized = normalizedWords(phrase) ?: return null
-            val prefix = addressedPrefixes.firstOrNull { normalized.startsWith(it) } ?: return null
+            val prefix = VoiceWakeAddress.addressedPrefixes.firstOrNull { normalized.startsWith(it) } ?: return null
             return normalized.removePrefix(prefix)
         }
 

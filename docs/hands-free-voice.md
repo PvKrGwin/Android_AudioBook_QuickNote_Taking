@@ -1,4 +1,4 @@
-# Chit-Chat Notes voice controls
+# Hands-free voice controls
 
 Bluetooth, voice and manual commands use independent input state and one exclusive
 operation owner. See [Independent control state machines](control-state-machines.md)
@@ -24,31 +24,65 @@ after a recording. An already accepted recording retains its normal Stop/save
 behavior and ownership. It is not discarded by the session exit. Manual End
 listening and the existing call/battery safeguards also remain available.
 
-## Spoken address
+## Spoken addresses
 
-The displayed address is **Chit-Chat Notes**. Spaced `chit chat` and joined
-`chitchat` spellings are accepted by the text parser. The last word can be
-`notes`, `nodes`, `nuts`, `nots`, or `note`.
+Four wake families are enabled together: **Chit-Chat Notes**, **Tik-Tik Notes**,
+**Panda Notes**, and **Hey Notes**. Each accepts `notes`, `nodes`, `nuts`, `nots`,
+or `note` as the final word. Chit-Chat accepts spaced and joined forms. Tik-Tik
+also accepts spaced, hyphenated and joined combinations of `tik`, `tick` and
+`tic`; Tik-Tok is deliberately not an alias.
 
 The same alternatives are generated for the local wake, recording Stop, command
 and rewind keyword grammars. Each word is encoded against the actual model token
-inventory during the build; the two words CHIT and CHAT keep separate word
-boundaries. The prior Ganesha/Rider/Hey Jarvis addresses are not active commands.
+inventory during the build. Canonical paths are checked against the pinned
+SentencePiece model before bounded alternate paths are added. The generated
+wake asset has 224 addressed paths plus 32 short Back paths; the recording Stop
+asset has 224 addressed paths. The prior Ganesha/Rider/Hey Jarvis addresses are
+not active commands.
 
 The token paths were also checked with the pinned model's actual SentencePiece
 tokenizer. In particular, NODES retains the canonical `▁NO DE S` path as well as
 the alternative `▁NO D ES`; the build checks that the canonical path is present.
 STOP's existing `▁ST O P` sequence is canonical for this model.
 
-In hands-free listening, say the address, wait for the beep, then say Record,
+In hands-free listening, say any address, wait for the beep, then say Record,
 Play, Pause or Back. A full addressed command is also accepted inside the wake
-window. During a voice recording, say **Chit-Chat Notes Stop** directly; Nodes
-and Nuts work here too. A bare Stop or the address on its own does not stop the
+window. During a voice recording, say **Panda Notes Stop**, for example; every
+family and its Notes/Nodes/Nuts variants work here. A bare Stop or an address on
+its own does not stop the
 recording.
+
+## Wake acknowledgement and command decoding
+
+Wake matching uses the local Sherpa-ONNX keyword spotter. A new native stream
+is created when resetting between windows, so previously buffered cue/command
+audio does not carry into the next wake attempt. The four families share one
+spotter, with 24 active search paths and the existing sensitivity setting.
+
+After a match, the capture reserves its existing input lease and plays a cue
+using the current output route. Bluetooth communication capture uses
+communication audio for the cue and fallback tone. A generation-bound watchdog
+prevents a missing cue callback from leaving command capture closed indefinitely.
+Diagnostics show the cue route and stream volume; the app does not change the
+user's global volume setting.
+
+The small local streaming recognizer is initialized on the microphone reader
+when listening starts. It decodes the command while it is being spoken. Only
+after the full utterance endpoint is reached does the strict command parser
+authorize Record, Stop, Play, Pause or Back. Partial words never execute actions.
+Scrib receives the bounded utterance only if the local result is unclear or
+the local recognizer is unavailable. Inline Back phrases replay their complete
+retained audio through the same local-first path, including any number.
+
+A disconnected microphone route or repeated empty reads has a bounded recovery:
+try the phone microphone, then close with a visible error if no usable audio
+returns. This prevents a permanently active-looking session with no PCM being
+delivered. Recording ownership and the two-hour/app-open exit rules still apply.
 
 ## Short Back command
 
-For rewind, **Chit-Chat Back** is a complete shortcut that omits Notes. Say the
+For rewind, **Panda Back** is a complete shortcut that omits Notes. The same form
+works with Chit-Chat, Tik-Tik and Hey. Say the
 command and its optional number together:
 
 | Say | Result |
@@ -56,21 +90,24 @@ command and its optional number together:
 | Chit-Chat Back | Rewind 10 seconds |
 | Chit-Chat Back 20 | Rewind 20 seconds |
 | Chit-Chat Back thirty | Rewind 30 seconds |
+| Tik-Tik Back 20 | Rewind 20 seconds |
+| Panda Back forty | Rewind 40 seconds |
+| Hey Back | Rewind 10 seconds |
 | Chit-Chat Notes, then Back 20 after the wake beep | Rewind 20 seconds |
 
 Supported amounts remain 10, 20, 30, 40, 50 and 60 seconds. Digits and their
 spoken number words are accepted; the word seconds is optional. The usual full
-addresses also accept Back, including Chit-Chat Nodes Back 20 and Chit-Chat Nuts
+addresses also accept Back, including Panda Nodes Back 20 and Tik-Tik Nuts
 Back 20. Existing addressed Rewind commands continue to work. A number on its
 own is not a command, and an invalid or extra duration is rejected rather than
 being reduced to the 10-second default.
 
-The idle local detector recognizes the exact Chit-Chat Back shortcut separately
+The idle local detector recognizes each exact short Back address separately
 from the normal Notes wake phrase. It retains the current utterance and waits
-for its ending, including a following number, before asking Scrib to interpret
-the complete shortcut. It does not insert a wake beep or clear the phrase in
+for its ending, including a following number, before interpreting the complete
+shortcut locally or using Scrib as a fallback. It does not insert a wake beep or clear the phrase in
 the middle. Only a complete addressed Back command can trigger this shortcut;
-bare Chit-Chat is not a general wake phrase. Recording Stop keeps its separate
+the short family name alone is not a general wake phrase. Recording Stop keeps its separate
 full addressed local grammar.
 
 ## Direct local recording Stop
@@ -78,7 +115,7 @@ full addressed local grammar.
 Wake and recording Stop share `ChitChatWakePcm`, the local streaming Sherpa
 keyword detector. Its target chooses either `chit_chat_wake.txt` or the full
 addressed `chit_chat_stop.txt` grammar. The recording wrapper is one-shot and
-uses the same 12 active paths, keyword score 2.0, two trailing blanks, and user
+uses the same 24 active paths, keyword score 2.0, two trailing blanks, and user
 sensitivity threshold as wake detection. All audio comes from the existing
 recording PCM stream; the Stop listener opens no additional microphone.
 
@@ -97,13 +134,26 @@ stop request prevents duplicate stop-and-save calls if both detectors match.
 
 ## Diagnostics
 
+The banner displays **Last wake words**, **Last command words**, the command
+engine, and final decode time after speech capture. Wake words come from the
+matched keyword token path; command words come from the local recognizer or
+Scrib, not from an invented canonical command label. The detailed panel retains
+partial command text, microphone route, signal level, native frame progress,
+cue route/volume and decoder status.
+
+Ending a session, including reopening Rider Notes, keeps that last snapshot.
+It is visible in **Last hands-free diagnostics** below the Start control.
+Starting a new session clears the previous snapshot. Decode time describes
+finalization/fallback work after capture; it is not an end-to-end response-time
+benchmark.
+
 While recording, diagnostics show the local listener's decoded frame count,
 threshold and microphone RMS separately from the Scrib fallback status. The
 **Last voice stop** line records **Local keyword detector** or **Scrib fallback**
 and remains visible after ordinary wake listening resumes. The event log also
 records the winning detector.
 
-Scrib still handles other commands after wake and transcribes saved recordings.
+Scrib remains the fallback for unclear commands and transcribes saved recordings.
 Seeing transcription after a recording ends does not identify which detector
 recognized the Stop command; the Last voice stop line does.
 
@@ -116,8 +166,13 @@ capture tests check that a following number stays in the same utterance and
 that the prefix alone cannot trigger an action before the utterance ends.
 Session tests check the exact two-hour boundary, time spent suspended, stale
 session identity, immediate app-open invalidation, foreground return, explicit
-open intents and configuration replacement.
+open intents and configuration replacement. Recognition tests cover all four
+families, bounded aliases, strict Stop/Back behavior, microphone recovery,
+window/cue completion fencing and retained diagnostic words.
 The Android build validates generated keyword tokens and APK packaging.
 On-device recognition quality, route noise and response latency still require a
 microphone test. A useful check is to record a short note, say Chit-Chat Nodes
 Stop, then read the Last voice stop line after the note is saved.
+
+See [Wake-engine review](wake-engine-review.md) for engine tradeoffs and the
+remaining phone comparison procedure.

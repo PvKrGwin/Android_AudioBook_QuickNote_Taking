@@ -5,7 +5,7 @@ import com.praveen.ridernotes.voice.ChitChatWakePcm
 import com.praveen.ridernotes.voice.WakeListeningPreferences
 
 /**
- * One-shot full Chit-Chat Notes Stop detection using the same offline spotter and
+ * One-shot full addressed Stop detection using the same offline spotter and
  * sensitivity as wake detection. Reuses recording PCM; no transcription or extra microphone.
  */
 internal class VoiceStopDetector(context: Context) : AutoCloseable {
@@ -19,6 +19,7 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
 
     val threshold: Float get() = detector.threshold
     val decodedFrames: Long get() = synchronized(this) { detector.decodedFrames }
+    val lastMatchedText: String? get() = synchronized(this) { detector.lastMatchedText }
 
     @Synchronized
     fun accept(samples: ShortArray, count: Int): Boolean {

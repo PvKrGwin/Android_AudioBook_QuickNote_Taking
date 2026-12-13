@@ -116,7 +116,7 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
 
         var found = decodeKeyword()
         if (wakeOnly) {
-            if (found?.keyword == "chit_chat_wake") {
+            if (VoiceWakeAddress.isWakeKeyword(found?.keyword)) {
                 reset()
                 onWake()
             }

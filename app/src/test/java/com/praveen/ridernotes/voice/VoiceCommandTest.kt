@@ -6,6 +6,64 @@ import org.junit.Test
 
 class VoiceCommandTest {
     @Test
+    fun everyWakeFamilySupportsTheSameAddressedCommandsAndNotesTolerances() {
+        val commands = listOf(
+            "record" to VoiceCommand.Record,
+            "record a standalone note" to VoiceCommand.RecordStandalone,
+            "pause" to VoiceCommand.Pause, "play" to VoiceCommand.Play,
+            "stop" to VoiceCommand.Stop, "stop recording" to VoiceCommand.Stop,
+            "back 20" to VoiceCommand.Rewind(20), "rewind forty seconds" to VoiceCommand.Rewind(40)
+        )
+        for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TikTik", "Panda", "Hey")) {
+            for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
+                for ((words, command) in commands) {
+                    val phrase = "$name $note, $words!"
+                    assertEquals(phrase, command, VoiceCommand.parse(phrase))
+                    assertEquals(phrase, command, VoiceCommand.parseAfterWake(phrase))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun tikTickAndTicSpellingsCanMixButNeverBecomeTikTok() {
+        for (first in listOf("Tik", "Tick", "Tic")) for (second in listOf("Tik", "Tick", "Tic")) {
+            for (name in listOf("$first $second", "$first-$second", "$first$second")) {
+                for (note in listOf("notes", "nodes", "nuts", "nots", "note")) {
+                    assertEquals("$name $note Stop", VoiceCommand.Stop, VoiceCommand.parse("$name $note Stop"))
+                }
+                assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parseShortBack("$name Back twenty"))
+            }
+        }
+        for (name in listOf("Tik-Tok", "Tick Tock", "TikTok", "Tik", "Tick", "Tic", "Tic Tac")) {
+            assertNull(name, VoiceCommand.parse("$name Notes Stop"))
+            assertNull(name, VoiceCommand.parseAfterWake("$name Notes Record"))
+            assertNull(name, VoiceCommand.parseShortBack("$name Back 20"))
+        }
+    }
+
+    @Test
+    fun allShortBackFamiliesRequireCompleteValidDurationsAndNeverAuthorizeBareStop() {
+        for (name in listOf("Chit-Chat", "Tik-Tik", "TickTic", "Panda", "Hey")) {
+            assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parseShortBack("$name Back"))
+            for (seconds in 10..60 step 10) {
+                assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("$name Back $seconds"))
+            }
+            for (suffix in listOf("15", "70", "-20", "+20", "twenty five", "20 and stop", "20 minutes", "seconds")) {
+                assertNull("$name Back $suffix", VoiceCommand.parseShortBack("$name Back $suffix"))
+                assertNull("$name Notes Back $suffix", VoiceCommand.parse("$name Notes Back $suffix"))
+            }
+            for (command in listOf("Stop", "Record", "Play", "Pause", "Rewind 20")) {
+                assertNull("$name $command", VoiceCommand.parse("$name $command"))
+            }
+            assertNull(VoiceCommand.parse("Please $name Notes Stop"))
+            assertNull(VoiceCommand.parse("$name Notes Stop and continue"))
+        }
+        assertNull(VoiceCommand.parse("Stop"))
+        assertEquals(VoiceCommand.Stop, VoiceCommand.parseAfterWake("Stop"))
+    }
+
+    @Test
     fun recognizesAllCommandsAddressedToChitChatNotes() {
         val commands = listOf(
             "record" to VoiceCommand.Record,
