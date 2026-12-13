@@ -124,11 +124,15 @@ recreation do not count as a new foreground entry.
 to the same lease and its existing window generation. Expiry/cancellation
 releases a window-owned INPUT lease. A result transfers its lease to the service;
 closing the capture after transfer must not release the active recording.
+An unclear result returns that same INPUT/ACCEPTED lease to capture after the
+repeat cue, opening a fresh 15-second command window without another wake.
+The handoff has no idle gap. A late cue cannot reopen input once its lease was
+released, promoted or replaced, and expiry releases the capture-owned lease.
 The native/Scrib recording Stop paths and recorder failure callback also check
 the captured recording identity.
 
-The Chit-Chat Notes/Nodes/Nuts Stop phrases and Chit-Chat Back [number] shortcut
-continue using the command behavior in [the voice guide](hands-free-voice.md).
+The wake families, Stop/End window, phonetic Pause aliases and Back [number]
+shortcut use the command behavior in [the voice guide](hands-free-voice.md).
 Ownership is decided by the control source, not by the recognized spelling,
 recording file format or microphone device.
 

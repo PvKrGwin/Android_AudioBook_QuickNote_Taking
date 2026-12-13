@@ -12,9 +12,10 @@ class VoiceCommandTest {
             "record a standalone note" to VoiceCommand.RecordStandalone,
             "pause" to VoiceCommand.Pause, "play" to VoiceCommand.Play,
             "stop" to VoiceCommand.Stop, "stop recording" to VoiceCommand.Stop,
+            "end" to VoiceCommand.Stop, "end recording" to VoiceCommand.Stop,
             "back 20" to VoiceCommand.Rewind(20), "rewind forty seconds" to VoiceCommand.Rewind(40)
         )
-        for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TikTik", "Panda", "Hey")) {
+        for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TikTik", "Panda", "Ponda", "Pound", "Hey")) {
             for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
                 for ((words, command) in commands) {
                     val phrase = "$name $note, $words!"
@@ -22,6 +23,43 @@ class VoiceCommandTest {
                     assertEquals(phrase, command, VoiceCommand.parseAfterWake(phrase))
                 }
             }
+        }
+    }
+
+    @Test
+    fun pausePronunciationAliasesRequireAWakeAndTheirWholeUtterance() {
+        for (alias in listOf("Pause", "Bus", "Bose", "Boss", "Browse", "Puss")) {
+            assertNull(alias, VoiceCommand.parse(alias))
+            assertEquals(alias, VoiceCommand.Pause, VoiceCommand.parseAfterWake(" $alias! "))
+            for (name in listOf("Chit-Chat", "Tik-Tik", "Panda", "Ponda", "Pound", "Hey")) {
+                for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
+                    val addressed = "$name $note $alias"
+                    assertEquals(addressed, VoiceCommand.Pause, VoiceCommand.parse(addressed))
+                    assertEquals(addressed, VoiceCommand.Pause, VoiceCommand.parseAfterWake(addressed))
+                    assertNull("$addressed and play", VoiceCommand.parseAfterWake("$addressed and play"))
+                }
+                assertNull("$name $alias", VoiceCommand.parseAfterWake("$name $alias"))
+            }
+        }
+        for (phrase in listOf("bus stop", "my boss", "browse the notes", "Panda Notes bus stop", "Panda Notes bossy")) {
+            assertNull(phrase, VoiceCommand.parse(phrase))
+            assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+        }
+    }
+
+    @Test
+    fun endNeedsAFullAddressOrAnAlreadyConfirmedWake() {
+        for (command in listOf("End", "End recording")) {
+            assertNull(command, VoiceCommand.parse(command))
+            assertEquals(command, VoiceCommand.Stop, VoiceCommand.parseAfterWake(command))
+            for (name in listOf("Chit-Chat", "Tik-Tik", "Panda", "Ponda", "Pound", "Hey")) {
+                assertNull("$name $command", VoiceCommand.parseAfterWake("$name $command"))
+                assertEquals(VoiceCommand.Stop, VoiceCommand.parse("$name Notes $command"))
+            }
+        }
+        for (phrase in listOf("week end", "the end", "end and continue", "Panda Notes ending", "Hey Notes End and record")) {
+            assertNull(phrase, VoiceCommand.parse(phrase))
+            assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
         }
     }
 
@@ -44,7 +82,7 @@ class VoiceCommandTest {
 
     @Test
     fun allShortBackFamiliesRequireCompleteValidDurationsAndNeverAuthorizeBareStop() {
-        for (name in listOf("Chit-Chat", "Tik-Tik", "TickTic", "Panda", "Hey")) {
+        for (name in listOf("Chit-Chat", "Tik-Tik", "TickTic", "Panda", "Ponda", "Pound", "Hey")) {
             assertEquals(VoiceCommand.Rewind(10), VoiceCommand.parseShortBack("$name Back"))
             for (seconds in 10..60 step 10) {
                 assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("$name Back $seconds"))
@@ -53,7 +91,7 @@ class VoiceCommandTest {
                 assertNull("$name Back $suffix", VoiceCommand.parseShortBack("$name Back $suffix"))
                 assertNull("$name Notes Back $suffix", VoiceCommand.parse("$name Notes Back $suffix"))
             }
-            for (command in listOf("Stop", "Record", "Play", "Pause", "Rewind 20")) {
+            for (command in listOf("Stop", "End", "Record", "Play", "Pause", "Rewind 20")) {
                 assertNull("$name $command", VoiceCommand.parse("$name $command"))
             }
             assertNull(VoiceCommand.parse("Please $name Notes Stop"))

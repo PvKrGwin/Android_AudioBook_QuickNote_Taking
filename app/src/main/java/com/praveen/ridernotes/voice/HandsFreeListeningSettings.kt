@@ -50,15 +50,15 @@ internal fun HandsFreeListeningSettings(
                     "Say any wake phrase below, wait for the beep, then say “Record”."
             )
             Text("Chit-Chat Notes · Tik-Tik Notes · Panda Notes · Hey Notes", fontWeight = FontWeight.SemiBold)
-            Text("Notes, Nodes and Nuts work with each phrase, including Stop. Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
+            Text("Notes, Nodes and Nuts work with each phrase. Panda also accepts Ponda and Pound; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
+                style = MaterialTheme.typography.bodySmall)
+            Text("After the beep, Pause also accepts Bus, Bose, Boss, Browse or Puss. If a command is unclear, wait for the repeat prompt and say just the command again within 15 seconds.",
                 style = MaterialTheme.typography.bodySmall)
             Text("For rewind, say “Panda Back” for 10 seconds, or “Panda Back 20” for 20 seconds, as one phrase. The same shortcut works with Chit-Chat, Tik-Tik and Hey. Choose 10, 20, 30, 40, 50 or 60.",
                 style = MaterialTheme.typography.bodySmall)
             Text("After the normal wake beep, you can also say “Back 20”. The word “seconds” is optional.",
                 style = MaterialTheme.typography.bodySmall)
-            Text("During recording, the local keyword listener handles the full Stop phrase directly. Scrib checks a short utterance only if needed.",
-                style = MaterialTheme.typography.bodySmall)
-            Text("Commands after the wake beep are decoded locally first. Scrib is a fallback when the local result is unclear. During recording, say your wake phrase followed by Stop, for example “Panda Notes Stop”.",
+            Text("To finish a voice recording, say your wake phrase, wait for the beep, then say Stop or End within 15 seconds. You can also say the whole phrase together, such as “Panda Notes End”.",
                 style = MaterialTheme.typography.bodySmall)
             Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
                 style = MaterialTheme.typography.bodySmall)

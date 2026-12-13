@@ -35,6 +35,28 @@ class VoiceWakeAddressTest {
     }
 
     @Test
+    fun pandaPronunciationsShareOneWakeFamilyAndPreserveNoteTolerances() {
+        assertEquals(listOf("panda", "ponda", "pound"), VoiceWakeAddress.PANDA.spokenNames)
+        for (name in VoiceWakeAddress.PANDA.spokenNames) {
+            for (note in VoiceWakeAddress.noteVariants) {
+                assertTrue("$name $note ", "$name $note " in VoiceWakeAddress.addressedPrefixes)
+            }
+            assertTrue("$name ", "$name " in VoiceWakeAddress.shortBackPrefixes)
+        }
+    }
+
+    @Test
+    fun bareRecordingStopLabelCannotMasqueradeAsAWakeOrAddressedStop() {
+        val keyword = VoiceWakeAddress.RECORDING_STOP_COMMAND_KEYWORD
+        assertEquals("recording_stop_command", keyword)
+        assertNull(VoiceWakeAddress.fromKeyword(keyword))
+        assertNull(VoiceWakeAddress.displayForKeyword(keyword))
+        assertFalse(VoiceWakeAddress.isWakeKeyword(keyword))
+        assertFalse(VoiceWakeAddress.isBackKeyword(keyword))
+        assertFalse(VoiceWakeAddress.isStopKeyword(keyword))
+    }
+
+    @Test
     fun unknownLabelsCannotAuthorizeAnyWakeOrStop() {
         for (keyword in listOf(null, "", "stop", "back", "tik_tok_wake", "rider_notes", "panda_stop", "hey")) {
             assertNull(VoiceWakeAddress.fromKeyword(keyword))

@@ -931,11 +931,13 @@ object MediaControlGateway {
         if (lease == null || !ControlOwnership.allows(lease.owner, ControlAction.PLAYBACK, lease)) {
             return playbackOwnershipFailure()
         }
-        return withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, _ ->
+        return withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, selected ->
             val label = appLabel(context, controller.packageName)
             when {
                 recordingBlocksMediaResume(lease) || CallControlGateway.hasOngoingCall(context) ->
                     VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback is held for a call or recording")
+                state.state == PlaybackState.STATE_PAUSED && selected.media.item == null ->
+                    noVoiceMedia()
                 state.actions and (PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE) != 0L ||
                     isPlayingState(state) ->
                     VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
@@ -951,6 +953,27 @@ object MediaControlGateway {
     ): VoicePlaybackResult {
         handsFreePlayFailure(context, target, lease)?.let { return it }
         return setPlaying(context, target, playing = true, rejectCompetingPlayback = true)
+    }
+
+    /** Null means still waiting; success requires actual playback from the selected item. */
+    internal fun confirmedHandsFreePlayback(
+        context: Context,
+        target: VoicePlaybackTarget,
+        lease: ControlLease
+    ): VoicePlaybackResult? {
+        if (!ControlOwnership.allows(lease.owner, ControlAction.PLAYBACK, lease)) return playbackOwnershipFailure()
+        var started = false
+        val result = withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, _ ->
+            if (recordingBlocksMediaResume(lease) || CallControlGateway.hasOngoingCall(context)) {
+                VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback is held for a call or recording")
+            } else {
+                // BUFFERING and CONNECTING are candidates to wait for, not a
+                // reason to tell the user that an audiobook is already playing.
+                started = state.state == PlaybackState.STATE_PLAYING
+                VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Playing ${appLabel(context, controller.packageName)}")
+            }
+        }
+        return result.takeIf { it.status != VoicePlaybackStatus.SUCCESS || started }
     }
 
     internal fun handsFreeRewindAction(context: Context, target: VoicePlaybackTarget): VoiceRewindAction {

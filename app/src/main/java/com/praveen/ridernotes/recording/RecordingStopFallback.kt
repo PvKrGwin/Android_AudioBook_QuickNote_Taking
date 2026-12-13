@@ -5,6 +5,7 @@ import com.praveen.ridernotes.voice.RecentVoiceSamples
 import com.praveen.ridernotes.voice.ScribCommandProbe
 import com.praveen.ridernotes.voice.VoiceCommand
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.sqrt
 
 /**
@@ -17,22 +18,29 @@ internal class RecordingStopFallback(
     context: Context,
     private val onMatch: (String) -> Unit,
     private val onDiagnostic: (String) -> Unit,
-    private val primaryAvailable: () -> Boolean = { true }
+    private val primaryAvailable: () -> Boolean = { true },
+    private val commandWindowGeneration: () -> Long? = { null }
 ) : AutoCloseable {
+    private data class Candidate(val samples: FloatArray, val commandGeneration: Long?)
     private val history = RecentVoiceSamples(16000 * 4)
-    private val submissions = RecordingStopFallbackGate<FloatArray>()
+    private val submissions = RecordingStopFallbackGate<Candidate>()
+    private val submittedCommandGeneration = AtomicReference<Long?>(null)
     private val closed = AtomicBoolean(false)
     private var speechStart = -1L
     private var lastSpeechEnd = -1L
     private var overlong = false
     private var quiet = 0
+    private var speechCommandGeneration: Long? = null
+    private var observedCommandGeneration: Long? = null
+    private var commandWindowStartSample = 0L
     private val probe = ScribCommandProbe(context) { text ->
         if (!closed.get()) {
             if (text == "Scrib: decoding…") {
-                onDiagnostic("Scrib fallback · checking short utterance for stop")
+                onDiagnostic("Scrib fallback · checking short utterance for Stop/End")
             } else {
+                val capturedGeneration = submittedCommandGeneration.getAndSet(null)
                 submissions.onProbeFinished()
-                if (isHandsFreeStopTranscript(text)) {
+                if (isHandsFreeStopTranscript(text, capturedGeneration, commandWindowGeneration())) {
                     close()
                     onDiagnostic("Scrib fallback · exact stop command recognized")
                     onMatch(text)
@@ -46,6 +54,11 @@ internal class RecordingStopFallback(
 
     fun accept(samples: ShortArray, count: Int) {
         if (closed.get() || count <= 0) return
+        val currentGeneration = commandWindowGeneration()
+        if (currentGeneration != observedCommandGeneration) {
+            observedCommandGeneration = currentGeneration
+            commandWindowStartSample = history.sampleCount
+        }
         val wave = FloatArray(count) { samples[it] / 32768f }
         history.append(wave)
         val end = history.sampleCount
@@ -54,7 +67,13 @@ internal class RecordingStopFallback(
             // A new utterance invalidates a candidate still waiting for the local spotter.
             // Keep the existing VAD boundary; do not merge it into the next utterance.
             submissions.onSpeechResumed()
-            if (speechStart < 0L) speechStart = end - count
+            if (speechStart < 0L) {
+                speechStart = end - count
+                speechCommandGeneration = currentGeneration
+            } else if (speechCommandGeneration != currentGeneration) {
+                // Audio spanning different windows never acquires bare-command authority.
+                speechCommandGeneration = null
+            }
             lastSpeechEnd = end
             quiet = 0
             if (lastSpeechEnd - speechStart > MAX_SPEECH) overlong = true
@@ -67,9 +86,14 @@ internal class RecordingStopFallback(
             quiet += count
             if (quiet < QUIET) return
             val duration = lastSpeechEnd - speechStart
-            if (!overlong && duration in MIN_SPEECH..MAX_SPEECH) {
+            val minimum = if (speechCommandGeneration != null) MIN_ARMED_SPEECH else MIN_SPEECH
+            if (!overlong && duration in minimum..MAX_SPEECH) {
                 submissions.offer(
-                    history.since((speechStart - PRE_ROLL).coerceAtLeast(0L)),
+                    // Pre-roll for an authorized bare command cannot reach back
+                    // across the cue to unrelated audio from before its window.
+                    Candidate(history.since((speechStart - PRE_ROLL).coerceAtLeast(
+                        if (speechCommandGeneration != null) commandWindowStartSample else 0L
+                    )), speechCommandGeneration),
                     nowMs = now
                 )
             }
@@ -77,31 +101,60 @@ internal class RecordingStopFallback(
             lastSpeechEnd = -1L
             overlong = false
             quiet = 0
+            speechCommandGeneration = null
         }
         // The service feeds the local detector before this fallback on every PCM frame.
         // Waiting on quiet frames gives that detector trailing audio before Scrib is used.
         submissions.takeReady(nowMs = now, primaryAvailable = primaryAvailable())?.let { candidate ->
-            if (!closed.get()) probe.submit(candidate)
+            if (!closed.get()) {
+                submittedCommandGeneration.set(candidate.commandGeneration)
+                probe.submit(candidate.samples)
+            }
         }
+    }
+
+    /**
+     * Called on the PCM thread before skipping our own cue. Keep a complete
+     * pre-cue addressed command available to Scrib if local keyword decoding
+     * split its wake prefix from Stop/End. Only full addressed text can match.
+     */
+    fun prepareForCue() {
+        val duration = lastSpeechEnd - speechStart
+        if (speechStart >= 0L && !overlong && duration in MIN_SPEECH..MAX_SPEECH) {
+            submissions.offer(Candidate(history.since((speechStart - PRE_ROLL).coerceAtLeast(0L)), null),
+                nowMs = history.sampleCount * 1_000L / 16_000L)
+        }
+        speechStart = -1L
+        lastSpeechEnd = -1L
+        overlong = false
+        quiet = 0
+        speechCommandGeneration = null
     }
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             submissions.close()
+            submittedCommandGeneration.set(null)
             probe.close()
         }
     }
 
     private companion object {
         const val MIN_SPEECH = 5600L
+        const val MIN_ARMED_SPEECH = 1600L
         const val MAX_SPEECH = 38400L
         const val PRE_ROLL = 2560L
         const val QUIET = 7680
     }
 }
 
-// Use the existing strict addressed-command parser. A bare "stop" or a
-// longer sentence mentioning the phrase must not terminate a recording.
-internal fun isHandsFreeStopTranscript(text: String): Boolean =
-    VoiceCommand.parse(text) == VoiceCommand.Stop
+// Addressed phrases are always eligible for this recording. Bare commands need
+// provenance from audio captured in the same still-open wake command window.
+internal fun isHandsFreeStopTranscript(
+    text: String,
+    capturedCommandGeneration: Long? = null,
+    currentCommandGeneration: Long? = null
+): Boolean = VoiceCommand.parse(text) == VoiceCommand.Stop ||
+    (capturedCommandGeneration != null && capturedCommandGeneration == currentCommandGeneration &&
+        VoiceCommand.parseAfterWake(text) == VoiceCommand.Stop)
 

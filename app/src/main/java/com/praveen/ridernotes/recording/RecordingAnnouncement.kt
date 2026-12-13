@@ -74,6 +74,8 @@ internal class RecordingAnnouncement(
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
+            // Prompt gain belongs to this player; never raise a shared stream.
+            player.setVolume(1f, 1f)
             player.setOnPreparedListener {
                 if (active !== playback) return@setOnPreparedListener
                 try {

@@ -1,0 +1,101 @@
+package com.praveen.ridernotes.recording
+
+/**
+ * One recording owns this gate. A bare Stop/End is admitted only after an
+ * addressed wake, never from ordinary dictation. The cue and its acoustic tail
+ * are excluded, and every callback belongs to one bounded wake generation.
+ */
+internal class RecordingStopCommandGate {
+    enum class Keyword { WAKE, ADDRESSED_STOP, BARE_STOP }
+    enum class Phase { WAITING_WAKE, WAITING_CUE, CUE_PLAYING, COMMAND_WINDOW, STOPPED, CLOSED }
+    sealed interface Event {
+        data class WakeDetected(val generation: Long, val words: String) : Event
+        data class CueRequested(val generation: Long, val words: String) : Event
+        data class Stop(val words: String) : Event
+        data class Expired(val generation: Long) : Event
+    }
+
+    var phase: Phase = Phase.WAITING_WAKE
+        private set
+    var generation: Long = 0L
+        private set
+    private var wakeWords = ""
+    private var wakeAtMs = 0L
+    private var cueAtMs = 0L
+    private var opensAtMs = 0L
+    private var expiresAtMs = 0L
+    private var quietSamples = 0
+
+    fun acceptsAudio(nowMs: Long): Boolean = when (phase) {
+        Phase.WAITING_WAKE, Phase.WAITING_CUE -> true
+        Phase.COMMAND_WINDOW -> nowMs >= opensAtMs && nowMs < expiresAtMs
+        else -> false
+    }
+
+    fun suppressesCueAudio(nowMs: Long): Boolean = phase == Phase.CUE_PLAYING ||
+        (phase == Phase.COMMAND_WINDOW && nowMs < opensAtMs)
+
+    fun bareCommandGeneration(nowMs: Long): Long? =
+        generation.takeIf { phase == Phase.COMMAND_WINDOW && acceptsAudio(nowMs) }
+
+    fun expire(nowMs: Long): Event? {
+        val expired = (phase == Phase.COMMAND_WINDOW && nowMs >= expiresAtMs) ||
+            (phase == Phase.CUE_PLAYING && nowMs - cueAtMs >= MAX_CUE_HOLD_MS)
+        if (!expired) return null
+        generation++
+        phase = Phase.WAITING_WAKE
+        quietSamples = 0
+        return Event.Expired(generation)
+    }
+
+    fun match(keyword: Keyword, words: String, nowMs: Long): Event? {
+        if (!acceptsAudio(nowMs)) return null
+        if (keyword == Keyword.WAKE) {
+            generation++
+            phase = Phase.WAITING_CUE
+            wakeWords = words
+            wakeAtMs = nowMs
+            quietSamples = 0
+            return Event.WakeDetected(generation, words)
+        }
+        if (keyword == Keyword.ADDRESSED_STOP || phase == Phase.WAITING_CUE ||
+            phase == Phase.COMMAND_WINDOW) {
+            phase = Phase.STOPPED
+            return Event.Stop(words)
+        }
+        return null
+    }
+
+    /** Decode first, then consider the speech boundary so a one-shot Stop wins. */
+    fun afterAudio(speech: Boolean, count: Int, nowMs: Long): Event? {
+        if (phase != Phase.WAITING_CUE) return null
+        quietSamples = if (speech) 0 else quietSamples + count.coerceAtLeast(0)
+        if (quietSamples < CUE_QUIET_SAMPLES && nowMs - wakeAtMs < MAX_INLINE_WAIT_MS) return null
+        phase = Phase.CUE_PLAYING
+        cueAtMs = nowMs
+        return Event.CueRequested(generation, wakeWords)
+    }
+
+    fun isCurrentCue(expectedGeneration: Long): Boolean =
+        generation == expectedGeneration && phase == Phase.CUE_PLAYING
+
+    fun finishCue(expectedGeneration: Long, nowMs: Long, tailMs: Long): Boolean {
+        if (!isCurrentCue(expectedGeneration)) return false
+        phase = Phase.COMMAND_WINDOW
+        opensAtMs = nowMs + tailMs.coerceAtLeast(0L)
+        expiresAtMs = opensAtMs + COMMAND_WINDOW_MS
+        return true
+    }
+
+    fun close() {
+        generation++
+        phase = Phase.CLOSED
+    }
+
+    private companion object {
+        const val CUE_QUIET_SAMPLES = 8_000 // 500 ms at 16 kHz, after local decoding.
+        const val MAX_INLINE_WAIT_MS = 2_000L
+        const val MAX_CUE_HOLD_MS = 5_000L
+        const val COMMAND_WINDOW_MS = 15_000L
+    }
+}

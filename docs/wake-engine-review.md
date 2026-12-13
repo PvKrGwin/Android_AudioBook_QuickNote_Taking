@@ -58,7 +58,8 @@ rare wake-up rate still needs the actual voice/headset comparison below.
 Use the same microphone route, distance and speaking volume for each phrase.
 Start a new session for each comparison, because opening the app ends listening.
 Try Chit-Chat Notes, Tik-Tik Notes, Panda Notes and Hey Notes several times each.
-After the cue, say Record, then stop with that family's full addressed Stop.
+After the cue, say Record. To finish, say that family's wake phrase, wait for the
+cue, and say Stop or End. Also check the complete addressed Stop/End form.
 
 Record successful wakes, whether the cue is audible, the displayed wake words,
 the actual decoded command, and whether Local or Scrib completed it. Compare a

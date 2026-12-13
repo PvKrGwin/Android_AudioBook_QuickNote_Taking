@@ -59,13 +59,20 @@ internal class ChitChatWakePcm(
             val keyword = result.keyword
             val accepted = when (target) {
                 Target.Wake -> VoiceWakeAddress.isWakeKeyword(keyword) || VoiceWakeAddress.isBackKeyword(keyword)
-                Target.RecordingStop -> VoiceWakeAddress.isStopKeyword(keyword)
+                Target.RecordingStop -> VoiceWakeAddress.isStopKeyword(keyword) ||
+                    VoiceWakeAddress.isWakeKeyword(keyword) ||
+                    keyword == VoiceWakeAddress.RECORDING_STOP_COMMAND_KEYWORD
             }
             if (accepted) {
                 lastMatchedKeyword = keyword
                 lastMatchedText = result.tokens.joinToString("").replace('\u2581', ' ').trim()
                     .ifBlank { VoiceWakeAddress.displayForKeyword(keyword).orEmpty() }
-                replaceStream()
+                if (target == Target.RecordingStop) {
+                    // A wake can be a prefix of one-shot "Panda Notes Stop".
+                    // Keep the queued feature frames containing its suffix;
+                    // explicit cue/window resets still replace the whole stream.
+                    spotter.reset(stream)
+                } else replaceStream()
                 return true
             }
         }

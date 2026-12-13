@@ -30,14 +30,16 @@ Four wake families are enabled together: **Chit-Chat Notes**, **Tik-Tik Notes**,
 **Panda Notes**, and **Hey Notes**. Each accepts `notes`, `nodes`, `nuts`, `nots`,
 or `note` as the final word. Chit-Chat accepts spaced and joined forms. Tik-Tik
 also accepts spaced, hyphenated and joined combinations of `tik`, `tick` and
-`tic`; Tik-Tok is deliberately not an alias.
+`tic`; Tik-Tok is deliberately not an alias. Panda also accepts **Ponda** and
+**Pound**, with the same Notes/Nodes/Nuts/Nots/Note tolerances.
 
 The same alternatives are generated for the local wake, recording Stop, command
 and rewind keyword grammars. Each word is encoded against the actual model token
 inventory during the build. Canonical paths are checked against the pinned
 SentencePiece model before bounded alternate paths are added. The generated
-wake asset has 224 addressed paths plus 32 short Back paths; the recording Stop
-asset has 224 addressed paths. The prior Ganesha/Rider/Hey Jarvis addresses are
+wake asset has 252 addressed paths plus 36 short Back paths; the recording asset
+has 504 addressed Stop/End paths, 252 wake paths and four gated bare Stop/End
+paths. The prior Ganesha/Rider/Hey Jarvis addresses are
 not active commands.
 
 The token paths were also checked with the pinned model's actual SentencePiece
@@ -46,11 +48,16 @@ the alternative `▁NO D ES`; the build checks that the canonical path is presen
 STOP's existing `▁ST O P` sequence is canonical for this model.
 
 In hands-free listening, say any address, wait for the beep, then say Record,
-Play, Pause or Back. A full addressed command is also accepted inside the wake
-window. During a voice recording, say **Panda Notes Stop**, for example; every
-family and its Notes/Nodes/Nuts variants work here. A bare Stop or an address on
-its own does not stop the
-recording.
+Play, Pause or Back. **Bus, Bose, Boss, Browse and Puss** also mean Pause inside
+that window or as part of a complete addressed command. They do not execute as
+bare ambient commands while the app is waiting for a wake phrase. A full
+addressed command is also accepted inside the wake window.
+
+During a voice recording, say the wake phrase, wait for its acknowledgement,
+then say **Stop** or **End** within 15 seconds. **Stop recording** and **End
+recording** work too. A full phrase such as **Panda Notes Stop** or **Ponda Nuts
+End** is also accepted. A wake phrase alone does not stop the recording. Bare
+Stop/End outside the armed recording command window does not stop it either.
 
 ## Wake acknowledgement and command decoding
 
@@ -73,6 +80,14 @@ authorize Record, Stop, Play, Pause or Back. Partial words never execute actions
 Scrib receives the bounded utterance only if the local result is unclear or
 the local recognizer is unavailable. Inline Back phrases replay their complete
 retained audio through the same local-first path, including any number.
+
+If the completed command is unclear, the spoken repeat prompt is followed by a
+fresh 15-second command window. Say just the command again; another wake phrase
+is not required. The same input lease remains reserved through the prompt and
+retry, and a new window generation discards late results from the previous
+attempt. The cue and its short audio tail are excluded from recognition. Silence
+until the retry expires returns to ordinary wake listening and releases input
+ownership. Session exit and call/battery guards can cancel the retry as usual.
 
 A disconnected microphone route or repeated empty reads has a bounded recovery:
 try the phone microphone, then close with a visible error if no usable audio
@@ -107,17 +122,51 @@ from the normal Notes wake phrase. It retains the current utterance and waits
 for its ending, including a following number, before interpreting the complete
 shortcut locally or using Scrib as a fallback. It does not insert a wake beep or clear the phrase in
 the middle. Only a complete addressed Back command can trigger this shortcut;
-the short family name alone is not a general wake phrase. Recording Stop keeps its separate
-full addressed local grammar.
+the short family name alone is not a general wake phrase. Recording Stop keeps
+its separate wake-gated local grammar.
 
-## Direct local recording Stop
+## Playback confirmation and prompt volume
+
+Play sends the request before speaking its success acknowledgement. The selected
+media session must report `STATE_PLAYING` for at least 150 ms within five seconds.
+Command dispatch, buffering and connecting alone do not count as playback.
+The media gateway rechecks the operation lease, selected session and available
+media identity on
+each poll. A missing target, or a paused target with no identifiable media item,
+gets the No media response. An unconfirmed start gets the action-unavailable
+response rather than Playing.
+
+The temporary cue focus is released before requesting Play. Once playback is
+confirmed, the Playing cue does not request focus again; this avoids immediately
+pausing media apps that do not duck for transient announcements. Other cues keep
+their existing temporary pause and same-item restoration behavior. An explicit
+Pause still cancels any older pending automatic resume.
+
+Spoken cues use the same communication-aware output routing as the wake beep.
+The Playing WAV was raised by 3.593 dB to approximately -1 dBFS peak, with no
+clipped samples; its 0.803-second duration and format are unchanged. This adjusts
+only the bundled voice prompt, not the user's system or media playback volume.
+
+## Recording wake acknowledgement and Stop/End
 
 Wake and recording Stop share `ChitChatWakePcm`, the local streaming Sherpa
-keyword detector. Its target chooses either `chit_chat_wake.txt` or the full
-addressed `chit_chat_stop.txt` grammar. The recording wrapper is one-shot and
-uses the same 24 active paths, keyword score 2.0, two trailing blanks, and user
-sensitivity threshold as wake detection. All audio comes from the existing
-recording PCM stream; the Stop listener opens no additional microphone.
+keyword detector. Its target chooses either `chit_chat_wake.txt` or the separate
+`chit_chat_stop.txt` recording grammar. The recording grammar includes wake,
+addressed Stop/End and bare Stop/End labels; `RecordingStopCommandGate` admits a
+bare command only after a wake. It uses the same 24 active paths, keyword score
+2.0, two trailing blanks, and user sensitivity threshold as wake detection. All
+audio comes from the existing recording PCM stream; the Stop listener opens no
+additional microphone.
+
+A recording wake waits for 500 ms of quiet before the beep, bounded by two
+seconds, so a one-shot addressed Stop/End can finish first. Resetting the spotter
+after a keyword retains queued feature frames containing a following command.
+The beep has the same output route and watchdog/fallback behavior as normal wake
+acknowledgement. Recognition skips the cue and its short acoustic tail, then
+opens a 15-second Stop/End window. Full stream resets isolate the cue and later
+windows. Timeout returns to waiting for a wake while the recording continues.
+Recording lease, detector identity and wake generation fence every cue callback;
+manual Stop, cleanup or a newer wake makes older callbacks ineffective.
 
 Each PCM chunk is offered to the local detector first. A local Stop match
 directly requests stop-and-save without waiting for Scrib. If a short isolated
@@ -128,9 +177,18 @@ the queued candidate. When the local detector is unavailable, the grace is
 bypassed. Only one bounded candidate or Scrib request may be pending, with a
 three-second submission cooldown.
 
-The fallback accepts only the complete addressed Stop transcript. Closing the
-recording clears queued work and cancels the Scrib request. A single atomic
-stop request prevents duplicate stop-and-save calls if both detectors match.
+The fallback accepts complete addressed Stop/End transcripts. A bare Stop/End
+is eligible only when its audio began inside the armed recording command window
+and the same window is still open when Scrib returns. A generation captured with
+the utterance prevents pre-wake dictation, audio crossing different windows or a
+late result from gaining permission from a later wake. Short bare commands use
+a lower 100 ms speech minimum within that window; addressed candidates keep the
+existing 350 ms minimum. A bounded pre-cue addressed candidate is retained, and
+the app's cue audio is excluded from both detectors.
+
+Closing the recording clears queued work and cancels the Scrib request. A single
+atomic stop request prevents duplicate stop-and-save calls if both detectors
+match. The recording itself continues normally while the wake cue plays.
 
 ## Diagnostics
 
@@ -168,7 +226,9 @@ Session tests check the exact two-hour boundary, time spent suspended, stale
 session identity, immediate app-open invalidation, foreground return, explicit
 open intents and configuration replacement. Recognition tests cover all four
 families, bounded aliases, strict Stop/Back behavior, microphone recovery,
-window/cue completion fencing and retained diagnostic words.
+window/cue completion fencing and retained diagnostic words. Additional tests
+cover same-lease command retries, bare Stop/End authorization, cue suppression,
+late recording callbacks and actual playback confirmation with a fixed deadline.
 The Android build validates generated keyword tokens and APK packaging.
 On-device recognition quality, route noise and response latency still require a
 microphone test. A useful check is to record a short note, say Chit-Chat Nodes

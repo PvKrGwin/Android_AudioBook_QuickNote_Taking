@@ -115,10 +115,13 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             "TIKTIK" to "▁T I K TI K", "TIKTICK" to "▁T I K TIC K", "TIKTIC" to "▁T I K TIC",
             "TICKTIK" to "▁T IC K TI K", "TICKTICK" to "▁T IC K TIC K", "TICKTIC" to "▁T IC K TIC",
             "TICTIK" to "▁T IC TI K", "TICTICK" to "▁T IC TIC K", "TICTIC" to "▁T IC TIC",
-            "PANDA" to "▁PA ND A", "HEY" to "▁HE Y",
+            "PANDA" to "▁PA ND A", "PONDA" to "▁PO ND A", "POUND" to "▁PO UN D", "HEY" to "▁HE Y",
             "NOTES" to "▁NOT ES", "NODES" to "▁NO DE S", "NOTS" to "▁NOT S",
             "NUTS" to "▁ N U T S", "NOTE" to "▁NOT E",
-            "RECORD" to "▁RE C OR D", "STOP" to "▁ST O P", "PAUSE" to "▁PA U SE",
+            "RECORD" to "▁RE C OR D", "RECORDING" to "▁RE C OR D ING",
+            "STOP" to "▁ST O P", "END" to "▁EN D", "PAUSE" to "▁PA U SE",
+            "BUS" to "▁BU S", "BOSE" to "▁BO SE", "BOSS" to "▁BO S S",
+            "BROWSE" to "▁B ROW SE", "PUSS" to "▁P US S",
             "PLAY" to "▁PLAY", "REPLAY" to "▁RE P LA Y", "REWIND" to "▁RE W IN D", "BACK" to "▁BACK",
             "TEN" to "▁T EN", "TWENTY" to "▁TWENTY", "THIRTY" to "▁TH IR TY",
             "FORTY" to "▁FOR TY", "FIFTY" to "▁FI F TY", "SIXTY" to "▁SIX TY",
@@ -154,7 +157,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             WakeFamily("tik_tik", tikSyllables.flatMap { first ->
                 tikSyllables.flatMap { second -> listOf(listOf(first, second), listOf(first + second)) }
             }),
-            WakeFamily("panda", listOf(listOf("PANDA"))),
+            WakeFamily("panda", listOf(listOf("PANDA"), listOf("PONDA"), listOf("POUND"))),
             WakeFamily("hey", listOf(listOf("HEY")))
         )
         val noteVariants = listOf("NOTES", "NODES", "NUTS", "NOTS", "NOTE")
@@ -199,6 +202,8 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         }
         val back = canonical.getValue("BACK")
         val stop = canonical.getValue("STOP")
+        val end = canonical.getValue("END")
+        val recording = canonical.getValue("RECORDING")
         val rewind = canonical.getValue("REWIND")
         // Back is only a wake/intent tag. Capture the complete utterance before
         // deciding whether it means the default ten seconds or has a number following.
@@ -207,9 +212,11 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                 lines(back, "${family.stem}_back", familyShortPrefixes.getValue(family.stem))
         }.distinct()
         val stopLines = families.flatMap { family ->
-            lines(stop, "${family.stem}_notes_stop", familyPrefixes.getValue(family.stem))
+            listOf(stop, end).flatMap { word ->
+                lines(word, "${family.stem}_notes_stop", familyPrefixes.getValue(family.stem))
+            }
         }.distinct()
-        check(wakeLines.size <= 300 && stopLines.size <= 260) { "Wake grammar exceeded its bounded path budget" }
+        check(wakeLines.size <= 300 && stopLines.size <= 520) { "Wake grammar exceeded its bounded path budget" }
         // Check the preferred full-phrase paths independently of the alternative
         // search. Every family/spelling must keep every Notes tolerance and addressed Stop.
         for (family in families) for (nameWords in family.nameVariants) {
@@ -219,16 +226,31 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                 val address = "$name ${canonical.getValue(note)}"
                 check("$address @${family.stem}_wake" in wakeLines) { "Missing canonical wake path: $address" }
                 check("$address $stop @${family.stem}_notes_stop" in stopLines) { "Missing addressed Stop: $address" }
+                check("$address $end @${family.stem}_notes_stop" in stopLines) { "Missing addressed End: $address" }
             }
         }
-        check(stopLines.none { it.substringBeforeLast(" @") == stop }) { "Bare Stop must never arm the recording detector" }
+        check(stopLines.none { it.substringBeforeLast(" @") in listOf(stop, end) }) {
+            "Addressed Stop/End paths must retain their wake prefix"
+        }
+        // The recording-specific gate ignores the bare-command label until a
+        // full wake phrase is accepted. Keep wake, cue and Stop on the same PCM
+        // stream so recording never needs a competing microphone recognizer.
+        val recordingWakeLines = families.flatMap { family ->
+            lines("", "${family.stem}_wake", familyPrefixes.getValue(family.stem))
+        }
+        val recordingCommandLines = listOf(stop, "$stop $recording", end, "$end $recording")
+            .map { "$it @recording_stop_command" }
+        val recordingLines = (stopLines + recordingWakeLines + recordingCommandLines).distinct()
+        check(recordingLines.size <= 800) { "Recording wake/Stop grammar exceeded its bounded path budget" }
         write("chit_chat_wake.txt", wakeLines)
-        write("chit_chat_stop.txt", stopLines)
+        write("chit_chat_stop.txt", recordingLines)
         val backPrefixes = (prefixes + shortPrefixes).distinct()
         write("chit_chat_rewind.txt", lines(rewind, "rewind") + lines(back, "rewind", backPrefixes))
         val commandLines = mutableListOf<String>()
         for ((word, label) in listOf(
-            "RECORD" to "record", "STOP" to "stop", "PAUSE" to "pause", "PLAY" to "play", "REPLAY" to "reject"
+            "RECORD" to "record", "STOP" to "stop", "END" to "stop", "PAUSE" to "pause",
+            "BUS" to "pause", "BOSE" to "pause", "BOSS" to "pause", "BROWSE" to "pause", "PUSS" to "pause",
+            "PLAY" to "play", "REPLAY" to "reject"
         )) commandLines.addAll(lines(canonical.getValue(word), label))
         for ((duration, word) in listOf(10 to "TEN", 20 to "TWENTY", 30 to "THIRTY",
             40 to "FORTY", 50 to "FIFTY", 60 to "SIXTY", 15 to "FIFTEEN")) {
@@ -243,6 +265,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         write("chit_chat_commands.txt", commandLines)
         println("Rider Notes: generated ${prefixes.size} addressed keyword paths across ${families.size} wake families")
         println("Rider Notes: generated ${shortPrefixes.size} short Back wake paths; ${wakeLines.size} wake paths total")
+        println("Rider Notes: generated ${stopLines.size} addressed Stop/End paths; ${recordingLines.size} gated recording paths total")
     }
 }
 

@@ -410,6 +410,44 @@ internal class HandsFreeCommandCapture(
         paused.set(false)
     }
 
+    /**
+     * The service calls this after its unclear-command cue has finished. Adopt
+     * the same input reservation so another loop cannot take control between
+     * "please repeat" and the user's next command. No second wake is required.
+     */
+    fun retryAfterUnclear(lease: ControlLease): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false
+        val generation = synchronized(windowLock) {
+            if (!canRetryHandsFreeCommand(
+                    ControlOwnership.snapshot, lease,
+                    capturePaused = paused.get(), captureClosed = closed.get(),
+                    windowActive = windowLease != null || commandUntil != 0L
+                )) return@synchronized null
+            windowGeneration++
+            windowLease = lease
+            directBackWindow = false
+            submitted = false
+            commandAfter = SystemClock.elapsedRealtime() + 80L
+            commandUntil = commandAfter + 15000L
+            // Publish a fresh decoder/audio buffer before the reader is unpaused.
+            resetRequested.set(true)
+            paused.set(false)
+            windowGeneration
+        } ?: return false
+        focusHeld = runCatching {
+            manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }.getOrDefault(false)
+        if (!isCurrentWindow(generation)) {
+            endWindow(expectedGeneration = generation)
+            return false
+        }
+        scribText = "Retry ready · say the command without another wake phrase"
+        onWakeStatus("Please say the command again · no wake phrase needed.")
+        onDiagnostics(commandDiagnostics())
+        if (isCurrentWindow(generation)) scheduleWindowExpiry(generation)
+        return true
+    }
+
     fun ownsLease(lease: ControlLease): Boolean = synchronized(windowLock) {
         windowLease == lease && ControlOwnership.isCurrent(lease)
     }

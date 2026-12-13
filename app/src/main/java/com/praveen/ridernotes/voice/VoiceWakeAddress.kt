@@ -12,7 +12,7 @@ internal enum class VoiceWakeAddress(
     TIK_TIK("tik_tik", "Tik-Tik", listOf("tik", "tick", "tic").flatMap { first ->
         listOf("tik", "tick", "tic").flatMap { second -> listOf("$first $second", "$first$second") }
     }),
-    PANDA("panda", "Panda", listOf("panda")),
+    PANDA("panda", "Panda", listOf("panda", "ponda", "pound")),
     HEY("hey", "Hey", listOf("hey"));
 
     val wakeKeyword: String get() = "${keywordStem}_wake"
@@ -21,6 +21,8 @@ internal enum class VoiceWakeAddress(
     val displayName: String get() = "$spokenTitle Notes"
 
     companion object {
+        /** Only the recording wake gate may authorize this native command-window label. */
+        const val RECORDING_STOP_COMMAND_KEYWORD = "recording_stop_command"
         val noteVariants = listOf("notes", "nodes", "nuts", "nots", "note")
         internal val addressedPrefixes by lazy {
             values().flatMap { address ->

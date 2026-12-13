@@ -35,11 +35,11 @@ internal sealed interface VoiceCommand {
 
         private fun parseCommandWords(words: String): VoiceCommand? =
             when (words) {
-                "pause", "pause playback" -> Pause
+                "pause", "pause playback", "bus", "bose", "boss", "browse", "puss" -> Pause
                 "play", "resume", "resume playback" -> Play
                 "record", "record a note", "record note" -> Record
                 "record a standalone note", "record a stand alone note" -> RecordStandalone
-                "stop", "stop recording" -> Stop
+                "stop", "stop recording", "end", "end recording" -> Stop
                 else -> parseRewindWords(words, "rewind") ?: parseRewindWords(words, "back")
             }
 

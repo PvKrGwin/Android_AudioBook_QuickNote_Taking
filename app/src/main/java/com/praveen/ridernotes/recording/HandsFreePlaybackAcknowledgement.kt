@@ -22,12 +22,10 @@ import com.praveen.ridernotes.voice.VoiceCommandFeedback
 /** Makes an offline voice cue audible without losing the selected media session. */
 internal class HandsFreePlaybackAcknowledgement(private val context: Context, private val onFeedback: (String) -> Unit = {}) {
     private val handler = Handler(Looper.getMainLooper())
-    private val prompt = RecordingAnnouncement(context, commandCue = true)
+    private val cueRoute = VoiceCueAudioRoute(context)
+    private val prompt = RecordingAnnouncement(context, commandCue = true, audioUsage = cueRoute::usage)
     private val audioManager = context.getSystemService(AudioManager::class.java)
-    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
-        .setOnAudioFocusChangeListener { }.build()
-    private var focusHeld = false
+    private var focus: AudioFocusRequest? = null
     private var activeHold: HandsFreeMediaHold? = null
     private var activeLease: ControlLease? = null
 
@@ -91,7 +89,6 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         activeLease = lease
         val hold = MediaControlGateway.holdHandsFreeMedia(context, keepPaused)
         activeHold = hold
-        focusHeld = runCatching { audioManager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
         val deadline = SystemClock.elapsedRealtime() + PAUSE_WAIT_MS
         val pauseCheck = object : Runnable {
             override fun run() {
@@ -146,10 +143,65 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         if (failure != null) {
             reportFailure(hold, failure, onFinished)
         } else {
-            runAfterCue(hold, R.raw.cue_hands_free_playing, restore = false, onFinished) {
+            // Give the media app its focus back before asking it to start. A
+            // successful transport dispatch is only a request, not confirmation.
+            releaseFocus()
+            val requested = runCatching {
                 MediaControlGateway.resumeHandsFreeMedia(context, target, lease)
+            }.getOrElse {
+                VoicePlaybackResult(VoicePlaybackStatus.FAILED, "The media command could not finish.")
+            }
+            if (requested.status != VoicePlaybackStatus.SUCCESS) {
+                reportFailure(hold, requested, onFinished)
+                return
+            }
+            onFeedback("Waiting for the media app to start playback…")
+            awaitPlaybackStart(hold, lease, onFinished)
+        }
+    }
+
+    private fun awaitPlaybackStart(
+        hold: HandsFreeMediaHold,
+        lease: ControlLease,
+        onFinished: (VoicePlaybackResult) -> Unit
+    ) {
+        val confirmation = PlaybackStartConfirmation(SystemClock.elapsedRealtime())
+        val check = object : Runnable {
+            override fun run() {
+                if (!owns(hold)) return
+                if (CallControlGateway.hasOngoingCall(context) || HandsFreeSession.batteryTooLow(context)) {
+                    val result = VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Hands-free command interrupted.")
+                    finish(hold, restore = false) { onFinished(result) }
+                    return
+                }
+                val observed = MediaControlGateway.confirmedHandsFreePlayback(context, hold.target, lease)
+                if (observed != null && observed.status != VoicePlaybackStatus.SUCCESS) {
+                    reportFailure(hold, observed, onFinished)
+                    return
+                }
+                when (confirmation.observe(observed != null, SystemClock.elapsedRealtime())) {
+                    PlaybackStartConfirmation.Result.WAITING -> handler.postDelayed(this, PLAY_CHECK_MS)
+                    PlaybackStartConfirmation.Result.TIMED_OUT -> reportFailure(
+                        hold,
+                        VoicePlaybackResult(VoicePlaybackStatus.FAILED, "The media app did not confirm that playback started."),
+                        onFinished
+                    )
+                    PlaybackStartConfirmation.Result.CONFIRMED -> {
+                        val result = checkNotNull(observed)
+                        // Playback has already started. Do not steal its focus
+                        // again merely to say Playing; some audiobook apps pause
+                        // on any transient focus loss instead of ducking.
+                        playCue(hold, R.raw.cue_hands_free_playing, takeFocus = false) { played ->
+                            val reported = if (played) result else result.copy(
+                                message = result.message + " · voice feedback unavailable"
+                            )
+                            finish(hold, restore = false) { onFinished(reported) }
+                        }
+                    }
+                }
             }
         }
+        check.run()
     }
 
     private fun runAfterCue(
@@ -162,6 +214,7 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         playCue(hold, cue) { played ->
                 if (!owns(hold)) return@playCue
                 if (!played) onFeedback("Voice acknowledgement unavailable; applying command")
+                releaseFocus()
                 if (CallControlGateway.hasOngoingCall(context) || HandsFreeSession.batteryTooLow(context)) {
                     val result = VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Hands-free command interrupted.")
                     finish(hold, restore = true) { onFinished(result) }
@@ -198,7 +251,15 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
 
     // Retry once on a cold Bluetooth/audio route instead of treating a playback
     // error as a successful acknowledgement.
-    private fun playCue(hold: HandsFreeMediaHold, @RawRes resource: Int, done: (Boolean) -> Unit) {
+    private fun playCue(
+        hold: HandsFreeMediaHold,
+        @RawRes resource: Int,
+        takeFocus: Boolean = true,
+        done: (Boolean) -> Unit
+    ) {
+        if (!owns(hold)) return
+        if (takeFocus) acquireFocus() else releaseFocus()
+        HandsFreeSession.updateDiagnostics("Voice acknowledgement · ${cueRoute.description()}")
         fun attempt(retry: Boolean) {
             if (!owns(hold)) return
             prompt.playResource(resource,
@@ -214,9 +275,18 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         attempt(true)
     }
 
+    private fun acquireFocus() {
+        if (focus != null) return
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(cueRoute.usage()).build())
+            .setOnAudioFocusChangeListener { }.build()
+        if (runCatching { audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }
+                .getOrDefault(false)) focus = request
+    }
+
     private fun releaseFocus() {
-        if (focusHeld) runCatching { audioManager.abandonAudioFocusRequest(focus) }
-        focusHeld = false
+        focus?.let { request -> runCatching { audioManager.abandonAudioFocusRequest(request) } }
+        focus = null
     }
 
     private fun finish(hold: HandsFreeMediaHold, restore: Boolean, onFinished: () -> Unit) {
@@ -245,6 +315,7 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
     private companion object {
         const val PAUSE_WAIT_MS = 1_500L
         const val PAUSE_CHECK_MS = 75L
+        const val PLAY_CHECK_MS = 75L
     }
 }
 

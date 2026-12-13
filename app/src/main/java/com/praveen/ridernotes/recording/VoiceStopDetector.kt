@@ -1,12 +1,15 @@
 package com.praveen.ridernotes.recording
 
 import android.content.Context
+import android.os.SystemClock
 import com.praveen.ridernotes.voice.ChitChatWakePcm
+import com.praveen.ridernotes.voice.VoiceWakeAddress
 import com.praveen.ridernotes.voice.WakeListeningPreferences
 
 /**
- * One-shot full addressed Stop detection using the same offline spotter and
- * sensitivity as wake detection. Reuses recording PCM; no transcription or extra microphone.
+ * Recording wake and Stop/End use the same offline spotter and recording PCM.
+ * The gate admits a bare command only after a wake; no second microphone or
+ * full dictation transcription is needed for the two-stage interaction.
  */
 internal class VoiceStopDetector(context: Context) : AutoCloseable {
     private val detector = ChitChatWakePcm(
@@ -15,23 +18,67 @@ internal class VoiceStopDetector(context: Context) : AutoCloseable {
         target = ChitChatWakePcm.Target.RecordingStop
     )
     private var closed = false
-    private var recognized = false
+    private val gate = RecordingStopCommandGate()
+    private var resetPending = false
 
     val threshold: Float get() = detector.threshold
     val decodedFrames: Long get() = synchronized(this) { detector.decodedFrames }
-    val lastMatchedText: String? get() = synchronized(this) { detector.lastMatchedText }
+    val phase: RecordingStopCommandGate.Phase get() = synchronized(this) { gate.phase }
+    val generation: Long get() = synchronized(this) { gate.generation }
 
     @Synchronized
-    fun accept(samples: ShortArray, count: Int): Boolean {
-        if (closed || recognized || count <= 0) return false
-        recognized = detector.accept(samples, count)
-        return recognized
+    fun accept(samples: ShortArray, count: Int): RecordingStopCommandGate.Event? {
+        if (closed || count <= 0) return null
+        val now = SystemClock.elapsedRealtime()
+        gate.expire(now)?.let {
+            detector.reset()
+            resetPending = false
+            return it
+        }
+        if (!gate.acceptsAudio(now)) return null
+        if (resetPending) {
+            detector.reset()
+            resetPending = false
+        }
+        if (detector.accept(samples, count)) {
+            val keyword = when {
+                VoiceWakeAddress.isStopKeyword(detector.lastMatchedKeyword.orEmpty()) ->
+                    RecordingStopCommandGate.Keyword.ADDRESSED_STOP
+                VoiceWakeAddress.isWakeKeyword(detector.lastMatchedKeyword.orEmpty()) ->
+                    RecordingStopCommandGate.Keyword.WAKE
+                else -> RecordingStopCommandGate.Keyword.BARE_STOP
+            }
+            gate.match(keyword, detector.lastMatchedText.orEmpty(), now)?.let { return it }
+        }
+        val rms = kotlin.math.sqrt((0 until count).sumOf {
+            val sample = samples[it] / 32768.0
+            sample * sample
+        } / count)
+        return gate.afterAudio(rms >= 0.008, count, now)?.also { resetPending = true }
     }
+
+    @Synchronized
+    fun isCurrentCue(generation: Long): Boolean = !closed && gate.isCurrentCue(generation)
+
+    @Synchronized
+    fun finishWakeCue(generation: Long, tailMs: Long): Boolean {
+        if (closed || !gate.finishCue(generation, SystemClock.elapsedRealtime(), tailMs)) return false
+        resetPending = true
+        return true
+    }
+
+    @Synchronized
+    fun suppressesCueAudio(): Boolean = !closed && gate.suppressesCueAudio(SystemClock.elapsedRealtime())
+
+    @Synchronized
+    fun bareCommandGeneration(): Long? = if (closed) null
+        else gate.bareCommandGeneration(SystemClock.elapsedRealtime())
 
     @Synchronized
     override fun close() {
         if (closed) return
         closed = true
+        gate.close()
         detector.close()
     }
 

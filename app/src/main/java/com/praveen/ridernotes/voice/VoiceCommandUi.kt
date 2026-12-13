@@ -34,10 +34,10 @@ internal fun VoiceCommandSettings(
                 ToggleChoice("Listen briefly when Rider Notes opens", onOpenEnabled, onOpenChange)
                 Text("With the phone unlocked, say “Hey Google, open Rider Notes” to start listening.")
                 Text("For spoken opening and closing prompts, you can also say “Hey Google, open Rider Notes Voice.”")
-                Text("Say “Chit-Chat Notes,” “Tik-Tik Notes,” “Panda Notes,” or “Hey Notes” before Pause, Play, Record or Stop.")
-                Text("Nodes and Nuts are also accepted in place of Notes for all four wake phrases.")
+                Text("Say “Chit-Chat Notes,” “Tik-Tik Notes,” “Panda Notes,” or “Hey Notes” before Pause, Play, Record, Stop or End.")
+                Text("Nodes and Nuts are also accepted in place of Notes. Panda also accepts Ponda and Pound; Pause also accepts Bus, Bose, Boss, Browse or Puss after a wake phrase.")
                 Text("“Panda Back” goes back 10 seconds; “Panda Back 20” goes back 20 seconds. The same shortcut works with Chit-Chat, Tik-Tik and Hey. Choose 10, 20, 30, 40, 50 or 60; the word “seconds” is optional.")
-                Text("During a recording, say your wake phrase followed by Stop, for example “Panda Notes Stop”. A warning sounds at 36 seconds.")
+                Text("During a voice recording, say your wake phrase, wait for the beep, then say Stop or End. A full phrase such as “Panda Notes End” also works. A warning sounds at 36 seconds.")
                 if (microphoneEnabled) {
                     TactileButton(onClick = onListen, enabled = canListen) { Text("Listen for a command") }
                 } else {
@@ -64,7 +64,7 @@ internal fun VoiceCommandStatus(
 ) {
     if (!listening && !recording && message == null) return
     val label = when {
-        recording -> "Voice mode · say your wake phrase + Stop"
+        recording -> "Voice mode · wake phrase, then Stop or End"
         listening -> "Listening · say your wake phrase + Record"
         else -> message.orEmpty()
     }
