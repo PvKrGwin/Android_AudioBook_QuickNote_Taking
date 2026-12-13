@@ -106,5 +106,31 @@ class LockScreenVoiceCommandDetectorTest {
         assertNull(confirmedHandsFreeRewind(15, "Chit-Chat Back fifteen"))
         assertNull(confirmedHandsFreeRewind(10, "Chit-Chat Back"))
     }
+
+    @Test
+    fun bagAndPackReuseRewindVerificationWithoutInventingNativeLabels() {
+        for (verb in listOf("Bag", "Pack")) {
+            for (prefix in listOf("", "ChitChat ", "TickTic ", "Panda ", "Ponda ", "Pound ", "Pan ", "Hey ",
+                "Chit-Chat Notes ", "Tik-Tik Nodes ", "Panda Nuts ", "Hey Note ")) {
+                val phrase = "$prefix$verb"
+                assertEquals(phrase, VoiceCommand.RequestRewindDuration, confirmedHandsFreeRewind(null, "$phrase!"))
+                assertEquals(phrase, VoiceCommand.Rewind(40), confirmedHandsFreeRewind(40, "$phrase forty seconds"))
+                assertEquals(phrase, VoiceCommand.Rewind(30), confirmedHandsFreeRewind(30, "$phrase thirsty"))
+                assertNull(phrase, confirmedHandsFreeRewind(null, "$phrase 40"))
+                assertNull(phrase, confirmedHandsFreeRewind(40, phrase))
+                assertNull(phrase, confirmedHandsFreeRewind(40, "$phrase thirty"))
+                assertNull(phrase, confirmedHandsFreeRewind(40, "$phrase forty five"))
+                assertNull(phrase, confirmedHandsFreeRewind(40, "$phrase 40 and play"))
+            }
+        }
+        for (phrase in listOf("Panda baggage forty", "Panda baggy", "Panda package forty", "Panda packed",
+            "Panda Bag forest road", "Please Panda Pack forty")) {
+            assertNull(phrase, confirmedHandsFreeRewind(null, phrase))
+            assertNull(phrase, confirmedHandsFreeRewind(40, phrase))
+        }
+        for (label in listOf("bag", "pack", "bag_40", "pack_40", "panda_bag", "panda_pack")) {
+            assertNull(label, resultForHandsFreeKeyword(label) { error("No new command label may bypass rewind verification") })
+        }
+    }
 }
 

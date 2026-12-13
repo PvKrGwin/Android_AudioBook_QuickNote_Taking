@@ -26,6 +26,7 @@ import com.praveen.ridernotes.recording.ControlOperation
 import com.praveen.ridernotes.recording.ControlOwner
 import com.praveen.ridernotes.recording.ControlOwnership
 import com.praveen.ridernotes.recording.ControlPhase
+import com.praveen.ridernotes.recording.HandsFreeSession
 import com.praveen.ridernotes.recording.RecordingController
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import java.util.concurrent.ConcurrentHashMap
@@ -40,6 +41,7 @@ object MediaControlGateway {
     private const val HANDS_FREE_LATE_PAUSE_POLL_MS = 75L
     private const val VOLUME_CONFIRMATION_TIMEOUT_MS = 1_200L
     private const val VOLUME_CONFIRMATION_POLL_MS = 75L
+    private const val TIMED_REWIND_CONFIRMATION_POLL_MS = 75L
     private val lastKnownPlayingAt = ConcurrentHashMap<String, Long>()
     private val linkedPlaybackBySession = ConcurrentHashMap<MediaSession.Token, LinkedPlaybackObservation>()
 
@@ -60,8 +62,8 @@ object MediaControlGateway {
     internal data class VoicePlaybackResult(
         val status: VoicePlaybackStatus,
         val message: String,
-        val canUseDefaultRewind: Boolean = false,
-        val volumeChanged: Boolean? = null
+        val volumeChanged: Boolean? = null,
+        val diagnostic: String? = null
     )
 
     internal sealed interface VoicePlaybackTarget {
@@ -73,7 +75,19 @@ object MediaControlGateway {
         data class Unavailable(val result: VoicePlaybackResult) : VoicePlaybackTarget
     }
 
-    internal enum class VoiceRewindAction { SEEK, PLAYER_DEFAULT, UNSUPPORTED }
+    internal enum class VoiceRewindAction { SEEK, UNSUPPORTED }
+
+    internal sealed interface TimedRewindRequest {
+        data class Ready(
+            val target: VoicePlaybackTarget.Available,
+            val lease: ControlLease,
+            val plan: TimedSeekPlan,
+            val packageName: String,
+            val appName: String
+        ) : TimedRewindRequest
+
+        data class Unavailable(val result: VoicePlaybackResult) : TimedRewindRequest
+    }
 
     internal data class HandsFreeMediaHold(
         val target: VoicePlaybackTarget,
@@ -1180,48 +1194,6 @@ object MediaControlGateway {
         return result.takeIf { it.status != VoicePlaybackStatus.SUCCESS || started }
     }
 
-    internal fun handsFreeRewindAction(context: Context, target: VoicePlaybackTarget): VoiceRewindAction {
-        var action = VoiceRewindAction.UNSUPPORTED
-        withVoicePlayback(context, target, rejectCompetingPlayback = true) { _, state, _ ->
-            action = voiceRewindAction(state.position, state.actions)
-            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
-        }
-        return action
-    }
-
-    internal fun rewindHandsFreeMedia(
-        context: Context,
-        seconds: Int?,
-        target: VoicePlaybackTarget,
-        action: VoiceRewindAction
-    ): VoicePlaybackResult = withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, _ ->
-        rememberPauseBeforeSeek(controller, state)
-        val label = appLabel(context, controller.packageName)
-        val nativeRewindAvailable = state.actions and PlaybackState.ACTION_REWIND != 0L
-        when {
-            action == VoiceRewindAction.PLAYER_DEFAULT && nativeRewindAvailable -> playerDefaultRewind(controller, label)
-            action == VoiceRewindAction.SEEK -> {
-                require(seconds != null && seconds in 10..60 && seconds % 10 == 0)
-                if (voiceRewindAction(state.position, state.actions) != VoiceRewindAction.SEEK) {
-                    return@withVoicePlayback VoicePlaybackResult(
-                        VoicePlaybackStatus.UNSUPPORTED, "$label no longer exposes timed rewind", nativeRewindAvailable
-                    )
-                }
-                val targetPosition = max(0L, estimatedPosition(state) - seconds * 1_000L)
-                try {
-                    controller.transportControls.seekTo(targetPosition)
-                } catch (error: RuntimeException) {
-                    return@withVoicePlayback voiceMediaFailed(error).copy(canUseDefaultRewind = nativeRewindAvailable)
-                }
-                VoicePlaybackResult(
-                    VoicePlaybackStatus.SUCCESS,
-                    if (targetPosition == 0L) "Rewound $label to the start" else "Rewound $label by $seconds seconds"
-                )
-            }
-            else -> VoicePlaybackResult(VoicePlaybackStatus.UNSUPPORTED, "$label does not expose rewind control")
-        }
-    }
-
     internal fun canRestoreHandsFreeMedia(item: VoiceMediaItem?, actions: Long): Boolean =
         item != null && actions and (PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE) != 0L
 
@@ -1334,52 +1306,222 @@ object MediaControlGateway {
         context: Context,
         seconds: Int,
         target: VoicePlaybackTarget = voicePlaybackTarget(context),
-        lease: ControlLease? = null
-    ): VoicePlaybackResult {
+        lease: ControlLease? = null,
+        onFinished: (VoicePlaybackResult) -> Unit
+    ) {
         require(seconds in 10..60 && seconds % 10 == 0)
-        return scopedVoicePlayback(lease) { rewindPlaybackUnchecked(context, seconds, target) }
-    }
-
-    private fun rewindPlaybackUnchecked(
-        context: Context,
-        seconds: Int,
-        target: VoicePlaybackTarget
-    ): VoicePlaybackResult {
-        return withVoicePlayback(context, target) { controller, state, _ ->
-            rememberPauseBeforeSeek(controller, state)
-            val label = appLabel(context, controller.packageName)
-            when (voiceRewindAction(state.position, state.actions)) {
-                VoiceRewindAction.SEEK -> {
-                    val position = estimatedPosition(state)
-                    val targetPosition = max(0L, position - seconds * 1_000L)
-                    try {
-                        controller.transportControls.seekTo(targetPosition)
-                    } catch (error: RuntimeException) {
-                        if (state.actions and PlaybackState.ACTION_REWIND == 0L) throw error
-                        return@withVoicePlayback playerDefaultRewind(controller, label)
-                    }
-                    VoicePlaybackResult(
-                        VoicePlaybackStatus.SUCCESS,
-                        if (targetPosition == 0L) "Rewound $label to the start" else "Rewound $label by $seconds seconds"
-                    )
-                }
-                VoiceRewindAction.PLAYER_DEFAULT -> playerDefaultRewind(controller, label)
-                VoiceRewindAction.UNSUPPORTED ->
-                    VoicePlaybackResult(VoicePlaybackStatus.UNSUPPORTED, "$label does not expose rewind control")
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            resumeHandler.post { rewindPlayback(app, seconds, target, lease, onFinished) }
+            return
+        }
+        val owner = lease ?: ControlOwnership.tryAcquire(ControlOwner.MANUAL, ControlOperation.PLAYBACK)
+        if (owner == null) {
+            onFinished(playbackOwnershipFailure().copy(diagnostic = timedRewindDiagnostic(
+                seconds, reason = "playback ownership unavailable"
+            )))
+            return
+        }
+        if (lease == null && !ControlOwnership.markActive(owner)) {
+            ControlOwnership.markFinishing(owner)
+            ControlOwnership.release(owner)
+            onFinished(playbackOwnershipFailure().copy(diagnostic = timedRewindDiagnostic(
+                seconds, reason = "playback ownership expired"
+            )))
+            return
+        }
+        val request = prepareTimedRewind(app, seconds, target, owner)
+        executeTimedRewind(app, request) { result ->
+            if (lease == null) {
+                ControlOwnership.markFinishing(owner)
+                ControlOwnership.release(owner)
             }
+            onFinished(result)
         }
     }
 
-    internal fun voiceRewindAction(position: Long, actions: Long): VoiceRewindAction = when {
-        position >= 0L && actions and PlaybackState.ACTION_SEEK_TO != 0L -> VoiceRewindAction.SEEK
-        actions and PlaybackState.ACTION_REWIND != 0L -> VoiceRewindAction.PLAYER_DEFAULT
-        else -> VoiceRewindAction.UNSUPPORTED
+    /** Read-only planning; the acknowledgement must not move this absolute destination. */
+    internal fun prepareTimedRewind(
+        context: Context,
+        seconds: Int,
+        target: VoicePlaybackTarget,
+        lease: ControlLease
+    ): TimedRewindRequest {
+        require(seconds in 10..60 && seconds % 10 == 0)
+        timedRewindGuard(context, lease)?.let { failure ->
+            return TimedRewindRequest.Unavailable(failure.copy(
+                diagnostic = timedRewindDiagnostic(seconds, reason = failure.message)
+            ))
+        }
+        var request: TimedRewindRequest.Ready? = null
+        var sourcePackage: String? = null
+        var observed: TimedSeekSnapshot? = null
+        val result = withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, selected ->
+            sourcePackage = controller.packageName
+            observed = timedSeekSnapshot(state)
+            val label = appLabel(context, controller.packageName)
+            if (selected.media.item == null) return@withVoicePlayback VoicePlaybackResult(
+                VoicePlaybackStatus.UNSUPPORTED, "$label does not identify the media item for a timed rewind"
+            )
+            if (voiceRewindAction(state.position, state.actions) != VoiceRewindAction.SEEK) {
+                return@withVoicePlayback VoicePlaybackResult(
+                    VoicePlaybackStatus.UNSUPPORTED, "$label does not expose timed rewind"
+                )
+            }
+            val plan = TimedSeekPlan.create(seconds, requireNotNull(observed), SystemClock.elapsedRealtime())
+                ?: return@withVoicePlayback VoicePlaybackResult(
+                    VoicePlaybackStatus.UNSUPPORTED, "$label does not report a reliable position for timed rewind"
+                )
+            timedRewindGuard(context, lease)?.let { return@withVoicePlayback it }
+            request = TimedRewindRequest.Ready(selected, lease, plan, controller.packageName, label)
+            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
+        }
+        return request ?: TimedRewindRequest.Unavailable(result.copy(diagnostic = timedRewindDiagnostic(
+            seconds, packageName = sourcePackage, starting = observed, reason = result.message
+        )))
     }
 
-    private fun playerDefaultRewind(controller: MediaController, label: String): VoicePlaybackResult {
-        controller.transportControls.rewind()
-        return VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Used $label rewind command")
+    /** Exactly one seekTo; success is based on a fresh position report, never dispatch alone. */
+    internal fun executeTimedRewind(
+        context: Context,
+        request: TimedRewindRequest,
+        onFinished: (VoicePlaybackResult) -> Unit
+    ) {
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            resumeHandler.post { executeTimedRewind(app, request, onFinished) }
+            return
+        }
+        if (request is TimedRewindRequest.Unavailable) {
+            onFinished(request.result)
+            return
+        }
+        val ready = request as TimedRewindRequest.Ready
+        var attempt: TimedSeekAttempt? = null
+        var latest: TimedSeekSnapshot? = null
+        var finished = false
+        fun finish(result: VoicePlaybackResult, reason: String = result.message) {
+            if (finished) return
+            finished = true
+            onFinished(result.copy(diagnostic = timedRewindDiagnostic(
+                ready.plan.seconds, ready.packageName, ready.plan, observed = latest,
+                dispatchedAtMs = attempt?.dispatchedAtMs, reason = reason
+            )))
+        }
+        val admitted = withTimedRewind(app, ready) { controller, state ->
+            latest = timedSeekSnapshot(state)
+            if (voiceRewindAction(state.position, state.actions) != VoiceRewindAction.SEEK) {
+                return@withTimedRewind VoicePlaybackResult(
+                    VoicePlaybackStatus.UNSUPPORTED, "${ready.appName} no longer exposes timed rewind"
+                )
+            }
+            val pending = ready.plan.beginAttempt(requireNotNull(latest), SystemClock.elapsedRealtime())
+                ?: return@withTimedRewind VoicePlaybackResult(
+                    VoicePlaybackStatus.FAILED, "The timed rewind request expired or no longer has a stable position"
+                )
+            attempt = pending
+            if (!cancelPendingResumeForPlayback(ready.lease)) return@withTimedRewind playbackOwnershipFailure()
+            rememberPauseBeforeSeek(controller, state)
+            timedRewindGuard(app, ready.lease)?.let { return@withTimedRewind it }
+            pending.dispatchOnce { controller.transportControls.seekTo(it) }
+            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
+        }
+        if (admitted.status != VoicePlaybackStatus.SUCCESS) {
+            finish(admitted)
+            return
+        }
+        val pending = requireNotNull(attempt)
+        val check = object : Runnable {
+            override fun run() {
+                if (finished) return
+                var waiting = false
+                var reason: String? = null
+                val result = withTimedRewind(app, ready) { _, state ->
+                    latest = timedSeekSnapshot(state)
+                    val assessment = pending.confirm(requireNotNull(latest), SystemClock.elapsedRealtime())
+                    reason = assessment.reason
+                    when (assessment.outcome) {
+                        TimedSeekOutcome.CONFIRMED -> VoicePlaybackResult(
+                            VoicePlaybackStatus.SUCCESS,
+                            if (ready.plan.targetPositionMs == 0L) "Rewound ${ready.appName} to the start" else
+                                "Rewound ${ready.appName} by ${ready.plan.seconds} seconds"
+                        )
+                        TimedSeekOutcome.WAITING -> {
+                            waiting = true
+                            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
+                        }
+                        TimedSeekOutcome.NOT_CONFIRMED -> VoicePlaybackResult(
+                            VoicePlaybackStatus.FAILED,
+                            "Could not confirm the requested ${ready.plan.seconds}-second rewind in ${ready.appName}"
+                        )
+                    }
+                }
+                if (waiting) {
+                    val remaining = TimedSeekAttempt.CONFIRMATION_TIMEOUT_MS -
+                        (SystemClock.elapsedRealtime() - pending.dispatchedAtMs)
+                    resumeHandler.postDelayed(this, minOf(TIMED_REWIND_CONFIRMATION_POLL_MS, remaining.coerceAtLeast(1L)))
+                } else finish(result, reason ?: result.message)
+            }
+        }
+        check.run()
     }
+
+    private fun withTimedRewind(
+        context: Context,
+        request: TimedRewindRequest.Ready,
+        action: (MediaController, PlaybackState) -> VoicePlaybackResult
+    ): VoicePlaybackResult {
+        timedRewindGuard(context, request.lease)?.let { return it }
+        return withVoicePlayback(context, request.target, rejectCompetingPlayback = true, allowRewinding = true) {
+                controller, state, _ ->
+            if (request.target.media.item == null || !request.target.media.hasSameItem(snapshotVoiceMedia(controller))) {
+                noVoiceMedia()
+            } else timedRewindGuard(context, request.lease) ?: action(controller, state)
+        }
+    }
+
+    private fun timedRewindGuard(context: Context, lease: ControlLease): VoicePlaybackResult? = when {
+        !ControlOwnership.allows(lease.owner, ControlAction.PLAYBACK, lease) -> playbackOwnershipFailure()
+        CallControlGateway.hasOngoingCall(context) ->
+            VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Timed rewind interrupted by a call")
+        lease.owner == ControlOwner.HANDS_FREE && HandsFreeSession.batteryTooLow(context) ->
+            VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Hands-free timed rewind interrupted by low battery")
+        else -> null
+    }
+
+    private fun timedSeekSnapshot(state: PlaybackState) = TimedSeekSnapshot(
+        state.position, state.lastPositionUpdateTime, state.playbackSpeed,
+        when (state.state) {
+            PlaybackState.STATE_PLAYING -> TimedSeekState.PLAYING
+            PlaybackState.STATE_PAUSED -> TimedSeekState.PAUSED
+            PlaybackState.STATE_BUFFERING -> TimedSeekState.BUFFERING
+            PlaybackState.STATE_CONNECTING -> TimedSeekState.CONNECTING
+            PlaybackState.STATE_REWINDING -> TimedSeekState.REWINDING
+            else -> TimedSeekState.OTHER
+        }
+    )
+
+    private fun timedRewindDiagnostic(
+        seconds: Int,
+        packageName: String? = null,
+        plan: TimedSeekPlan? = null,
+        starting: TimedSeekSnapshot? = plan?.startingSnapshot,
+        observed: TimedSeekSnapshot? = null,
+        dispatchedAtMs: Long? = null,
+        reason: String
+    ): String {
+        val now = SystemClock.elapsedRealtime()
+        return "Timed rewind: package=${packageName ?: "unavailable"}, seconds=$seconds, method=seekTo, " +
+            "startRawMs=${starting?.positionMs}, startEstimatedMs=${plan?.startingEstimatedPositionMs ?: starting?.estimatedPosition(now)}, " +
+            "targetMs=${plan?.targetPositionMs}, preparedAtMs=${plan?.preparedAtMs}, dispatchedAtMs=$dispatchedAtMs, " +
+            "observedMs=${observed?.positionMs}, state=${observed?.state ?: starting?.state}, " +
+            "speed=${observed?.speed ?: starting?.speed}, lastUpdateMs=${observed?.updatedAtMs ?: starting?.updatedAtMs}, " +
+            "positionAgeMs=${(observed ?: starting)?.let { now - it.updatedAtMs }}, reason=$reason"
+    }
+
+    internal fun voiceRewindAction(position: Long, actions: Long): VoiceRewindAction =
+        if (position >= 0L && actions and PlaybackState.ACTION_SEEK_TO != 0L) VoiceRewindAction.SEEK
+        else VoiceRewindAction.UNSUPPORTED
 
     private fun withVoicePlayback(
         context: Context,

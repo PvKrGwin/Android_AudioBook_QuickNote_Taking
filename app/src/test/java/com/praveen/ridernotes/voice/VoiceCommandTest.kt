@@ -16,6 +16,8 @@ class VoiceCommandTest {
             "stop" to VoiceCommand.Stop, "stop recording" to VoiceCommand.Stop,
             "end" to VoiceCommand.Stop, "end recording" to VoiceCommand.Stop,
             "exit" to VoiceCommand.ExitHandsFree,
+            "bag" to VoiceCommand.RequestRewindDuration, "pack" to VoiceCommand.RequestRewindDuration,
+            "bag forty" to VoiceCommand.Rewind(40), "pack thirsty" to VoiceCommand.Rewind(30),
             "back 20" to VoiceCommand.Rewind(20), "rewind forty seconds" to VoiceCommand.Rewind(40)
         )
         for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TikTik", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
@@ -127,7 +129,7 @@ class VoiceCommandTest {
                 assertNull(amount, VoiceCommand.parse(amount))
                 assertNull(amount, VoiceCommand.parseAfterWake(amount))
                 assertEquals(amount, expected, VoiceCommand.parseRewindDuration(amount))
-                for (verb in listOf("Back", "Rewind")) {
+                for (verb in listOf("Back", "Bag", "Pack", "Rewind")) {
                     assertEquals("$verb $amount", expected, VoiceCommand.parseAfterWake("$verb $amount"))
                     assertEquals("$verb $amount", expected, VoiceCommand.parseRewindDuration("$verb $amount"))
                 }
@@ -155,7 +157,7 @@ class VoiceCommandTest {
             "plenty of time", "dirty road", "forest road", "forrest road"
         )) {
             assertNull(amount, VoiceCommand.parseRewindDuration(amount))
-            for (verb in listOf("Back", "Rewind")) {
+            for (verb in listOf("Back", "Bag", "Pack", "Rewind")) {
                 assertNull("$verb $amount", VoiceCommand.parseAfterWake("$verb $amount"))
                 assertNull("Panda Notes $verb $amount", VoiceCommand.parse("Panda Notes $verb $amount"))
             }
@@ -240,7 +242,10 @@ class VoiceCommandTest {
                     assertEquals("$name $note Stop", VoiceCommand.Stop, VoiceCommand.parse("$name $note Stop"))
                     assertEquals("$name $note Exit", VoiceCommand.ExitHandsFree, VoiceCommand.parse("$name $note Exit"))
                 }
-                assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parseShortBack("$name Back twenty"))
+                for (verb in listOf("Back", "Bag", "Pack")) {
+                    assertEquals(VoiceCommand.RequestRewindDuration, VoiceCommand.parseShortBack("$name $verb"))
+                    assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parseShortBack("$name $verb twenty"))
+                }
             }
         }
         for (name in listOf("Tik-Tok", "Tick Tock", "TikTok", "Tik", "Tick", "Tic", "Tic Tac")) {
@@ -253,13 +258,21 @@ class VoiceCommandTest {
     @Test
     fun allShortBackFamiliesRequireCompleteValidDurationsAndNeverAuthorizeBareStop() {
         for (name in listOf("Chit-Chat", "Tik-Tik", "TickTic", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
-            assertEquals(VoiceCommand.RequestRewindDuration, VoiceCommand.parseShortBack("$name Back"))
-            for (seconds in 10..60 step 10) {
-                assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("$name Back $seconds"))
-            }
-            for (suffix in listOf("15", "70", "-20", "+20", "twenty five", "20 and stop", "20 minutes", "seconds")) {
-                assertNull("$name Back $suffix", VoiceCommand.parseShortBack("$name Back $suffix"))
-                assertNull("$name Notes Back $suffix", VoiceCommand.parse("$name Notes Back $suffix"))
+            for (verb in listOf("Back", "Bag", "Pack")) {
+                assertEquals(VoiceCommand.RequestRewindDuration, VoiceCommand.parseShortBack("$name $verb"))
+                assertNull("$name $verb", VoiceCommand.parseRewindDuration("$name $verb"))
+                for (seconds in 10..60 step 10) {
+                    assertEquals(VoiceCommand.Rewind(seconds), VoiceCommand.parse("$name $verb $seconds"))
+                }
+                for ((amount, seconds) in mapOf("forty" to 40, "thirsty" to 30, "forest" to 40)) {
+                    val phrase = "$name $verb $amount seconds"
+                    assertEquals(phrase, VoiceCommand.Rewind(seconds), VoiceCommand.parseShortBack(phrase))
+                    assertEquals(phrase, VoiceCommand.Rewind(seconds), VoiceCommand.parseRewindDuration(phrase))
+                }
+                for (suffix in listOf("15", "70", "-20", "+20", "twenty five", "20 and stop", "20 minutes", "seconds")) {
+                    assertNull("$name $verb $suffix", VoiceCommand.parseShortBack("$name $verb $suffix"))
+                    assertNull("$name Notes $verb $suffix", VoiceCommand.parse("$name Notes $verb $suffix"))
+                }
             }
             for (command in listOf("Stop", "End", "Exit", "Record", "Play", "Pause", "Rewind 20")) {
                 assertNull("$name $command", VoiceCommand.parse("$name $command"))
@@ -345,12 +358,15 @@ class VoiceCommandTest {
     }
 
     @Test
-    fun bareBackRequiresWakeAndFullAddressBackAndRewindStayCompatible() {
-        for (command in listOf("Back", "Back 20", "Back twenty", "Back twenty seconds")) {
-            val expected = if (command == "Back") VoiceCommand.RequestRewindDuration else VoiceCommand.Rewind(20)
+    fun bareBackAliasesRequireWakeAndFullAddressBackAndRewindStayCompatible() {
+        for (verb in listOf("Back", "Bag", "Pack")) for (suffix in listOf("", " 20", " twenty", " twenty seconds")) {
+            val command = "$verb$suffix"
+            val expected = if (suffix.isEmpty()) VoiceCommand.RequestRewindDuration else VoiceCommand.Rewind(20)
             assertNull(command, VoiceCommand.parse(command))
             assertNull(command, VoiceCommand.parseShortBack(command))
             assertEquals(command, expected, VoiceCommand.parseAfterWake(command))
+            if (suffix.isEmpty()) assertNull(command, VoiceCommand.parseRewindDuration(command))
+            else assertEquals(command, expected, VoiceCommand.parseRewindDuration(command))
             for (prefix in listOf("Chit-Chat Notes", "ChitChat Nodes", "Chit Chat Nuts")) {
                 val phrase = "$prefix $command"
                 assertEquals(phrase, expected, VoiceCommand.parse(phrase))
@@ -384,8 +400,8 @@ class VoiceCommandTest {
             "minus twenty", "seconds", "20 minutes", "20 second seconds",
             "twenty seconds please", "20 and then stop", "twenty and continue"
         )
-        for (amount in malformed) {
-            val bare = "Back $amount"
+        for (verb in listOf("Back", "Bag", "Pack")) for (amount in malformed) {
+            val bare = "$verb $amount"
             assertNull(bare, VoiceCommand.parseAfterWake(bare))
             for (prefix in listOf("Chit-Chat", "ChitChat", "Chit-Chat Notes")) {
                 val phrase = "$prefix $bare"
@@ -410,6 +426,22 @@ class VoiceCommandTest {
             assertNull(phrase, VoiceCommand.parseShortBack(phrase))
         }
         assertNull(VoiceCommand.parseShortBack(null))
+    }
+
+    @Test
+    fun bagAndPackNeverMatchDictationFragmentsOtherWordsOrCombinedCommands() {
+        for (words in listOf(
+            "baggy 40", "baggage 40", "bagpipe 40", "bags 40", "package 40", "packed 40",
+            "packing 40", "backpack 40", "bag40", "pack40", "bag of nuts", "pack my bag",
+            "please bag 40", "pack forest road", "bag plenty of time", "pack dirty road",
+            "bag 40 and pause", "pack thirsty then play", "bag volume up", "pack exit"
+        )) for (prefix in listOf("", "Panda ", "Panda Notes ", "Pan Nuts ", "Tik-Tik ", "Hey Nodes ")) {
+            val phrase = "$prefix$words"
+            assertNull(phrase, VoiceCommand.parse(phrase))
+            assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+            assertNull(phrase, VoiceCommand.parseShortBack(phrase))
+            assertNull(phrase, VoiceCommand.parseRewindDuration(phrase))
+        }
     }
 
     @Test

@@ -1172,9 +1172,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            is VoiceCommand.Rewind -> completeVoicePlaybackCommand(
-                MediaControlGateway.rewindPlayback(this, command.seconds, session.playbackTarget, lease = session.lease), session
-            )
+            is VoiceCommand.Rewind -> MediaControlGateway.rewindPlayback(
+                this, command.seconds, session.playbackTarget, lease = session.lease
+            ) { result ->
+                if (canContinueVoiceCommand(session)) completeVoicePlaybackCommand(result, session)
+            }
         }
     }
 
@@ -1183,6 +1185,7 @@ class MainActivity : ComponentActivity() {
         session: VoiceCommandSession,
         successCue: VoiceCommandFeedback.Cue? = null
     ) {
+        result.diagnostic?.let(HandsFreeSession::recordMediaCommandDiagnostic)
         val cue = when (result.status) {
             MediaControlGateway.VoicePlaybackStatus.SUCCESS -> successCue
             MediaControlGateway.VoicePlaybackStatus.NO_MEDIA -> VoiceCommandFeedback.Cue.NO_MEDIA

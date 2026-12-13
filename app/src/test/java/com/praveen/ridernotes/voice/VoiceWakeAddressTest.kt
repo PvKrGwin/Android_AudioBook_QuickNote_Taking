@@ -67,7 +67,8 @@ class VoiceWakeAddressTest {
 
     @Test
     fun unknownLabelsCannotAuthorizeAnyWakeOrStop() {
-        for (keyword in listOf(null, "", "stop", "exit", "back", "tik_tok_wake", "rider_notes", "panda_stop", "panda_exit", "hey")) {
+        for (keyword in listOf(null, "", "stop", "exit", "back", "bag", "pack", "panda_bag", "panda_pack",
+            "tik_tok_wake", "rider_notes", "panda_stop", "panda_exit", "hey")) {
             assertNull(VoiceWakeAddress.fromKeyword(keyword))
             assertNull(VoiceWakeAddress.displayForKeyword(keyword))
             assertFalse(VoiceWakeAddress.isWakeKeyword(keyword))

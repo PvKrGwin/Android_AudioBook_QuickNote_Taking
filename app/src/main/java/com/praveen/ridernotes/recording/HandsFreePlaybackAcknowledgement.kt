@@ -15,7 +15,7 @@ import com.praveen.ridernotes.media.MediaControlGateway.HandsFreeMediaHold
 import com.praveen.ridernotes.media.MediaControlGateway.VoicePlaybackResult
 import com.praveen.ridernotes.media.MediaControlGateway.VoicePlaybackStatus
 import com.praveen.ridernotes.media.MediaControlGateway.VoicePlaybackTarget
-import com.praveen.ridernotes.media.MediaControlGateway.VoiceRewindAction
+import com.praveen.ridernotes.media.MediaControlGateway.TimedRewindRequest
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.VoiceCommandFeedback
 
@@ -208,28 +208,51 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         playAfterRewind: Boolean,
         onFinished: (VoicePlaybackResult) -> Unit
     ) {
-        val target = hold.target
-        val action = MediaControlGateway.handsFreeRewindAction(context, target)
-        when (action) {
-            VoiceRewindAction.UNSUPPORTED -> reportFailure(
-                hold,
-                VoicePlaybackResult(VoicePlaybackStatus.UNSUPPORTED, "The media app does not expose rewind control."),
-                onFinished
-            )
-            VoiceRewindAction.SEEK, VoiceRewindAction.PLAYER_DEFAULT -> {
-                val cue = if (action == VoiceRewindAction.SEEK) rewindCue(seconds) else R.raw.cue_hands_free_rewinding
-                val continueAfterRewind: ((VoicePlaybackResult) -> Unit)? = if (playAfterRewind) {
-                    { rewound ->
-                        acknowledgePlay(hold) { playing ->
-                            onFinished(playing.copy(message = "${rewound.message} · ${playing.message}"))
-                        }
+        val lease = activeLease ?: return
+        releaseFocus()
+        if (CallControlGateway.hasOngoingCall(context) || HandsFreeSession.batteryTooLow(context)) {
+            finish(hold, restore = false) {
+                onFinished(VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Hands-free command interrupted."))
+            }
+            return
+        }
+        // Fix one absolute target before the cue; the player's generic Rewind
+        // action cannot express a duration and must not replace this request.
+        val request = MediaControlGateway.prepareTimedRewind(context, seconds, hold.target, lease)
+        if (request is TimedRewindRequest.Unavailable) {
+            reportFailure(hold, request.result, onFinished)
+            return
+        }
+        check(request is TimedRewindRequest.Ready)
+        onFeedback("Waiting for the media app to confirm the rewind…")
+        MediaControlGateway.executeTimedRewind(context, request) { rewound ->
+            if (!owns(hold)) return@executeTimedRewind
+            rewound.diagnostic?.let(HandsFreeSession::recordMediaCommandDiagnostic)
+            if (rewound.status != VoicePlaybackStatus.SUCCESS) {
+                reportFailure(hold, rewound, onFinished)
+                return@executeTimedRewind
+            }
+            onFeedback(rewound.message)
+            // Only acknowledge the requested duration once the player reports
+            // reaching the target. Near the start, announce a generic rewind.
+            val cue = if (request.plan.clampedToStart) R.raw.cue_hands_free_rewinding else rewindCue(seconds)
+            playCue(hold, cue, takeFocus = hold.pauseRequested || !request.target.wasPlaying) { played ->
+                val reported = if (played) rewound else rewound.copy(
+                    message = rewound.message + " · voice feedback unavailable"
+                )
+                releaseFocus()
+                if (CallControlGateway.hasOngoingCall(context) || HandsFreeSession.batteryTooLow(context)) {
+                    finish(hold, restore = false) {
+                        onFinished(reported.copy(status = VoicePlaybackStatus.FAILED,
+                            message = reported.message + " · hands-free command interrupted"))
                     }
-                } else null
-                runAfterCue(
-                    hold, cue, restore = !playAfterRewind, onFinished,
-                    continueAfterSuccess = continueAfterRewind
-                ) {
-                    MediaControlGateway.rewindHandsFreeMedia(context, seconds, target, action)
+                } else if (playAfterRewind) {
+                    acknowledgePlay(hold) { playing ->
+                        onFinished(playing.copy(message = "${reported.message} · ${playing.message}",
+                            diagnostic = reported.diagnostic))
+                    }
+                } else {
+                    finish(hold, restore = true) { onFinished(reported) }
                 }
             }
         }
@@ -308,7 +331,6 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         @RawRes cue: Int,
         restore: Boolean,
         onFinished: (VoicePlaybackResult) -> Unit,
-        continueAfterSuccess: ((VoicePlaybackResult) -> Unit)? = null,
         operation: () -> VoicePlaybackResult
     ) {
         playCue(hold, cue) { played ->
@@ -323,18 +345,9 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
                 val result = runCatching { operation() }.getOrElse {
                     VoicePlaybackResult(VoicePlaybackStatus.FAILED, "The media command could not finish.")
                 }
-                when {
-                    result.status == VoicePlaybackStatus.SUCCESS -> {
-                        if (continueAfterSuccess != null) continueAfterSuccess(result)
-                        else finish(hold, restore) { onFinished(result) }
-                    }
-                    result.canUseDefaultRewind -> runAfterCue(
-                        hold, R.raw.cue_hands_free_rewinding, restore, onFinished, continueAfterSuccess
-                    ) {
-                        MediaControlGateway.rewindHandsFreeMedia(context, null, hold.target, VoiceRewindAction.PLAYER_DEFAULT)
-                    }
-                    else -> reportFailure(hold, result, onFinished)
-                }
+                if (result.status == VoicePlaybackStatus.SUCCESS) {
+                    finish(hold, restore) { onFinished(result) }
+                } else reportFailure(hold, result, onFinished)
         }
     }
 
@@ -343,10 +356,14 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         result: VoicePlaybackResult,
         onFinished: (VoicePlaybackResult) -> Unit
     ) {
+        result.diagnostic?.let(HandsFreeSession::recordMediaCommandDiagnostic)
         val cue = if (result.status == VoicePlaybackStatus.NO_MEDIA) VoiceCommandFeedback.Cue.NO_MEDIA
             else VoiceCommandFeedback.Cue.MEDIA_ACTION_UNAVAILABLE
         onFeedback(result.message)
-        playCue(hold, cue.resourceId) { played ->
+        // A seek-only player may have stayed playing because it cannot safely
+        // pause/resume. Do not pause it indirectly merely to explain a failure.
+        val takeFocus = hold.pauseRequested || (hold.target as? VoicePlaybackTarget.Available)?.wasPlaying != true
+        playCue(hold, cue.resourceId, takeFocus = takeFocus) { played ->
             val reported = if (played) result else result.copy(message = result.message + " · voice feedback unavailable")
             finish(hold, restore = true) { onFinished(reported) }
         }

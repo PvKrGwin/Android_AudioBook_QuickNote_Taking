@@ -72,6 +72,40 @@ class RecordingEndCommandsTest {
         assertNull(recordingEndCommandFromTranscript("Back", 4L, 5L, includeDurationRequests = true))
     }
 
+    @Test fun bagAndPackKeepTheRequestedAmountAndRecordingWakeBoundary() {
+        for (alias in listOf("Bag", "Pack")) {
+            assertEquals(VoiceCommand.Rewind(40), recordingEndCommandFromTranscript("$alias forty", 7L, 7L))
+            assertEquals(VoiceCommand.Rewind(40), recordingEndCommandFromTranscript("$alias forest seconds", 7L, 7L))
+            assertNull(recordingEndCommandFromTranscript("$alias forty"))
+            assertNull(recordingEndCommandFromTranscript("$alias forty", null, 7L))
+            assertNull(recordingEndCommandFromTranscript("$alias forty", 7L, 8L))
+            assertNull(recordingEndCommandFromTranscript(alias, 7L, 7L))
+            assertEquals(VoiceCommand.RequestRewindDuration,
+                recordingEndCommandFromTranscript(alias, 7L, 7L, includeDurationRequests = true))
+            assertNull(recordingEndCommandFromTranscript(alias, 7L, 8L, includeDurationRequests = true))
+            for (wake in listOf("Chit-Chat", "Tik-Tik", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
+                for (address in listOf(wake, "$wake Notes", "$wake Nodes", "$wake Nuts")) {
+                    assertEquals(VoiceCommand.RequestRewindDuration,
+                        recordingEndCommandFromTranscript("$address $alias", includeDurationRequests = true))
+                    assertEquals(VoiceCommand.Rewind(40), recordingEndCommandFromTranscript("$address $alias 40"))
+                    assertEquals(VoiceCommand.Rewind(40), recordingEndCommandFromTranscript(
+                        "$address $alias forty", 7L, 7L, awaitingRewindDuration = true))
+                    assertNull(recordingEndCommandFromTranscript(
+                        "$address $alias forty", 7L, 8L, awaitingRewindDuration = true))
+                }
+            }
+            assertEquals(VoiceCommand.Rewind(40), recordingEndCommandFromTranscript(
+                "$alias 40 seconds", 7L, 7L, awaitingRewindDuration = true))
+            assertNull(recordingEndCommandFromTranscript(alias, 7L, 7L, awaitingRewindDuration = true))
+            assertNull(recordingEndCommandFromTranscript("$alias 40", 7L, 8L, awaitingRewindDuration = true))
+            assertNull(recordingEndCommandFromTranscript("$alias 40", null, 7L, awaitingRewindDuration = true))
+        }
+        for (text in listOf("bag of nuts", "pack forty things", "backpack 40", "package 40", "Panda Notes bag 25")) {
+            assertNull(text, recordingEndCommandFromTranscript(text, 7L, 7L, includeDurationRequests = true))
+            assertNull(text, recordingEndCommandFromTranscript(text, 7L, 7L, awaitingRewindDuration = true))
+        }
+    }
+
     @Test fun amountFallbackRequiresSameGenerationAndCannotTurnEightIntoPause() {
         for (text in listOf("20", "twenty", "twenty seconds", "Back 20", "Panda Back twenty")) {
             assertEquals(text, VoiceCommand.Rewind(20), recordingEndCommandFromTranscript(

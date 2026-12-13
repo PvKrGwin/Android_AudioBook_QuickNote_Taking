@@ -69,6 +69,7 @@ class HandsFreeSessionTest {
             lastCommand = "record",
             lastCommandEngine = "Local streaming",
             lastCommandDecodeMs = 12L,
+            lastMediaCommandDiagnostic = "seekTo · requested=40s · target=120000ms · observed=120000ms · confirmed",
             lastVoiceStopSource = "Local keyword detector",
             controlOwner = ControlOwner.BLUETOOTH,
             controlPhase = ControlPhase.ACTIVE,
@@ -85,6 +86,7 @@ class HandsFreeSessionTest {
         assertEquals("record", ended.lastCommand)
         assertEquals("Local streaming", ended.lastCommandEngine)
         assertEquals(12L, ended.lastCommandDecodeMs)
+        assertEquals(listening.lastMediaCommandDiagnostic, ended.lastMediaCommandDiagnostic)
         assertEquals(listening.lastVoiceStopSource, ended.lastVoiceStopSource)
         assertEquals(HandsFreeEndReason.APP_OPEN.message, ended.message)
     }

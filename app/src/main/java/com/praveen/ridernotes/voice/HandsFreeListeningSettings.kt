@@ -103,6 +103,8 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("For rewind, say “Panda Back” or say “Back” after the wake beep. The app asks “How many seconds?” Then say 10, 20, 30, 40, 50 or 60 within 15 seconds, without another wake phrase. Silence suspends the command without rewinding.",
                     style = MaterialTheme.typography.bodySmall)
+                Text("Rewind, Bag and Pack also mean Back. For example, “Panda Bag 40” or “Pack forty” after the wake beep requests 40 seconds. Near the start, rewind stops at zero. If the media app cannot confirm the requested jump, Rider Notes reports it instead of substituting a different interval.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text("Say the normal number or Exit; the app accepts recognition variants for these commands. Number variants only work in a Back/Rewind command or when answering its number question.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("During ordinary listening, the number stage gets its own one repeat prompt. Its question and answer still share the original 60-second wake limit, so less than 15 seconds may remain. Say Exit instead of a number to cancel Back and end hands-free.",
@@ -139,13 +141,17 @@ internal fun HandsFreeListeningSettings(
                     WakeListeningPreferences.write(context, options)
                 }
                 Text("For a quiet-room test, leave echo cancellation off. Turn it on before starting when testing against speaker playback. Standard keyword threshold: 0.25; high sensitivity: 0.15.", style = MaterialTheme.typography.bodySmall)
-                if (state.diagnostics != null || state.lastWakePhrase != null || state.lastCommand != null) {
+                if (state.diagnostics != null || state.lastWakePhrase != null || state.lastCommand != null ||
+                    state.lastMediaCommandDiagnostic != null) {
                     Text("Last hands-free diagnostics", fontWeight = FontWeight.SemiBold)
                     HandsFreeRecognitionSummary(state)
                     TactileTextButton(onClick = { showDiagnostics = !showDiagnostics }, playTapSound = false) {
                         Text(if (showDiagnostics) "Hide last diagnostics" else "Show last diagnostics")
                     }
-                    if (showDiagnostics) state.diagnostics?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (showDiagnostics) {
+                        HandsFreeMediaCommandDiagnostic(state)
+                        state.diagnostics?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
                     Text("The last recognized words remain here after automatic exit. Starting a new session clears them.",
                         style = MaterialTheme.typography.bodySmall)
                 }
@@ -203,6 +209,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
             }
             if (expanded) {
                 HandsFreeRecognitionSummary(state)
+                HandsFreeMediaCommandDiagnostic(state)
                 Text(state.diagnostics ?: "Waiting for microphone samples…", style = MaterialTheme.typography.bodySmall)
                 Text("Control owner: " + when (state.controlOwner) {
                     ControlOwner.BLUETOOTH -> "Bluetooth buttons"
@@ -227,5 +234,13 @@ private fun HandsFreeRecognitionSummary(state: HandsFreeSession.State) {
     state.lastCommandEngine?.let { Text("Command engine: $it") }
     state.lastCommandDecodeMs?.let { Text("Final decode after speech capture: $it ms") }
     state.lastVoiceStopSource?.let { Text("Last voice stop: $it") }
+}
+
+@Composable
+private fun HandsFreeMediaCommandDiagnostic(state: HandsFreeSession.State) {
+    state.lastMediaCommandDiagnostic?.let {
+        Text("Last media command", fontWeight = FontWeight.SemiBold)
+        Text(it, style = MaterialTheme.typography.bodySmall)
+    }
 }
 

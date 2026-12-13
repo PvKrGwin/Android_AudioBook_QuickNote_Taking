@@ -20,6 +20,7 @@ internal object HandsFreeSession {
         val lastWakePhrase: String? = null,
         val lastCommandEngine: String? = null,
         val lastCommandDecodeMs: Long? = null,
+        val lastMediaCommandDiagnostic: String? = null,
         val lastVoiceStopSource: String? = null,
         val controlOwner: ControlOwner? = null,
         val controlPhase: ControlPhase? = null,
@@ -141,6 +142,12 @@ internal object HandsFreeSession {
             lastCommandEngine = engine,
             lastCommandDecodeMs = decodeMs?.coerceAtLeast(0L)
         )
+    }
+
+    /** Retain the completed media action when wake capture resumes or the app opens. */
+    @MainThread
+    fun recordMediaCommandDiagnostic(details: String) {
+        if (details.isNotBlank()) current.value = state.value.copy(lastMediaCommandDiagnostic = details.trim())
     }
 
     @MainThread

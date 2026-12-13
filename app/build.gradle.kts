@@ -143,6 +143,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             "EIGHT" to "▁E IGHT", "ATE" to "▁A TE",
             "PLAY" to "▁PLAY", "CLAY" to "▁C LA Y", "PRAY" to "▁P RA Y", "PREY" to "▁PRE Y",
             "REPLAY" to "▁RE P LA Y", "REWIND" to "▁RE W IN D", "BACK" to "▁BACK",
+            "BAG" to "▁BA G", "PACK" to "▁PA CK",
             "TEN" to "▁T EN", "TWENTY" to "▁TWENTY", "THIRTY" to "▁TH IR TY",
             "FORTY" to "▁FOR TY", "FIFTY" to "▁FI F TY", "SIXTY" to "▁SIX TY",
             "FIFTEEN" to "▁FI F TE EN", "SECONDS" to "▁SECOND S"
@@ -220,7 +221,9 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             }
             folder.resolve(name).writeText(lines.distinct().joinToString("\n", postfix = "\n"))
         }
-        val back = canonical.getValue("BACK")
+        // All three spellings retain the same Back intent labels and use only
+        // their verified canonical suffix, keeping the idle graph bounded.
+        val backPaths = listOf("BACK", "BAG", "PACK").map { canonical.getValue(it) }
         val stop = canonical.getValue("STOP")
         val end = canonical.getValue("END")
         val recording = canonical.getValue("RECORDING")
@@ -232,7 +235,9 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         // deciding whether it includes a duration or needs the number follow-up.
         val wakeLines = families.flatMap { family ->
             lines("", "${family.stem}_wake", familyPrefixes.getValue(family.stem)) +
-                lines(back, "${family.stem}_back", familyShortPrefixes.getValue(family.stem))
+                backPaths.flatMap { back ->
+                    lines(back, "${family.stem}_back", familyShortPrefixes.getValue(family.stem))
+                }
         }.distinct()
         val stopLines = families.flatMap { family ->
             listOf(stop, end).flatMap { word ->
@@ -244,13 +249,15 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                 lines(word, "${family.stem}_notes_exit", familyPrefixes.getValue(family.stem))
             }
         }.distinct()
-        check(wakeLines.size <= 320 && stopLines.size <= 560) { "Wake grammar exceeded its bounded path budget" }
+        check(wakeLines.size <= 400 && stopLines.size <= 560) { "Wake grammar exceeded its bounded path budget" }
         check(exitLines.size <= 280) { "Addressed Exit grammar exceeded its bounded path budget" }
         // Check the preferred full-phrase paths independently of the alternative
         // search. Every family/spelling must keep every Notes tolerance and addressed Stop.
         for (family in families) for (nameWords in family.nameVariants) {
             val name = nameWords.joinToString(" ") { canonical.getValue(it) }
-            check("$name $back @${family.stem}_back" in wakeLines) { "Missing canonical short Back path" }
+            for (back in backPaths) check("$name $back @${family.stem}_back" in wakeLines) {
+                "Missing canonical short Back/Bag/Pack path"
+            }
             for (note in noteVariants) {
                 val address = "$name ${canonical.getValue(note)}"
                 check("$address @${family.stem}_wake" in wakeLines) { "Missing canonical wake path: $address" }
@@ -281,7 +288,8 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         write("chit_chat_wake.txt", wakeLines)
         write("chit_chat_stop.txt", recordingLines)
         val backPrefixes = (prefixes + shortPrefixes).distinct()
-        write("chit_chat_rewind.txt", lines(rewind, "rewind") + lines(back, "rewind", backPrefixes))
+        write("chit_chat_rewind.txt", lines(rewind, "rewind") +
+            backPaths.flatMap { back -> lines(back, "rewind", backPrefixes) })
         val commandLines = mutableListOf<String>()
         for ((word, label) in listOf(
             "RECORD" to "record", "STOP" to "stop", "END" to "stop", "PAUSE" to "pause",
@@ -297,12 +305,14 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             val seconds = canonical.getValue("SECONDS")
             commandLines.addAll(lines("$rewind $amount", label))
             commandLines.addAll(lines("$rewind $amount $seconds", label))
-            commandLines.addAll(lines("$back $amount", label, backPrefixes))
-            commandLines.addAll(lines("$back $amount $seconds", label, backPrefixes))
+            for (back in backPaths) {
+                commandLines.addAll(lines("$back $amount", label, backPrefixes))
+                commandLines.addAll(lines("$back $amount $seconds", label, backPrefixes))
+            }
         }
         write("chit_chat_commands.txt", commandLines)
         println("Rider Notes: generated ${prefixes.size} addressed keyword paths across ${families.size} wake families")
-        println("Rider Notes: generated ${shortPrefixes.size} short Back wake paths; ${wakeLines.size} wake paths total")
+        println("Rider Notes: generated ${shortPrefixes.size * backPaths.size} short Back/Bag/Pack wake paths; ${wakeLines.size} wake paths total")
         println("Rider Notes: generated ${stopLines.size} addressed Stop/End paths, ${exitLines.size} addressed Exit paths; ${recordingLines.size} gated recording paths total")
     }
 }

@@ -125,8 +125,8 @@ internal class LockScreenVoiceCommandDetector(context: Context, private val onDi
         if (found?.keyword == BARE_REWIND) {
             val phraseStart = phraseStart(found)
             val phrase = history.since(phraseStart)
-            // Rewind and Back share this amount-request tag. Replay only when the bare
-            // command matched; the second grammar omits both bare forms so they
+            // Rewind and Back/Bag/Pack share this amount-request tag. Replay only when the bare
+            // command matched; the second grammar omits amountless forms so they
             // cannot hide a number spoken after the command.
             replaceStream(spotter.createStream())
             stream.acceptWaveform(phrase, SAMPLE_RATE)
@@ -247,7 +247,7 @@ internal fun confirmedHandsFreeRewind(seconds: Int?, transcript: String): VoiceC
     // command, including bare commands decoded from a bounded replay after a match.
     val parsed = VoiceCommand.parseAfterWake(transcript) ?: return null
     val finalWord = rewindWordPattern.findAll(transcript.uppercase(Locale.ROOT)).lastOrNull()?.value
-    val hasNoAmount = finalWord == "REWIND" || finalWord == "BACK"
+    val hasNoAmount = finalWord in setOf("REWIND", "BACK", "BAG", "PACK")
     return if (seconds == null) parsed.takeIf { hasNoAmount && it == VoiceCommand.RequestRewindDuration }
     else (parsed as? VoiceCommand.Rewind)?.takeIf { !hasNoAmount && it.seconds == seconds }
 }

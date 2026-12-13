@@ -27,6 +27,7 @@ internal sealed interface VoiceCommand {
     companion object {
         private val separators = Regex("[\\p{P}\\s]+")
         private val signedNumber = Regex("(?:^|\\s)[+\\-−]\\s*\\d")
+        private val backVerbs = listOf("back", "bag", "pack")
         private val spokenSeconds = mapOf(
             "ten" to 10,
             "twenty" to 20, "twenny" to 20, "twentie" to 20, "twen tee" to 20, "twen tea" to 20,
@@ -60,14 +61,14 @@ internal sealed interface VoiceCommand {
                 "record a standalone note", "record a stand alone note" -> RecordStandalone
                 "stop", "stop recording", "end", "end recording" -> Stop
                 "exit", "ex it", "eggs it", "egg sit", "eggsit", "exsit", "exist" -> ExitHandsFree
-                else -> parseRewindWords(words, "rewind") ?: parseRewindWords(words, "back")
+                else -> parseRewindWords(words, "rewind") ?: parseBackWords(words)
             }
 
         /** The shorter address is a dedicated Back shortcut, never a general command prefix. */
         fun parseShortBack(phrase: String?): VoiceCommand? {
             val normalized = normalizedWords(phrase) ?: return null
             val prefix = VoiceWakeAddress.shortBackPrefixes.firstOrNull { normalized.startsWith(it) } ?: return null
-            return parseRewindWords(normalized.removePrefix(prefix), "back")
+            return parseBackWords(normalized.removePrefix(prefix))
         }
 
         /** Inside a confirmed wake window, accept either the bare command or a full addressed phrase. */
@@ -97,6 +98,9 @@ internal sealed interface VoiceCommand {
             if (signedNumber.containsMatchIn(text)) return null
             return text.lowercase(Locale.ROOT).replace(separators, " ").trim()
         }
+
+        private fun parseBackWords(words: String): VoiceCommand? =
+            backVerbs.firstNotNullOfOrNull { parseRewindWords(words, it) }
 
         private fun parseRewindWords(words: String, verb: String): VoiceCommand? = when {
             words == verb -> RequestRewindDuration

@@ -15,9 +15,9 @@ class VoiceRewindTest {
     }
 
     @Test
-    fun fallsBackOnlyToAnExplicitPlayerRewind() {
-        assertEquals(VoiceRewindAction.PLAYER_DEFAULT, MediaControlGateway.voiceRewindAction(-1L, seek or rewind))
-        assertEquals(VoiceRewindAction.PLAYER_DEFAULT, MediaControlGateway.voiceRewindAction(72_000L, rewind))
+    fun explicitSecondsNeverFallBackToAPlayerDefaultRewind() {
+        assertEquals(VoiceRewindAction.UNSUPPORTED, MediaControlGateway.voiceRewindAction(-1L, seek or rewind))
+        assertEquals(VoiceRewindAction.UNSUPPORTED, MediaControlGateway.voiceRewindAction(72_000L, rewind))
         assertEquals(VoiceRewindAction.UNSUPPORTED, MediaControlGateway.voiceRewindAction(-1L, seek))
         assertEquals(
             VoiceRewindAction.UNSUPPORTED,

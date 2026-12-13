@@ -247,8 +247,9 @@ During a recording's amount window, explicit Stop or End can still finish the
 note immediately; Exit saves it and ends hands-free. Pause aliases such as Eight
 and volume commands are not treated as amounts.
 A changed or unavailable original media item produces the
-appropriate failure response; it does not select an unrelated item. If the media
-app exposes only its native rewind action, its own rewind interval still applies.
+appropriate failure response; it does not select an unrelated item. Explicit
+timed voice rewind requires the media app's absolute seek control and a confirmed
+result; a generic player-defined rewind interval is never substituted.
 Record and RecordStandalone are not recording-ending commands.
 
 ## Wake acknowledgement and command decoding
@@ -295,7 +296,8 @@ delivered. Recording ownership and the six-hour/app-open exit rules still apply.
 
 For rewind, **Panda Back** is a complete shortcut that omits Notes. The same form
 works with Chit-Chat, Tik-Tik and Hey, including the Panda pronunciation aliases
-Ponda, Pound and Pan. Include the number in the command, or wait for the duration
+Ponda, Pound and Pan. **Bag** and **Pack** are also accepted in place of Back,
+including after the wake beep and in a complete shortcut. Include the number in the command, or wait for the duration
 question and then say only the number:
 
 | Say | Result |
@@ -305,6 +307,8 @@ question and then say only the number:
 | Chit-Chat Back thirty | Rewind 30 seconds |
 | Tik-Tik Back 20 | Rewind 20 seconds |
 | Panda Back forty | Rewind 40 seconds |
+| Panda Bag forty | Request the same 40-second rewind |
+| Tik-Tik Pack 40 | Request the same 40-second rewind |
 | Pan Back 20 | Rewind 20 seconds |
 | Hey Back | Ask How many seconds?, then wait for the number |
 | Chit-Chat Notes, then Back 20 after the wake beep | Rewind 20 seconds |
@@ -313,8 +317,12 @@ question and then say only the number:
 Supported amounts remain 10, 20, 30, 40, 50 and 60 seconds. Digits and their
 spoken number words are accepted; the word seconds is optional. The usual full
 addresses also accept Back, including Panda Nodes Back 20 and Tik-Tik Nuts
-Back 20. Existing addressed Rewind commands continue to work. A number on its
-own is accepted only in the pending-duration stage.
+Back 20. Existing addressed Rewind commands continue to work. Bag and Pack use
+the same number aliases and optional seconds. Without an amount, either asks
+**How many seconds?**; when that question is already pending, repeating Bag or
+Pack alone does not supply an amount. A number on its own is accepted only in
+the pending-duration stage. Phrases such as **bag of nuts** or **pack forty
+things** do not trigger commands.
 
 Speak the normal number or **Exit**. The parser also accepts these deliberate
 transcription tolerances; there is no need to change your pronunciation:
@@ -359,6 +367,30 @@ the middle. Only a complete addressed Back command can trigger this shortcut;
 the short family name alone is not a general wake phrase. During recording,
 use the full wake phrase, wait for the beep, then say Back and its number, or Back
 alone followed by the number after the question.
+
+### Requested duration and media confirmation
+
+For **Back 40**, Rider Notes prepares one absolute target 40 seconds before the
+media position when the accepted action is prepared. A temporary pause is used
+when supported; otherwise a playing target uses its reported position, speed
+and update time. It does not measure from the earlier wake phrase: playback may have advanced
+while you answered the number question. Near the beginning, the target is
+limited to zero, so less than 40 seconds may remain to rewind.
+
+The requested duration is not replaced with the media player's own rewind
+step. If absolute seeking is unavailable, the request fails with media-action
+feedback. After sending the target once, Rider Notes waits for a fresh reported
+position before reporting success. The check has a two-second deadline, allows
+one second of position tolerance and accounts for bounded forward playback
+since dispatch. In hands-free mode, the numbered rewind cue follows confirmation;
+a rewind limited to the beginning uses the generic cue. An unconfirmed seek reports failure without
+sending repeated rewind commands. A media app may ignore or limit an external
+seek; correct recognition of **40** alone does not prove that the media moved
+40 seconds.
+
+Android's [transport-control API](https://developer.android.com/reference/android/media/session/MediaController.TransportControls)
+accepts an absolute millisecond position for `seekTo`; `rewind` has no duration
+argument. The player's own on-screen skip gesture is a separate control.
 
 ## Media volume commands
 
@@ -411,7 +443,9 @@ The temporary cue focus is released before requesting Play. Once playback is
 confirmed, the Playing cue does not request focus again; this avoids immediately
 pausing media apps that do not duck for transient announcements. Volume commands
 also avoid a temporary pause or automatic resume. Other cues keep their existing
-temporary pause and same-item restoration behavior. An explicit
+temporary pause and same-item restoration behavior, except timed rewind on a
+seek-only player: if its media stayed playing, success and failure cues do not
+take focus and cannot deliberately pause it for the announcement. An explicit
 Pause still cancels any older pending automatic resume.
 
 The original 32 spoken prompts, including **media note taking mode started**, Playing,
@@ -524,6 +558,13 @@ Scrib, not from an invented canonical command label. The detailed panel retains
 partial command text, microphone route, signal level, native frame progress,
 cue route/volume and decoder status.
 
+Expanded details also show **Last media command** for a timed rewind: the media
+package, requested seconds, reported and estimated starting positions, fixed
+target, observed position and playback state, timestamps, method and outcome.
+This is retained separately from microphone updates, so the recognized amount
+and the media app's reported result can be checked together after the command.
+It also remains available under **Show last diagnostics** after hands-free ends.
+
 Ending a session, including reopening Rider Notes, keeps that last snapshot.
 It is visible in **Last hands-free diagnostics** below the Start control.
 Starting a new session clears the previous snapshot. Decode time describes
@@ -562,6 +603,10 @@ unchanged recording deadline. Volume admission tests cover wake generations,
 pending Back amounts and the continuation question; media tests cover volume
 steps, bounds, supported outputs and confirmation. The recording-to-playback ownership transition and
 actual playback confirmation retain their fixed-deadline checks.
+Timed rewind tests cover fixed targets, playing-position estimates, fresh versus
+stale reports, near-start limits, wrong movement, one dispatch and expiry. Bag
+and Pack tests retain the same address, recording-generation and amount-window
+boundaries as Back.
 The Android build validates generated keyword tokens and APK packaging.
 On-device recognition quality, route noise and response latency still require a
 microphone test. Check Stop, Pause, Play and Back 20 after the recording wake
