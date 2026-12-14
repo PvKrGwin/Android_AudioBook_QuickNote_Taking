@@ -173,7 +173,6 @@ import com.praveen.ridernotes.voice.HandsFreeListeningSettings
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.VoiceCommandFeedback
 import com.praveen.ridernotes.voice.VoiceCommandListener
-import com.praveen.ridernotes.voice.VoiceCommandSettings
 import com.praveen.ridernotes.voice.VoiceCommandStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -433,8 +432,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        voiceCommandsOnOpen.value = voiceCommandPreferences.getBoolean(VOICE_ON_OPEN, false)
-        AssistantVoiceLaunch.setLauncherEnabled(this, voiceCommandsOnOpen.value)
+        // The old Hey Google/on-open mode is retired with its settings card.
+        voiceCommandsOnOpen.value = false
+        voiceCommandPreferences.edit().remove(VOICE_ON_OPEN).apply()
+        AssistantVoiceLaunch.setLauncherEnabled(this, false)
         CloudSyncManager.registerStatusListener(this, cloudStatusPreferenceListener)
         ScribTranscriber.registerStatusListener(scribStatusListener)
         runCatching {
@@ -544,24 +545,13 @@ class MainActivity : ComponentActivity() {
                         HandsFreeListeningBanner(handsFree) { HandsFreeSession.end(this@MainActivity) }
                     },
                     voiceModeSettings = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            HandsFreeListeningSettings(
-                                state = handsFree,
-                                microphoneEnabled = microphoneEnabled.value,
-                                canStart = !recordingBusy.value,
-                                onStart = ::startHandsFreeListening,
-                                onRequestMicrophone = ::requestRecordingPermissions
-                            )
-                            VoiceCommandSettings(
-                                available = voiceCommandsAvailable.value,
-                                onOpenEnabled = voiceCommandsOnOpen.value,
-                                microphoneEnabled = microphoneEnabled.value,
-                                canListen = !handsFree.isActive && !recordingBusy.value && !listeningForVoiceCommand.value,
-                                onOpenChange = ::setVoiceCommandsOnOpen,
-                                onListen = { listenForVoiceCommand() },
-                                onRequestMicrophone = ::requestRecordingPermissions
-                            )
-                        }
+                        HandsFreeListeningSettings(
+                            state = handsFree,
+                            microphoneEnabled = microphoneEnabled.value,
+                            canStart = !recordingBusy.value,
+                            onStart = ::startHandsFreeListening,
+                            onRequestMicrophone = ::requestRecordingPermissions
+                        )
                     },
                     voiceModeStatus = {
                         VoiceCommandStatus(
@@ -1040,17 +1030,6 @@ class MainActivity : ComponentActivity() {
     private fun hasMicrophonePermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-
-    private fun setVoiceCommandsOnOpen(enabled: Boolean) {
-        voiceCommandsOnOpen.value = enabled
-        voiceCommandPreferences.edit().putBoolean(VOICE_ON_OPEN, enabled).apply()
-        AssistantVoiceLaunch.setLauncherEnabled(this, enabled)
-        if (!enabled) {
-            voiceLaunchPending = null
-            assistantRecordingSessionId = null
-            cancelVoiceCommand()
-        }
-    }
 
     private fun armLaunchVoiceCommand(openIntent: Intent?, isNewIntent: Boolean = false) {
         val launcherOpened = openIntent?.let {

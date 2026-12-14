@@ -4,6 +4,12 @@ Bluetooth, voice and manual commands use independent input state and one exclusi
 operation owner. See [Independent control state machines](control-state-machines.md)
 for the ownership, suspend/resume and manual Stop behavior.
 
+Home uses the **Hands-free listening** card for voice setup. The older **Voice
+commands** card and its Hey Google instructions have been removed. On app entry,
+the retired listen-on-open preference is cleared and the old voice launcher alias
+is disabled, including for upgrades that previously enabled it. The shared
+recording controls and the current hands-free recognition paths remain available.
+
 ## Phone wake microphone, Bluetooth pocket listening and signal suspension
 
 Ordinary idle wake detection requests and verifies the **built-in phone microphone**.
@@ -40,7 +46,7 @@ without creating a new hands-free session or resetting the fallback allowance.
 The saved `echo_cancelled` preference and its default remain unchanged. Restart
 hands-free listening after changing the option.
 
-Two independent options under **Hands-free listening → Expand details** default
+Two independent options under **Hands-free listening → Show settings** default
 off. Existing enabled or disabled choices are retained across an upgrade:
 
 - **Pause when Bluetooth signal is weak.** Requires Android 13+, Nearby devices
@@ -67,7 +73,7 @@ off. Existing enabled or disabled choices are retained across an upgrade:
   The option remains off by default and requires enabling before starting.
   The active hands-free status shows the dBm reading or unavailable reason.
   After listening ends, including when reopening the app, **Last Bluetooth /
-  pocket status** in expanded settings retains the latest check details, including
+  pocket status** under **Show diagnostics** retains the latest check details, including
   an unavailable speech status. This is the last session's snapshot, not a live
   reading; starting a new session clears it. Active suspension state still clears
   on exit. Changing thresholds adds no signal polling or Bluetooth scans.
@@ -159,18 +165,23 @@ Platform references: [Bluetooth GATT RSSI](https://developer.android.com/referen
 
 ## Compact controls
 
-Both the hands-free setup card and active-listening banner start collapsed.
-Their compact view contains the title, status/help lines and the
-action buttons. Start listening, Enable microphone and End listening remain
-available without expanding. The action row wraps on narrow screens and at
-large font sizes, and the existing tactile/gold-star button feedback remains.
+The hands-free setup card and active-listening banner start compact. Start
+listening, Enable microphone and End listening remain available without expanding.
+The action row wraps on narrow screens and at large font sizes, and the existing
+tactile/gold-star button feedback remains.
 
-Expand details reveals command help, microphone settings and the recognized
-words/diagnostics; Collapse details returns to the small view. Active expansion
-is saved against the session start time, so diagnostic updates do not reopen
-the card and each new session starts compact. Expand/collapse controls expose
-their state to accessibility services. Last-session raw diagnostics keep their
-separate show/hide control within expanded setup details.
+**Show commands** opens a concise command list, with **Hide commands** to collapse
+it. The list includes wake phrases, recording and standalone recording, playback,
+volume, rewind and its supported amounts, Exit, and answers to the recording
+continuation prompt. Accepted recognition alternatives have their own collapsed
+list. The former long behavioral help paragraphs are removed from the app UI.
+
+**Show settings** opens the microphone, Bluetooth and pocket options in the setup
+card. **Show diagnostics** separately opens the current or last-session status and
+recognized words. Each section retains its own expanded state; status updates do
+not reopen a closed section, and each new active session starts compact. Expanded
+active-banner content has bounded scrolling so its action buttons stay reachable.
+Expand/collapse controls expose their state to accessibility services.
 Temporary suspension permits four reason lines and shows monitoring availability
 without opening the diagnostic section.
 
@@ -819,22 +830,22 @@ Independent Bluetooth/manual ownership protections continue to apply.
 
 ## Diagnostics
 
-Expand details in the banner to see **Last wake words**, **Last command words**, the command
+Choose **Show diagnostics** in the banner to see **Last wake words**, **Last command words**, the command
 engine, and final decode time after speech capture. Wake words come from the
 matched keyword token path; command words come from the local recognizer or
 Scrib, not from an invented canonical command label. The detailed panel retains
 partial command text, microphone route, signal level, native frame progress,
 cue route/volume and decoder status.
 
-Expanded details also show **Last media command** for a timed rewind: the media
+Expanded diagnostics also show **Last media command** for a timed rewind: the media
 package, requested seconds, reported and estimated starting positions, fixed
 target, observed position and playback state, timestamps, method and outcome.
 This is retained separately from microphone updates, so the recognized amount
 and the media app's reported result can be checked together after the command.
-It also remains available under **Show last diagnostics** after hands-free ends.
+It also remains available under **Show diagnostics** after hands-free ends.
 
 Ending a session, including reopening Rider Notes, keeps that last snapshot.
-It is visible in **Last hands-free diagnostics** below the Start control.
+It is visible in **Show diagnostics → Last session diagnostics** below the Start control.
 Starting a new session clears the previous snapshot. Decode time describes
 finalization/fallback work after capture; it is not an end-to-end response-time
 benchmark.
