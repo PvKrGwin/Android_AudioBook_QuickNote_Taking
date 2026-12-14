@@ -19,6 +19,7 @@ internal data class HandsFreePocketState(
  * A conservative screen-off estimate, not a way to distinguish a pocket from a
  * covered phone on a table. All times use the same monotonic elapsed clock.
  * Registered on-change readings stay valid until replaced or monitoring stops.
+ * Proximity values are sensor reports; some devices expose only near/far values.
  */
 internal class HandsFreePocketPolicy {
     data class Update(val state: HandsFreePocketState, val nextCheckAtElapsedMs: Long? = null)
@@ -29,7 +30,9 @@ internal class HandsFreePocketPolicy {
     private var startedAt = 0L
     private var interactive = true
     private var near: Boolean? = null
-    private var dark: Boolean? = null
+    private var reportedProximity: Float? = null
+    private var proximityMaximumRange: Float? = null
+    private var lightLux: Float? = null
     private var lastProximityAt: Long? = null
     private var lastLightAt: Long? = null
     private var pocket = false
@@ -49,7 +52,9 @@ internal class HandsFreePocketPolicy {
         startedAt = nowElapsedMs
         interactive = screenInteractive
         near = null
-        dark = null
+        reportedProximity = null
+        proximityMaximumRange = null
+        lightLux = null
         lastProximityAt = null
         lastLightAt = null
         pocket = false
@@ -72,9 +77,11 @@ internal class HandsFreePocketPolicy {
     ): Update {
         if (accepts(measuredAtElapsedMs, lastProximityAt, nowElapsedMs)) {
             lastProximityAt = measuredAtElapsedMs
-            near = if (distanceCm.isFinite() && distanceCm >= 0f &&
-                maximumRangeCm.isFinite() && maximumRangeCm > 0f
-            ) distanceCm < minOf(NEAR_DISTANCE_CM, maximumRangeCm) else null
+            reportedProximity = distanceCm.takeIf { it.isFinite() && it >= 0f }
+            proximityMaximumRange = maximumRangeCm.takeIf { it.isFinite() && it > 0f }
+            near = if (reportedProximity != null && proximityMaximumRange != null) {
+                distanceCm < minOf(NEAR_DISTANCE_CM, maximumRangeCm)
+            } else null
         }
         return evaluate(nowElapsedMs)
     }
@@ -82,12 +89,7 @@ internal class HandsFreePocketPolicy {
     fun light(lux: Float, measuredAtElapsedMs: Long, nowElapsedMs: Long): Update {
         if (accepts(measuredAtElapsedMs, lastLightAt, nowElapsedMs)) {
             lastLightAt = measuredAtElapsedMs
-            dark = when {
-                !lux.isFinite() || lux < 0f -> null
-                lux <= DARK_LUX -> true
-                lux >= BRIGHT_LUX -> false
-                else -> dark ?: false
-            }
+            lightLux = lux.takeIf { it.isFinite() && it >= 0f }
         }
         return evaluate(nowElapsedMs)
     }
@@ -96,7 +98,6 @@ internal class HandsFreePocketPolicy {
         val inactive = when {
             !enabled -> HandsFreePocketState(HandsFreePocketStatus.DISABLED)
             !available -> HandsFreePocketState(HandsFreePocketStatus.UNAVAILABLE, unavailableReason)
-            near == null || dark == null -> HandsFreePocketState(HandsFreePocketStatus.WAITING)
             else -> null
         }
         if (inactive != null) {
@@ -105,8 +106,21 @@ internal class HandsFreePocketPolicy {
             return Update(inactive)
         }
 
-        val desired = !interactive && near == true && dark == true
-        if (desired == pocket) {
+        val clearEvidence = interactive || near == false || lightLux?.let { it > BRIGHT_LUX } == true
+        if (!clearEvidence && (near == null || lightLux == null)) {
+            // Unknown evidence cannot complete a transition or erase the last
+            // confirmed state. A later middle-band reading must still hold it.
+            clearPending()
+            return Update(readingState(HandsFreePocketStatus.WAITING))
+        }
+        val desired = when {
+            clearEvidence -> false
+            checkNotNull(lightLux) < DARK_LUX -> true
+            // The middle band holds only the confirmed state. It cannot finish
+            // either debounce after the evidence left its threshold region.
+            else -> null
+        }
+        if (desired == null || desired == pocket) {
             clearPending()
         } else {
             if (pendingPocket != desired) {
@@ -120,8 +134,24 @@ internal class HandsFreePocketPolicy {
             }
         }
         return Update(
-            HandsFreePocketState(if (pocket) HandsFreePocketStatus.POCKET else HandsFreePocketStatus.CLEAR),
+            readingState(if (pocket) HandsFreePocketStatus.POCKET else HandsFreePocketStatus.CLEAR),
             pendingAt
+        )
+    }
+
+    private fun readingState(status: HandsFreePocketStatus): HandsFreePocketState {
+        val proximity = when (near) {
+            true -> "NEAR"
+            false -> "FAR"
+            null -> "unavailable"
+        }
+        val reported = reportedProximity?.toString() ?: "unavailable"
+        val maximum = proximityMaximumRange?.toString() ?: "unavailable"
+        val light = lightLux?.let { "$it lux" } ?: "unavailable"
+        return HandsFreePocketState(
+            status,
+            "${status.diagnostic} Proximity: $proximity (reported value $reported; sensor maximum $maximum). " +
+                "Light: $light. Screen: ${if (interactive) "on" else "off"}."
         )
     }
 
@@ -137,8 +167,8 @@ internal class HandsFreePocketPolicy {
     companion object {
         const val ENTER_DELAY_MS = 2_500L
         const val EXIT_DELAY_MS = 1_000L
+        const val DARK_LUX = 3f
+        const val BRIGHT_LUX = 4f
         private const val NEAR_DISTANCE_CM = 5f
-        private const val DARK_LUX = 5f
-        private const val BRIGHT_LUX = 15f
     }
 }

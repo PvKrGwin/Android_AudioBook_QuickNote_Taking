@@ -56,7 +56,7 @@ internal class HandsFreePocketMonitor(
             return@onMain
         }
         if (!proximity.maximumRange.isFinite() || proximity.maximumRange <= 0f) {
-            unavailable("The proximity sensor does not report a usable distance range.")
+            unavailable("The proximity sensor does not report a usable range.")
             return@onMain
         }
 
@@ -119,8 +119,8 @@ internal class HandsFreePocketMonitor(
             unavailable("Pocket sensors could not be started; listening continues.")
             return@onMain
         }
-        deliveryDiagnostic = if (proximity.isWakeUpSensor) "" else
-            " This device may delay sensor changes while the screen is off."
+        deliveryDiagnostic = if (proximity.isWakeUpSensor && light.isWakeUpSensor) "" else
+            " This device may delay proximity or light updates while the screen is off."
         running = true
         apply(policy.start(
             enabled = true,
@@ -162,7 +162,7 @@ internal class HandsFreePocketMonitor(
                 }
                 scheduledCheck = callback
                 scheduledAt = deadline
-                // A wake-up proximity event only keeps the CPU awake for its
+                // A wake-up sensor event only keeps the CPU awake for its
                 // callback. Keep this one debounce alive without a session lock.
                 acquireWakeLock((remaining + WAKE_LOCK_MARGIN_MS).coerceAtMost(MAX_WAKE_LOCK_MS))
                 handler.postDelayed(callback, remaining)

@@ -4,11 +4,23 @@ import java.util.Locale
 
 /** Only an unambiguous system media route may nominate a device for a signal probe. */
 internal object HandsFreeBluetoothRoutePolicy {
-    data class Output(val bluetooth: Boolean, val address: String, val known: Boolean = true)
+    enum class Transport { UNKNOWN, CLASSIC, LE }
+
+    data class Output(
+        val bluetooth: Boolean,
+        val address: String,
+        val known: Boolean = true,
+        val transport: Transport = Transport.UNKNOWN
+    )
 
     enum class Route { UNKNOWN, NON_BLUETOOTH, BLUETOOTH }
 
-    data class Selection(val route: Route, val address: String?, val status: String)
+    data class Selection(
+        val route: Route,
+        val address: String?,
+        val status: String,
+        val transport: Transport = Transport.UNKNOWN
+    )
 
     /** Positive matches survive incomplete entries; only a complete list can prove absence. */
     data class Presence(val addresses: Set<String>, val complete: Boolean = true) {
@@ -38,7 +50,10 @@ internal object HandsFreeBluetoothRoutePolicy {
         if (unique.size != 1) {
             return Selection(Route.BLUETOOTH, null, "Several Bluetooth media devices are selected; signal is unknown.")
         }
-        return Selection(Route.BLUETOOTH, unique.single(), "Checking Bluetooth LE signal for the system media route.")
+        // A shared address does not make mixed/unspecified audio transports equivalent.
+        // Only the confirmed selected route type may nominate the signal-reading backend.
+        val transport = bluetooth.map { it.transport }.distinct().singleOrNull() ?: Transport.UNKNOWN
+        return Selection(Route.BLUETOOTH, unique.single(), "Checking Bluetooth signal for the system media route.", transport)
     }
 
     /** A temporary SCO route or a disconnected headset is not proof of a switch to phone audio. */
@@ -54,7 +69,7 @@ internal object HandsFreeBluetoothRoutePolicy {
                     return Selection(Route.UNKNOWN, null,
                         "Bluetooth communication device is unconfirmed; signal is unknown.")
                 }
-                communication.copy(status = "Checking Bluetooth LE signal for the communication route.")
+                communication.copy(status = "Checking Bluetooth signal for the communication route.")
             }
             media.route == Route.NON_BLUETOOTH && communication.route == Route.UNKNOWN ->
                 return Selection(Route.UNKNOWN, null, "Communication route is unavailable; Bluetooth signal is unknown.")
@@ -81,9 +96,10 @@ internal object HandsFreeBluetoothRoutePolicy {
         return selected
     }
 
-    /** Keep one existing client through route changes without creating another connection attempt. */
-    fun retainProbe(address: String, selectedAddress: String?, present: Presence?): Boolean =
-        present?.hasAddress(address) != false && (selectedAddress == null || selectedAddress == address)
+    /** Unknown routing pauses reads; a confirmed phone route or disconnect releases the client. */
+    fun retainProbe(address: String, selected: Selection, present: Presence?): Boolean =
+        selected.route != Route.NON_BLUETOOTH && present?.hasAddress(address) != false &&
+            (selected.address == null || selected.address == address)
 
     fun normalizeAddress(value: String): String? = value.trim().uppercase(Locale.ROOT).takeIf {
         addressPattern.matches(it) && it != "00:00:00:00:00:00" && it != "02:00:00:00:00:00"
@@ -115,7 +131,8 @@ internal object HandsFreeBluetoothRoutePolicy {
 /**
  * One probe per actual audio-device presence epoch. Failed, never-supported devices get
  * at most two attempts per monitor lifetime. A device that has supplied a valid reading
- * may be probed again after a real disappearance/reappearance, without retrying in a loop.
+ * may be probed again after a real disappearance/reappearance or a deliberate release
+ * for a confirmed route change, without retrying in a loop.
  */
 internal class HandsFreeBluetoothProbeBudget {
     private data class Device(
@@ -153,6 +170,13 @@ internal class HandsFreeBluetoothProbeBudget {
 
     fun markSuccessful(address: String) {
         devices[address]?.succeeded = true
+    }
+
+    /** Called only when a live reader is closed for a confirmed switch away from its route. */
+    fun releasedForRouteChange(address: String) {
+        devices[address]?.let { state ->
+            if (state.present && state.succeeded) state.eligible = true
+        }
     }
 
     fun exhausted(address: String): Boolean = devices[address]?.let {

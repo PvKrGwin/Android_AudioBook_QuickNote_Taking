@@ -1,7 +1,7 @@
 name: M17.1 voice diagnostics
 on:
   push:
-    branches: [milestone-17.1-voice-diagnostics, milestone-17.1-ganesha-wake, milestone-17.1-openwakeword]
+    branches: [milestone-17.1-voice-diagnostics, milestone-17.1-ganesha-wake, milestone-17.1-openwakeword, milestone-17.1-headset-signal-diagnostic]
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +19,13 @@ jobs:
           gradle-version: "9.4.1"
       - name: Check shared desktop UI, run Android tests and build APK
         run: gradle :desktopApp:compileKotlin :app:testDebugUnitTest :app:assembleDebug
+      - name: Preserve Android unit test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiderNotes-M17.1-Unit-Test-Results
+          path: app/build/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: RiderNotes-M17.1-Voice-Diagnostics
