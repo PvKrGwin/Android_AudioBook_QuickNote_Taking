@@ -48,6 +48,7 @@ import com.praveen.ridernotes.appearance.TactileButton
 import com.praveen.ridernotes.appearance.TactileTextButton
 import com.praveen.ridernotes.appearance.adaptiveStatusColor
 import com.praveen.ridernotes.recording.HandsFreeBluetoothSignalPolicy
+import com.praveen.ridernotes.recording.HandsFreeControllerSignalPolicy
 import com.praveen.ridernotes.recording.HandsFreeSession
 import com.praveen.ridernotes.recording.HandsFreeSuspensionReason
 import com.praveen.ridernotes.recording.ControlOwner
@@ -188,7 +189,9 @@ internal fun HandsFreeListeningSettings(
                         WakeListeningPreferences.write(context, options)
                     }
                 }
-                Text("Supported earphones on Android 13+. Pauses listening at ${HandsFreeBluetoothSignalPolicy.WEAK_DBM} dBm or lower; resumes at ${HandsFreeBluetoothSignalPolicy.RECOVER_DBM} dBm or higher (${HandsFreeBluetoothSignalPolicy.REQUIRED_SAMPLES} fresh readings). Media keeps playing.",
+                Text("Bluetooth headphones on Android 13+: pauses listening below ${HandsFreeControllerSignalPolicy.WEAK_RAW_THRESHOLD} for more than ${HandsFreeControllerSignalPolicy.WEAK_DURATION_MS / 1_000} seconds; resumes at ${HandsFreeControllerSignalPolicy.RECOVER_RAW_THRESHOLD} or above for ${HandsFreeControllerSignalPolicy.RECOVER_DURATION_MS / 1_000} seconds. Applies automatically to the selected Classic Bluetooth headphones. Media pauses briefly for announcements, then resumes.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Signal readings are not a distance in metres. BLE audio uses its own dBm scale: ${HandsFreeBluetoothSignalPolicy.WEAK_DBM} to pause, ${HandsFreeBluetoothSignalPolicy.RECOVER_DBM} to resume (${HandsFreeBluetoothSignalPolicy.REQUIRED_SAMPLES} fresh readings).",
                     style = MaterialTheme.typography.bodySmall)
                 ToggleChoice("Handle hands-free when the phone is in a pocket", options.exitInPocket) { enabled ->
                     options = options.copy(exitInPocket = enabled)
@@ -243,7 +246,7 @@ private fun HeadsetSignalDiagnosticPanel(
     var copyMessage by remember(state.report) { mutableStateOf<String?>(null) }
     Text("Headphone signal test", fontWeight = FontWeight.SemiBold)
     Text(
-        "Connect your headphones and keep this screen open for 15 seconds. The experimental readings do not control hands-free.",
+        "Connect your headphones and keep this screen open for 15 seconds. This test records readings; the automatic warning is controlled by Pause when Bluetooth signal is weak under settings.",
         style = MaterialTheme.typography.bodySmall
     )
     Text(

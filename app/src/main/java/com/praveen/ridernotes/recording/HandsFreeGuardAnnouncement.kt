@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.praveen.ridernotes.call.CallControlGateway
 import com.praveen.ridernotes.media.MediaControlGateway
 import java.util.Locale
 
@@ -63,7 +64,7 @@ internal class HandsFreeGuardAnnouncement(
 
     fun play(text: String, lease: ControlLease, done: (Boolean) -> Unit) {
         cancel()
-        if (closed || failed || !ControlOwnership.isCurrent(lease)) {
+        if (closed || failed || !ControlOwnership.isCurrent(lease) || CallControlGateway.hasOngoingCall(app)) {
             done(false)
             return
         }
@@ -75,16 +76,30 @@ internal class HandsFreeGuardAnnouncement(
 
     private fun begin(speech: Speech) {
         if (!owns(speech) || speech.started) return
+        if (CallControlGateway.hasOngoingCall(app)) {
+            finish(speech, false)
+            return
+        }
         speech.started = true
         speech.hold = runCatching { MediaControlGateway.holdHandsFreeMedia(app) }.getOrNull()
+        val targetWasPlaying = (speech.hold?.target as? MediaControlGateway.VoicePlaybackTarget.Available)?.wasPlaying
+        if (targetWasPlaying == true && speech.hold?.pauseFailure != null) {
+            // Do not speak over a known playing item that cannot be safely paused/restored.
+            finish(speech, false)
+            return
+        }
         val pauseDeadline = SystemClock.elapsedRealtime() + 800L
         val checkPause = object : Runnable {
             override fun run() {
                 if (!owns(speech)) return
+                if (CallControlGateway.hasOngoingCall(app)) {
+                    finish(speech, false)
+                    return
+                }
                 val hold = speech.hold
-                if (hold?.pauseRequested == true && SystemClock.elapsedRealtime() < pauseDeadline &&
-                    MediaControlGateway.handsFreeMediaIsStillPlaying(app, hold)) {
-                    main.postDelayed(this, 100L)
+                if (hold?.pauseRequested == true && MediaControlGateway.handsFreeMediaIsStillPlaying(app, hold)) {
+                    if (SystemClock.elapsedRealtime() < pauseDeadline) main.postDelayed(this, 100L)
+                    else finish(speech, false)
                     return
                 }
                 // Avoid a focus-induced pause if the media app cannot be safely restored.
@@ -93,7 +108,7 @@ internal class HandsFreeGuardAnnouncement(
                 val result = runCatching {
                     speech.internalAudioActive = true
                     runCatching { onInternalAudioChanged(true) }
-                    if (!owns(speech)) return@runCatching null
+                    if (!owns(speech) || CallControlGateway.hasOngoingCall(app)) return@runCatching null
                     engine?.speak(speech.text, TextToSpeech.QUEUE_FLUSH, Bundle().apply {
                         putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
                     }, speech.id)

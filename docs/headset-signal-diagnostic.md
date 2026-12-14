@@ -1,13 +1,17 @@
-# Headphone signal diagnostic
+# Headphone signal diagnostic and common warning rule
 
 This diagnostic tests whether this phone can return fresh signal responses for a
 headphone connection that Android already knows is connected. It is an experiment
 on `milestone-17.1-headset-signal-diagnostic`, based on working commit
 `36e0618dc1b68d9b8b1181206eb032c09797f36f` of `milestone-17.1-openwakeword`.
 
-It does not resolve or change the automatic weak-signal warning yet. The existing
-BLE monitor, thresholds, pocket behavior, wake words, recording and playback logic
-are untouched. These diagnostic samples never enter the hands-free policy.
+The optional automatic warning now uses the controller-query method for confirmed
+Classic Bluetooth audio routes, across headphone brands and addresses. There is
+no per-device registration or binding. Explicit BLE audio routes retain the BLE
+method and dBm thresholds. Pocket behavior, wake words,
+recording, and media-control logic are unchanged. Diagnostic samples themselves
+never enter the live hands-free policy; a separate reader obtains fresh samples
+when listening starts.
 
 ## Run the test
 
@@ -32,6 +36,69 @@ It stays in memory; copying is manual. Starting another test replaces it. The UI
 also lets you stop the test. Hiding diagnostics, leaving the foreground, starting
 hands-free, or leaving the settings composition cancels it.
 
+## Use the common warning rule
+
+After installing this update, connect any compatible Bluetooth headphones normally
+and enable **Hands-free listening → Show settings → Pause when Bluetooth signal
+is weak**. A diagnostic run is optional; no per-headset setup is required. No
+headset name or address is hardcoded in the source.
+
+Start hands-free listening normally. For confirmed Classic Bluetooth audio routes:
+
+| Decision | Rule |
+| --- | --- |
+| Pause hands-free listening | Distinct, fresh raw readings remain **strictly below −10 for more than 5 seconds**. |
+| Resume hands-free listening | Distinct, fresh raw readings remain **at or above −5 for at least 3 seconds**. |
+| Between those thresholds | Keep the confirmed state and reset any unfinished confirmation timer. |
+| Missing, failed, stale, or unidentified readings | Break pending confirmation. Preserve an already confirmed pause until valid recovery or a confirmed route change. |
+
+The guard uses measurement timestamps, not the number of polls. A stale cached
+value cannot complete the five-second condition. Samples older than 2.5 seconds,
+or gaps greater than 2.5 seconds, cannot bridge a confirmation interval. The raw
+sentinel-looking values 127 and −128 are not usable confirmation evidence.
+
+The optional guard pauses listening and announces: “Hands-free mode is temporarily
+suspended. You appear to be more than three metres away from your phone.” This is
+an approximate proximity message, not a measured distance. On recovery it says
+“Hands-free listening resumed.” The existing announcement path temporarily pauses
+controllable playing media, speaks, and restores the same media that it paused.
+It also speaks when no media is playing; it does not start previously paused or
+idle media. If known playing media cannot be safely paused/restored, or a pause
+request remains unconfirmed at the bounded deadline, spoken feedback is skipped
+and the existing status/notification remains available. Command/recording
+ownership behavior is retained. The reader
+continues during temporary suspension so returning near the phone can resume the
+same hands-free session; the original session expiry still applies.
+
+Calls retain priority. Existing call detection ends hands-free in every mode,
+including when the optional pocket setting is off. A call requires starting
+listening manually afterward. Guard speech checks for a call again before starting
+and immediately before speaking; cancellation stops speech, and media restoration
+already defers while a call is active.
+
+The reader automatically follows the confirmed selected audio route. Selecting a
+different headset starts with new evidence; addresses are used only to establish
+identity and reject stale callbacks. The route's audio type selects Classic/raw
+or BLE/dBm, without guessing from a device name or numeric reading. Unknown or
+disconnected routing cannot silently switch raw readings into the LE policy.
+Turning the optional weak-signal setting off disables monitoring.
+
+These are provisional common raw thresholds, not a calibrated distance. AeroFit
+Pro is the headset tested on the user's phone so far; support on other earphones
+must not be described as already verified.
+The user's OPPO A301OP / Android 13 tests returned 15 successful responses both
+without media and during playback. The media sequence was:
+
+```text
+0, 0, 0, 0, -2, -10, -5, -8, -12, -17, -20, -18, -16, -18, -17
+```
+
+That sequence establishes changing responses during playback. The screenshot does
+not establish return/recovery behavior or an exact distance. A policy test uses
+explicitly synthetic one-second spacing for that sequence; it confirms the strict
+away rule only on its final sample. The recovery threshold is an initial setting
+to verify on the phone.
+
 ### Android Studio terminal
 
 From the existing project directory, with local work committed or otherwise saved:
@@ -53,7 +120,7 @@ To return to the ordinary development branch, switch to
 
 | Report | Interpretation |
 | --- | --- |
-| Successful, changing raw values | Evidence that this experimental path returns data. Transport, units and usefulness still need checking before any warning threshold can be designed. |
+| Successful, changing raw values | Evidence that this path returns data. Transport and units remain unverified; the common raw threshold is an empirical setting, not a distance conversion. |
 | Successful values that remain zero | Preserved as raw evidence. Zero is not labelled strong, weak, missing or a particular distance. |
 | Request accepted but no response | The API accepted the call; it did not provide a usable measurement within the time budget. |
 | Request never accepted | The client-registration/query path did not become available on this phone during the test. |
@@ -66,10 +133,11 @@ connected A2DP/HFP devices by their Android Bluetooth address.
 
 ## Implementation and limits
 
-The production monitor waits for a connected LE GATT endpoint before requesting
-RSSI. Classic audio connectivity does not establish that endpoint. This diagnostic
-instead uses the public `connectGatt` API with `autoConnect=true` and an explicit
-`TRANSPORT_BREDR`, then requests RSSI without requiring a GATT-connected callback.
+The legacy production method waits for a connected LE GATT endpoint before
+requesting RSSI. Classic audio connectivity does not establish that endpoint. The
+diagnostic and the common Classic-headphone method instead use the public `connectGatt` API
+with `autoConnect=true` and an explicit `TRANSPORT_BREDR`, then request RSSI without
+requiring a GATT-connected callback.
 
 In Android 13 AOSP, client registration precedes the failed background BR/EDR GATT
 open, and a registered client can issue a controller RSSI query for an existing
@@ -82,18 +150,28 @@ The requested GATT transport does not establish the provenance of the response:
 the native RSSI lookup can prefer an existing LE link for the address. Connected
 BR/EDR HCI RSSI and LE RSSI also have different meanings. The report therefore
 does not assert dBm, calculate distance or reuse the production LE thresholds.
+The live sample has an explicit source and separate raw/dBm fields. The policy
+wrapper never feeds the unused value field into the other scale's policy.
 
-Radio calls and cleanup run on a serial worker so slow Bluetooth IPC cannot block
-the screen. Session invalidation on Stop/disposal fences late callbacks. An IPC
+Radio calls and cleanup run on one shared serial worker so slow Bluetooth IPC
+cannot block the screen. A worker-owned lease prevents diagnostic and production
+clients from coexisting; production takes priority. Each production session has
+one GATT slot and chooses raw or LE before opening it. Session invalidation on
+Stop/disposal fences late callbacks. An IPC
 call already in flight cannot be interrupted; cleanup resumes when it returns.
 Late GATT callbacks close their own stale client again to cover registration that
 completes after the first `close()`.
 
-The timing policy allows one pending read, at least one second between accepted
+The diagnostic timing policy allows one pending read, at least one second between accepted
 read attempts, a three-second response timeout, a bounded registration retry and
 a 15-second sampling deadline. It preserves raw values and statuses, including
 zero. The unit tests cover these timing and cancellation boundaries; phone and
-headset behavior still requires the report from an actual device.
+headset behavior still requires the report from an actual device. Live raw reads
+run approximately once per second and retain the existing bounded connection
+attempt budget; a failed reader is not repeatedly reconnected in the background.
+Restarting hands-free retries an unavailable reader. Tests also cover raw guard
+duration boundaries, gaps, stale/duplicate values, source separation and headset
+identity changes.
 
 ### Primary references
 

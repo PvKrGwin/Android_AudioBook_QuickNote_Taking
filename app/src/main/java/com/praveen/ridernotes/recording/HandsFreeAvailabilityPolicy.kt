@@ -91,9 +91,13 @@ internal fun handsFreeSuspensionMessage(reasons: Set<HandsFreeSuspensionReason>)
             ". Resumes when clear, within the original 6-hour session."
     }
 
-internal fun handsFreeSuspensionSpeech(reasons: Set<HandsFreeSuspensionReason>): String = when {
+internal fun handsFreeSuspensionSpeech(
+    reasons: Set<HandsFreeSuspensionReason>,
+    estimatedAway: Boolean = false
+): String = when {
     reasons.isEmpty() -> "Hands-free listening resumed."
     HandsFreeSuspensionReason.POCKET in reasons ->
         "The phone appears to be in a pocket. The microphone may be muffled. Hands-free mode is ending. Start listening again manually when you are ready."
+    estimatedAway -> "Hands-free mode is temporarily suspended. You appear to be more than three metres away from your phone."
     else -> "The Bluetooth signal is weak. Hands-free listening is temporarily paused."
 }

@@ -13,7 +13,6 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import java.util.Locale
@@ -163,6 +162,14 @@ internal class HeadsetSignalDiagnostic(
             finish(token, "Stop recording or hands-free listening before running the headphone test.")
             return
         }
+        if (!HeadsetBluetoothWorker.claim(this, production = false) {
+                if (isCurrent(token)) finish(token, "Headphone test stopped because hands-free monitoring started.")
+                else releaseResources()
+            }) {
+            finish(token, "End hands-free listening before running the headphone test.")
+            return
+        }
+        if (!stillCurrent(token)) return
         if (!hasPermission()) {
             finish(token, "Allow Nearby devices permission to run this test.")
             return
@@ -461,6 +468,7 @@ internal class HeadsetSignalDiagnostic(
     }
 
     private fun releaseResources() {
+        HeadsetBluetoothWorker.release(this)
         phase = Phase.IDLE
         workerToken = 0L
         profileDeadline?.let(workerHandler::removeCallbacks)
@@ -538,9 +546,7 @@ internal class HeadsetSignalDiagnostic(
     companion object {
         // One worker for the process, never one thread per screen or diagnostic run.
         // Keeping it alive also permits cleanup of late Bluetooth registration callbacks.
-        private val workerHandler by lazy {
-            Handler(HandlerThread("HeadsetSignalDiagnostic").apply { start() }.looper)
-        }
+        private val workerHandler get() = HeadsetBluetoothWorker.handler
         private val AUDIO_PROFILES = listOf(BluetoothProfile.A2DP, BluetoothProfile.HEADSET)
         private val REDACTED_ADDRESSES = setOf("00:00:00:00:00:00", "02:00:00:00:00:00")
         private const val PROFILE_TIMEOUT_MS = 2_500L

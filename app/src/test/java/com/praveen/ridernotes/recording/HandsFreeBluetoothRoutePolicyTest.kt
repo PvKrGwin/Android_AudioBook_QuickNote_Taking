@@ -128,6 +128,77 @@ class HandsFreeBluetoothRoutePolicyTest {
         assertNull(unconfirmed.address)
     }
 
+    @Test fun signalTransportFollowsTheSelectedAudioRouteForAnyAddress() {
+        for (deviceAddress in listOf(address, second)) {
+            for (transport in listOf(HandsFreeBluetoothRoutePolicy.Transport.CLASSIC,
+                HandsFreeBluetoothRoutePolicy.Transport.LE)) {
+                val media = HandsFreeBluetoothRoutePolicy.select(listOf(
+                    HandsFreeBluetoothRoutePolicy.Output(true, deviceAddress, transport = transport)
+                ))
+                val selected = HandsFreeBluetoothRoutePolicy.resolve(media, phone,
+                    presence(deviceAddress), null)
+                assertEquals(deviceAddress, selected.address)
+                assertEquals(transport, selected.transport)
+            }
+        }
+        // An address alone is not permission to guess Classic or LE transport.
+        assertEquals(HandsFreeBluetoothRoutePolicy.Transport.UNKNOWN, bluetooth.transport)
+    }
+
+    @Test fun communicationPriorityAlsoCarriesItsOwnTransport() {
+        val classic = HandsFreeBluetoothRoutePolicy.select(listOf(
+            HandsFreeBluetoothRoutePolicy.Output(true, address,
+                transport = HandsFreeBluetoothRoutePolicy.Transport.CLASSIC)
+        ))
+        val le = HandsFreeBluetoothRoutePolicy.select(listOf(
+            HandsFreeBluetoothRoutePolicy.Output(true, second,
+                transport = HandsFreeBluetoothRoutePolicy.Transport.LE)
+        ))
+        val scoPriority = HandsFreeBluetoothRoutePolicy.resolve(le, classic,
+            presence(address, second), second)
+        assertEquals(address, scoPriority.address)
+        assertEquals(HandsFreeBluetoothRoutePolicy.Transport.CLASSIC, scoPriority.transport)
+        val leCommunication = HandsFreeBluetoothRoutePolicy.resolve(classic, le,
+            presence(address, second), address)
+        assertEquals(second, leCommunication.address)
+        assertEquals(HandsFreeBluetoothRoutePolicy.Transport.LE, leCommunication.transport)
+    }
+
+    @Test fun conflictingOrUnknownTransportCannotBorrowTheKnownMediaKind() {
+        val classicOutput = HandsFreeBluetoothRoutePolicy.Output(true, address,
+            transport = HandsFreeBluetoothRoutePolicy.Transport.CLASSIC)
+        val classic = HandsFreeBluetoothRoutePolicy.select(listOf(classicOutput, classicOutput))
+        assertEquals(HandsFreeBluetoothRoutePolicy.Transport.CLASSIC, classic.transport)
+        for (other in listOf(HandsFreeBluetoothRoutePolicy.Transport.UNKNOWN,
+            HandsFreeBluetoothRoutePolicy.Transport.LE)) {
+            val mixed = HandsFreeBluetoothRoutePolicy.select(listOf(classicOutput,
+                classicOutput.copy(transport = other)))
+            assertEquals(address, mixed.address)
+            assertEquals(HandsFreeBluetoothRoutePolicy.Transport.UNKNOWN, mixed.transport)
+            val priority = HandsFreeBluetoothRoutePolicy.resolve(classic, mixed,
+                presence(address), address)
+            assertEquals(HandsFreeBluetoothRoutePolicy.Transport.UNKNOWN, priority.transport)
+        }
+    }
+
+    @Test fun lostIdentityOrPresenceDoesNotRetainAConfirmedProbeTransport() {
+        val classic = HandsFreeBluetoothRoutePolicy.select(listOf(
+            HandsFreeBluetoothRoutePolicy.Output(true, address,
+                transport = HandsFreeBluetoothRoutePolicy.Transport.CLASSIC)
+        ))
+        for (inventory in listOf(null, presence())) {
+            val unconfirmed = HandsFreeBluetoothRoutePolicy.resolve(classic, phone, inventory, address)
+            assertNull(unconfirmed.address)
+            assertEquals(HandsFreeBluetoothRoutePolicy.Transport.UNKNOWN, unconfirmed.transport)
+        }
+        val redactedSco = HandsFreeBluetoothRoutePolicy.select(listOf(
+            HandsFreeBluetoothRoutePolicy.Output(true, "",
+                transport = HandsFreeBluetoothRoutePolicy.Transport.CLASSIC)
+        ))
+        assertEquals(HandsFreeBluetoothRoutePolicy.Transport.UNKNOWN,
+            HandsFreeBluetoothRoutePolicy.resolve(classic, redactedSco, presence(address), address).transport)
+    }
+
     @Test fun missingCommunicationRouteCannotProvePhoneMode() {
         assertEquals(HandsFreeBluetoothRoutePolicy.Route.UNKNOWN,
             HandsFreeBluetoothRoutePolicy.resolve(phone, unknown, presence(address), address).route)
