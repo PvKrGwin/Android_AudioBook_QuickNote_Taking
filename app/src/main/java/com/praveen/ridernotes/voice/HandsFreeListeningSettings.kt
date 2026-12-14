@@ -99,21 +99,21 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("To end hands-free without touching the phone, say any wake phrase, wait for the beep, then say Exit. During hands-free recording, a complete phrase such as “Panda Notes Exit” works too. The note saves and announces ended before the closing confirmation and hands-free exit.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("For ordinary hands-free commands, another unclear answer or a timeout plays “Wake-up suspended”. Wait 5 seconds after the announcement before a new wake phrase. All command attempts, prompts and a Back follow-up share a 60-second limit from the wake; hands-free mode stays on.",
+                Text("For ordinary hands-free commands, another unclear answer or a timeout plays “Wake-up suspended”, except for a silent Back number answer described below. Wait 5 seconds after the suspension announcement before a new wake phrase. All command attempts, prompts and a Back follow-up share a 60-second limit from the wake; hands-free mode stays on.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("For rewind, say “Panda Back” or say “Back” after the wake beep. The app asks “How many seconds?” Then say 10, 20, 30, 40, 50 or 60 within 15 seconds, without another wake phrase. Silence suspends the command without rewinding.",
+                Text("For rewind, say “Panda Back” or say “Back” after the wake beep. The app asks “How many seconds?” Then say 10, 20, 30, 40, 50 or 60 within 15 seconds, without another wake phrase. If you stay silent until that answer window ends, Back uses the normal 10 seconds.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("Rewind, Bag and Pack also mean Back. For example, “Panda Bag 40” or “Pack forty” after the wake beep requests 40 seconds. Near the start, rewind stops at zero. If the media app cannot confirm the requested jump, Rider Notes reports it instead of substituting a different interval.",
+                Text("Rewind, Bag and Pack also mean Back. For example, “Panda Bag 40” or “Pack forty” after the wake beep requests 40 seconds. Near the start, rewind stops at zero. Media that was playing resumes after rewind; media that was already paused stays paused. If the media app cannot confirm the requested jump, Rider Notes reports it instead of substituting a different interval.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("Say the normal number or Exit; the app accepts recognition variants for these commands. Number variants only work in a Back/Rewind command or when answering its number question.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("During ordinary listening, the number stage gets its own one repeat prompt. Its question and answer still share the original 60-second wake limit, so less than 15 seconds may remain. Say Exit instead of a number to cancel Back and end hands-free.",
+                Text("During ordinary listening, an unclear number gets one repeat prompt. An unclear or invalid spoken amount is not replaced with 10 seconds; another unclear answer or an expired retry suspends the command. The question and answer still share the original 60-second wake limit, so less than 15 seconds may remain. Say Exit instead of a number to cancel Back and end hands-free.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("You can also say “Panda Back 20” or, after the wake beep, “Back 20” as one phrase. The shortcut works with Chit-Chat, Tik-Tik and Hey too. The word “seconds” is optional.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("To finish a voice recording, say your wake phrase, wait for the beep to finish, then say Stop, End, Pause, Play, Volume up/down, Sound up/down or Back with an optional number. Speak promptly and finish within the 15-second window. “Pan Notes End” also works as one phrase.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("Repeating the wake phrase while a recording command is pending does not restart its window or beep again. If the window expires, “Wake-up suspended” plays; the recording continues under its own silence and six-minute timers.",
+                Text("Repeating the wake phrase while a recording command is pending does not restart its window or beep again. If you stay silent through a Back number answer window in media mode, the note saves, announces ended, rewinds 10 seconds and plays. Other expired command windows play “Wake-up suspended”; the recording continues under its own silence and six-minute timers.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("Hands-free recordings save and end after 15 seconds without detected speech. Nearby voices or TV speech may still count as speech. The silence check pauses while the app speaks or listens for a command.",
                     style = MaterialTheme.typography.bodySmall)

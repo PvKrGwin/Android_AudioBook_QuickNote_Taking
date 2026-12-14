@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.recording
 
+import com.praveen.ridernotes.voice.VoiceCommand
+
 /**
  * One wake reserves a bounded input turn, including its prompts and Back amount.
  * The controller still owns the lease and timers; this policy only admits exact
@@ -22,6 +24,9 @@ internal class HandsFreeCommandTurn {
     private var stage = Stage.COMMAND
     private var retryUsed = false
     private var prompt: Prompt? = null
+    private var rewindAnswerAfterMs = 0L
+    private var rewindAnswerUntilMs = 0L
+    private var rewindAnswerHeard = false
     private var cooldownPending = false
     private var cooldownUntilMs = 0L
 
@@ -52,6 +57,7 @@ internal class HandsFreeCommandTurn {
         val active = turn?.takeIf { it.lease == lease } ?: return null
         if (prompt != null || retryUsed || nowMs >= active.deadlineMs) return null
         retryUsed = true
+        rewindAnswerUntilMs = 0L
         return Prompt(lease, ++nextId, stage).also { prompt = it }
     }
 
@@ -62,6 +68,8 @@ internal class HandsFreeCommandTurn {
         if (prompt != null || stage != Stage.COMMAND || nowMs >= active.deadlineMs) return null
         stage = Stage.REWIND_DURATION
         retryUsed = false
+        rewindAnswerHeard = false
+        rewindAnswerUntilMs = 0L
         return Prompt(lease, ++nextId, stage).also { prompt = it }
     }
 
@@ -75,7 +83,30 @@ internal class HandsFreeCommandTurn {
         val active = checkNotNull(turn)
         this.prompt = null
         if (afterMs >= active.deadlineMs) return Resume.Expired
-        return Resume.Ready(minOf(afterMs + COMMAND_WINDOW_MS, active.deadlineMs), prompt.stage)
+        val deadline = minOf(afterMs + COMMAND_WINDOW_MS, active.deadlineMs)
+        if (prompt.stage == Stage.REWIND_DURATION) {
+            rewindAnswerAfterMs = afterMs
+            rewindAnswerUntilMs = deadline
+        }
+        return Resume.Ready(deadline, prompt.stage)
+    }
+
+    /** Speech is remembered across an amount retry, excluding the cue and its tail. */
+    @Synchronized
+    fun noteRewindAnswer(lease: ControlLease, nowMs: Long) {
+        if (turn?.lease == lease && stage == Stage.REWIND_DURATION && prompt == null &&
+            rewindAnswerUntilMs > 0L && nowMs >= rewindAnswerAfterMs && nowMs < rewindAnswerUntilMs) {
+            rewindAnswerHeard = true
+        }
+    }
+
+    /** Only an expired, silent answer window can claim this one terminal command. */
+    @Synchronized
+    fun takeSilentRewind(lease: ControlLease, nowMs: Long): VoiceCommand.Rewind? {
+        if (turn?.lease != lease || stage != Stage.REWIND_DURATION || prompt != null ||
+            rewindAnswerUntilMs == 0L || nowMs < rewindAnswerUntilMs || rewindAnswerHeard) return null
+        clearTurn()
+        return VoiceCommand.Rewind(VoiceCommand.DEFAULT_REWIND_SECONDS)
     }
 
     /** Terminal input ownership is claimed once; the cue may finish before rearming. */
@@ -117,6 +148,9 @@ internal class HandsFreeCommandTurn {
         prompt = null
         stage = Stage.COMMAND
         retryUsed = false
+        rewindAnswerAfterMs = 0L
+        rewindAnswerUntilMs = 0L
+        rewindAnswerHeard = false
     }
 
     companion object {

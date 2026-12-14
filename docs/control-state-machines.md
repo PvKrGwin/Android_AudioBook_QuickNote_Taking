@@ -193,7 +193,8 @@ INPUT/ACCEPTED lease returns to capture after the repeat cue without an idle gap
 or another wake phrase. The new window generation rejects stale results, but
 does not reset the stage's retry count or the absolute deadline. A second unclear
 result, an attempt timeout or the absolute deadline transfers the INPUT lease to
-one suspension announcement. The lease releases after its cue and acoustic tail;
+one suspension announcement, except for an eligible silent Back amount timeout
+described below. The lease releases after its cue and acoustic tail;
 a five-second cooldown then excludes both normal wake and inline-Back audio
 before fresh wake admission resumes. The enabled session stays on.
 
@@ -203,20 +204,33 @@ active recording or playback operation. A late cue cannot reopen input once its
 lease was released, promoted or replaced, and an old input timer cannot stop the
 accepted operation.
 
-A bare Back/Rewind creates a pending-duration request, with no default seek.
+A bare Back/Rewind creates a pending-duration request without seeking immediately.
 Idle capture keeps the same INPUT lease through the **How many seconds?** cue
 and opens a duration window of up to 15 seconds after the cue tail. That stage accepts
 a supported amount (10, 20, 30, 40, 50 or 60), or Exit to cancel Back and end
 hands-free; it does not interpret Eight/8 as the normal Pause alias. An accepted
 transition to the number stage grants its own one-retry allowance, while keeping
 the same original 60-second wake deadline.
-Its unclear retry remains in the duration stage; a second unclear result or
-timeout announces suspension without changing playback. Foreground voice input
-uses the same command intent and retains its session lease during this follow-up.
+If the amount listening window actually opens and no answer is attempted before
+its deadline, the accepted Back request uses the existing 10-second default. The
+same original 60-second wake deadline still bounds an ordinary hands-free amount
+window. The timeout claims one terminal transition on the current lease and
+generation, then dispatches the same timed Rewind command used for an explicit
+amount. A late decoder result or another expiry cannot execute a second rewind.
+
+An unclear or invalid spoken answer does not become the default amount. Its
+unclear retry remains in the duration stage; a second unclear result or an
+expired retry announces suspension. A question that never reaches an open amount
+window, including a cue watchdog that cancels before input opens, does not
+authorize a default seek. Cancellation, Exit and ownership replacement also
+prevent it. Foreground voice input uses the same command intent and retains its
+session lease during this follow-up; its amount window also lasts up to 15 seconds.
 During a media-linked recording, the duration stage belongs to the existing
-recording lease and wake generation. The note continues until a complete ending
-command is accepted or its six-minute recording limit is reached. For individual
-or topic-only recording, bare Back is normalized to Stop in the recording context
+recording lease and wake generation. A silent amount-window timeout accepts the
+default Rewind as an ending command: save the note, announce ended, rewind
+10 seconds, then play the original linked media. Otherwise the note continues
+until a complete ending command is accepted or its six-minute recording limit is
+reached. For individual or topic-only recording, bare Back is normalized to Stop in the recording context
 and ends/saves immediately, without an unused duration question.
 
 The recording command gate admits a new normal wake only from `WAITING_WAKE`.
@@ -246,6 +260,13 @@ A voice playback transaction holds its lease through temporary media pause,
 spoken acknowledgement, command execution and immediate cleanup. Bluetooth
 playback and foreground/manual playback enter the same admission boundary.
 The media gateway validates a supplied playback lease before applying an action.
+
+An ordinary Rewind retains the media state captured before its temporary pause
+and acknowledgement. After the seek, media that was playing resumes, while media
+that was already paused stays paused. Restoration remains bound to the original
+session, media item and current lease; it must not start another item or revive a
+cancelled command. This applies to explicit amounts and the silent 10-second
+default alike.
 
 Automatic restoration waits while any operation owns control. When ownership
 returns to idle, the pending restoration is retried using the existing player,
@@ -303,3 +324,11 @@ need the real button remote, microphone and media app:
    A pending old resume must not undo Pause, and Back must rewind before playing.
 7. Repeat those ending commands during a standalone voice note. Each should
    save and announce ended without any media action.
+8. With ordinary media playing, say Back and stay silent through the amount
+   window. It should rewind 10 seconds once and resume that item. Repeat with
+   initially paused media and confirm that it remains paused.
+9. Repeat Back with an invalid spoken amount, Exit and manual cancellation.
+   None should silently fall back to 10 seconds. An explicit valid amount should
+   keep its requested duration and prevent a later default rewind.
+10. During a media-linked recording, leave the Back amount unanswered. The
+    note should save and announce ended before the 10-second rewind and Play.

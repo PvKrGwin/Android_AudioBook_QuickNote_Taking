@@ -11,6 +11,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.ToneGenerator
 import com.praveen.ridernotes.R
+import com.praveen.ridernotes.media.MediaControlGateway
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.ChitChatWakePcm
 import com.praveen.ridernotes.voice.CommandWindowPcm
@@ -73,6 +74,7 @@ internal class HandsFreeCommandCapture(
     private val windowLock = Any()
     private var windowGeneration = 0L
     private var windowLease: ControlLease? = null
+    private var commandPlaybackTarget: Pair<ControlLease, MediaControlGateway.VoicePlaybackTarget>? = null
     private val commandTurn = HandsFreeCommandTurn()
     private var turnExpiry: Runnable? = null
     private var cooldownObserved = false // Reader-thread-owned.
@@ -164,6 +166,9 @@ internal class HandsFreeCommandCapture(
             }
             windowGeneration++
             windowLease = lease
+            // Some players pause as soon as the wake cue takes transient focus.
+            // Preserve the original item and play state for this whole wake turn.
+            commandPlaybackTarget = lease to MediaControlGateway.voicePlaybackTarget(appContext)
             directBackWindow = directBack
             awaitingRewindDuration = false
             commandAfter = after
@@ -388,7 +393,10 @@ internal class HandsFreeCommandCapture(
             commandAfter = 0L
             submitted = false
             directBackWindow = false
-            if (releaseLease) awaitingRewindDuration = false
+            if (releaseLease) {
+                awaitingRewindDuration = false
+                commandPlaybackTarget = null
+            }
             previous
         }
         wakeCueGate.cancel()
@@ -414,16 +422,24 @@ internal class HandsFreeCommandCapture(
 
     private fun captureCommand(samples: ShortArray, count: Int) {
         if (submitted || SystemClock.elapsedRealtime() < commandAfter) return
+        val answerLease = synchronized(windowLock) { windowLease }
+        fun noteAnswer() {
+            answerLease?.let { commandTurn.noteRewindAnswer(it, SystemClock.elapsedRealtime()) }
+        }
         commandRecognizer?.let { recognizer ->
             runCatching {
                 recognizer.accept(samples, count)
-                recognizer.transcript.takeIf { it.isNotBlank() }?.let { localWords = it }
+                recognizer.transcript.takeIf { it.isNotBlank() }?.let {
+                    localWords = it
+                    noteAnswer()
+                }
             }.onFailure(::disableLocalRecognizer)
         }
         val wave = FloatArray(count) { samples[it] / 32768f }
         commandAudio.append(wave)
         val rms = sqrt(wave.sumOf { (it * it).toDouble() } / count)
         if (rms >= 0.006) {
+            noteAnswer()
             if (speechStart < 0) speechStart = (commandAudio.sampleCount - count - 3200).coerceAtLeast(0)
             quiet = 0
         } else if (speechStart >= 0) quiet += count
@@ -527,6 +543,19 @@ internal class HandsFreeCommandCapture(
 
     fun isCurrentPrompt(prompt: HandsFreeCommandTurn.Prompt): Boolean =
         !closed.get() && commandTurn.isCurrentPrompt(prompt)
+
+    fun playbackTargetFor(lease: ControlLease): MediaControlGateway.VoicePlaybackTarget? =
+        synchronized(windowLock) {
+            commandPlaybackTarget?.takeIf { it.first == lease && ControlOwnership.isCurrent(lease) }?.second
+        }
+
+    /** Timeout callbacks retain the input lease; claim a silent default at most once. */
+    fun takeSilentRewindOnTimeout(lease: ControlLease): VoiceCommand.Rewind? = synchronized(windowLock) {
+        if (!canPreparePrompt(lease)) return@synchronized null
+        commandTurn.takeSilentRewind(lease, SystemClock.elapsedRealtime())?.also {
+            cancelTurnExpiry()
+        }
+    }
 
     /** Claim once, before the service releases input and resumes wake listening. */
     fun suspendTurn(lease: ControlLease): Boolean {

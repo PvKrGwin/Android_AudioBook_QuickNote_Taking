@@ -25,6 +25,8 @@ internal sealed interface VoiceCommand {
     data class Rewind(val seconds: Int) : VoiceCommand
 
     companion object {
+        const val DEFAULT_REWIND_SECONDS = 10
+
         private val separators = Regex("[\\p{P}\\s]+")
         private val signedNumber = Regex("(?:^|\\s)[+\\-−]\\s*\\d")
         private val backVerbs = listOf("back", "bag", "pack")
@@ -123,7 +125,7 @@ internal class VoiceCommandListener(private val context: Context) {
 
     fun listen(
         onResult: (VoiceCommand?) -> Unit,
-        onTimeout: () -> Unit,
+        onTimeout: (heardResponse: Boolean) -> Unit,
         onFailure: (String) -> Unit,
         durationOnly: Boolean = false
     ) {
@@ -141,6 +143,9 @@ internal class VoiceCommandListener(private val context: Context) {
         recognizer = active
         val deadline = SystemClock.elapsedRealtime() + if (durationOnly) 15_000L else LISTEN_MS
         var heardSpeech = false
+        // Keep answer activity across Android's silent recognizer restarts.
+        // A late or unrecognized spoken amount must not become a default seek.
+        var heardResponse = false
         val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
@@ -160,7 +165,7 @@ internal class VoiceCommandListener(private val context: Context) {
                 if (recognizer !== active) return@Runnable
                 if (SystemClock.elapsedRealtime() >= deadline) {
                     finish()
-                    onTimeout()
+                    onTimeout(heardResponse)
                     return@Runnable
                 }
                 heardSpeech = false
@@ -178,21 +183,24 @@ internal class VoiceCommandListener(private val context: Context) {
             active.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
                     if (recognizer !== active) return
+                    val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (!phrase.isNullOrBlank()) heardResponse = true
                     if (SystemClock.elapsedRealtime() >= deadline) {
                         finish()
-                        onTimeout()
+                        onTimeout(heardResponse)
                         return
                     }
-                    val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (durationOnly && phrase.isNullOrBlank() && !heardResponse && retrySilentDurationWindow()) return
                     finish()
                     onResult(if (durationOnly) VoiceCommand.parseRewindDuration(phrase) else VoiceCommand.parse(phrase))
                 }
 
                 override fun onError(error: Int) {
                     if (recognizer !== active) return
-                    if (SystemClock.elapsedRealtime() >= deadline) {
+                    if (SystemClock.elapsedRealtime() >= deadline &&
+                        (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH)) {
                         finish()
-                        onTimeout()
+                        onTimeout(heardResponse)
                         return
                     }
                     if ((error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
@@ -201,7 +209,7 @@ internal class VoiceCommandListener(private val context: Context) {
                     finish()
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH -> onResult(null)
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> onTimeout()
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> onTimeout(heardResponse)
                         SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
                             onFailure("On-device English recognition is unavailable. Check your Android speech settings.")
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
@@ -213,7 +221,12 @@ internal class VoiceCommandListener(private val context: Context) {
                 }
 
                 override fun onReadyForSpeech(params: Bundle?) = Unit
-                override fun onBeginningOfSpeech() { heardSpeech = true }
+                override fun onBeginningOfSpeech() {
+                    if (recognizer === active) {
+                        heardSpeech = true
+                        heardResponse = true
+                    }
+                }
                 override fun onRmsChanged(rmsdB: Float) = Unit
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEndOfSpeech() = Unit
@@ -225,7 +238,7 @@ internal class VoiceCommandListener(private val context: Context) {
                 timeout = Runnable {
                     if (recognizer === active) {
                         finish()
-                        onTimeout()
+                        onTimeout(heardResponse)
                     }
                 }.also { handler.postDelayed(it, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) }
             }

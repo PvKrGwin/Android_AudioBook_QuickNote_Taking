@@ -37,6 +37,7 @@ internal class RecordingStopCommandGate {
         private set
     var awaitingRewindDuration: Boolean = false
         private set
+    private var rewindResponseHeard = false
     val awaitingContinuation: Boolean get() = phase == Phase.CONTINUATION_CUE || phase == Phase.CONTINUATION_WINDOW
     private var continuationDeadlineMs = 0L
     private var continuationRetryUsed = false
@@ -80,8 +81,21 @@ internal class RecordingStopCommandGate {
         val cueExpired = phase == Phase.CUE_PLAYING && nowMs - cueAtMs >= MAX_CUE_HOLD_MS
         val suspensionExpired = (phase == Phase.SUSPENSION_CUE || phase == Phase.CONTINUED_CUE) && nowMs - suspensionAtMs >= MAX_CUE_HOLD_MS
         if (!commandExpired && !cueExpired && !suspensionExpired) return null
+        val defaultRewind = commandExpired && awaitingRewindDuration && !rewindResponseHeard
         generation++
         awaitingRewindDuration = false
+        rewindResponseHeard = false
+        if (defaultRewind) {
+            // Only a completed, silent amount window supplies a default. Claim
+            // the stop before dispatch so a late decode cannot also rewind.
+            phase = Phase.STOPPED
+            quietSamples = 0
+            return Event.Stop(
+                "Default Back: ${VoiceCommand.DEFAULT_REWIND_SECONDS} seconds after silence",
+                VoiceCommand.Rewind(VoiceCommand.DEFAULT_REWIND_SECONDS),
+                "Default Back amount"
+            )
+        }
         if (commandExpired) {
             phase = Phase.SUSPENSION_CUE
             suspensionAtMs = nowMs
@@ -132,6 +146,7 @@ internal class RecordingStopCommandGate {
         nowMs: Long
     ): Event? {
         if (phase != Phase.COMMAND_WINDOW || bareCommandGeneration(nowMs) != expectedGeneration) return null
+        observeCommandSpeech(words.any(Char::isLetterOrDigit), expectedGeneration, nowMs)
         if (awaitingRewindDuration && command !is VoiceCommand.Rewind &&
             command != VoiceCommand.Stop && command != VoiceCommand.ExitHandsFree) return null
         if (command == VoiceCommand.RequestRewindDuration) return requestRewindDuration(words, nowMs)
@@ -139,6 +154,12 @@ internal class RecordingStopCommandGate {
         phase = Phase.STOPPED
         awaitingRewindDuration = false
         return Event.Stop(words, command, "Local command decoder")
+    }
+
+    /** A failed or overlong spoken amount must not later become a silent default. */
+    fun observeCommandSpeech(speech: Boolean, expectedGeneration: Long, nowMs: Long) {
+        if (speech && awaitingRewindDuration && phase == Phase.COMMAND_WINDOW &&
+            bareCommandGeneration(nowMs) == expectedGeneration) rewindResponseHeard = true
     }
 
     /** Final no-speech stop admission is atomic with new wake/command admission. */
@@ -211,6 +232,7 @@ internal class RecordingStopCommandGate {
         if (!acceptsAudio(nowMs) || awaitingContinuation) return null
         generation++
         awaitingRewindDuration = true
+        rewindResponseHeard = false
         phase = Phase.CUE_PLAYING
         cueAtMs = nowMs
         quietSamples = 0

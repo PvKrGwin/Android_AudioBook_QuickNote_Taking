@@ -2,12 +2,92 @@ package com.praveen.ridernotes.recording
 
 import com.praveen.ridernotes.recording.HandsFreeCommandTurn.Resume
 import com.praveen.ridernotes.recording.HandsFreeCommandTurn.Stage
+import com.praveen.ridernotes.voice.VoiceCommand
 import org.junit.Assert.*
 import org.junit.Test
 
 class HandsFreeCommandTurnTest {
     private val lease = ControlLease("wake", ControlOwner.HANDS_FREE)
     private val nextLease = ControlLease("next-wake", ControlOwner.HANDS_FREE)
+
+    @Test fun silentAmountUsesTenSecondsOnlyAtItsAnswerDeadlineAndOnlyOnce() {
+        val policy = HandsFreeCommandTurn()
+        policy.begin(lease, 0L)
+        val prompt = policy.prepareRewindDuration(lease, 1_000L)!!
+        assertNull(policy.takeSilentRewind(lease, 2_000L))
+        assertEquals(Resume.Ready(18_000L, Stage.REWIND_DURATION), policy.resume(prompt, 3_000L))
+        assertNull(policy.takeSilentRewind(lease, 17_999L))
+        assertNull(policy.takeSilentRewind(nextLease, 18_000L))
+        assertEquals(VoiceCommand.Rewind(10), policy.takeSilentRewind(lease, 18_000L))
+        // The window timer and whole-turn timer cannot both execute the default.
+        assertNull(policy.takeSilentRewind(lease, 60_000L))
+        assertFalse(policy.suspend(lease))
+        assertNull(policy.current())
+        assertEquals(Resume.Stale, policy.resume(prompt, 60_000L))
+        assertTrue(policy.canWake(60_000L))
+    }
+
+    @Test fun silentAmountCanFinishAtTheOriginalTotalDeadlineWithoutExtendingIt() {
+        val policy = HandsFreeCommandTurn()
+        val turn = policy.begin(lease, 0L)!!
+        val prompt = policy.prepareRewindDuration(lease, 58_000L)!!
+        assertEquals(Resume.Ready(60_000L, Stage.REWIND_DURATION), policy.resume(prompt, 59_000L))
+        assertEquals(60_000L, turn.deadlineMs)
+        assertNull(policy.takeSilentRewind(lease, 59_999L))
+        assertEquals(VoiceCommand.Rewind(10), policy.takeSilentRewind(lease, 60_000L))
+        assertFalse(policy.isCurrent(turn))
+    }
+
+    @Test fun attemptedAmountAndItsRetryNeverBecomeASilentDefault() {
+        val policy = HandsFreeCommandTurn()
+        policy.begin(lease, 0L)
+        val prompt = policy.prepareRewindDuration(lease, 1_000L)!!
+        policy.resume(prompt, 2_000L)
+        policy.noteRewindAnswer(lease, 3_000L)
+        val retry = policy.prepareRetry(lease, 4_000L)!!
+        assertNull(policy.takeSilentRewind(lease, 20_000L))
+        assertEquals(Resume.Ready(36_000L, Stage.REWIND_DURATION), policy.resume(retry, 21_000L))
+        assertNull(policy.takeSilentRewind(lease, 36_000L))
+        assertNull(policy.takeSilentRewind(lease, 60_000L))
+        assertTrue(policy.suspend(lease))
+    }
+
+    @Test fun cueTailAndStaleOwnerSpeechDoNotCountAsAnAmountResponse() {
+        val policy = HandsFreeCommandTurn()
+        policy.begin(lease, 0L)
+        val prompt = policy.prepareRewindDuration(lease, 1_000L)!!
+        policy.noteRewindAnswer(lease, 1_500L)
+        policy.resume(prompt, 3_080L)
+        policy.noteRewindAnswer(lease, 3_079L)
+        policy.noteRewindAnswer(nextLease, 4_000L)
+        assertEquals(VoiceCommand.Rewind(10), policy.takeSilentRewind(lease, 18_080L))
+    }
+
+    @Test fun commandSilenceAndAnUnopenedOrExpiredQuestionCannotDefault() {
+        val policy = HandsFreeCommandTurn()
+        policy.begin(lease, 0L)
+        assertNull(policy.takeSilentRewind(lease, 15_000L))
+        val prompt = policy.prepareRewindDuration(lease, 59_000L)!!
+        assertNull(policy.takeSilentRewind(lease, 60_000L))
+        assertEquals(Resume.Expired, policy.resume(prompt, 60_000L))
+        assertNull(policy.takeSilentRewind(lease, 60_001L))
+        assertTrue(policy.suspend(lease))
+    }
+
+    @Test fun completionCancellationAndANewWakeInvalidateAnOldSilentAmount() {
+        val policy = HandsFreeCommandTurn()
+        policy.begin(lease, 0L)
+        val prompt = policy.prepareRewindDuration(lease, 1_000L)!!
+        policy.resume(prompt, 2_000L)
+        // A supported amount, Exit, or owner cancellation ends this input turn.
+        assertTrue(policy.cancel(lease))
+        assertNull(policy.takeSilentRewind(lease, 17_000L))
+        policy.begin(nextLease, 18_000L)
+        val nextPrompt = policy.prepareRewindDuration(nextLease, 19_000L)!!
+        policy.resume(nextPrompt, 20_000L)
+        assertNull(policy.takeSilentRewind(lease, 35_000L))
+        assertEquals(VoiceCommand.Rewind(10), policy.takeSilentRewind(nextLease, 35_000L))
+    }
 
     @Test fun continuousNoiseGetsOneRetryThenOneSuspensionInsteadOfRenewingWindows() {
         val policy = HandsFreeCommandTurn()

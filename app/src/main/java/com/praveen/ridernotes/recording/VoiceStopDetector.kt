@@ -116,6 +116,9 @@ internal class VoiceStopDetector(
         nowMs: Long
     ): RecordingStopCommandGate.Event? {
         val generation = gate.bareCommandGeneration(nowMs) ?: return null
+        // Keep speech evidence across decoder resets and unavailable/failed
+        // recognizers, so an unrecognized amount is not treated as silence.
+        gate.observeCommandSpeech(speech, generation, nowMs)
         if (generation != commandGeneration) resetCommandCapture(generation)
         val recognizer = commandRecognizer ?: return null
         if (commandUtterance.acceptsDecoderAudio && runCatching {

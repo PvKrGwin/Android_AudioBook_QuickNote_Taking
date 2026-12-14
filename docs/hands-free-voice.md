@@ -138,15 +138,19 @@ follow-up. Any later attempt is shortened if less than 15 seconds remain.
 Each ordinary command stage allows **one spoken unclear retry**. After that
 prompt, say just the command again without another wake phrase. A second unclear
 result, an attempt timeout or the absolute deadline plays **“Wake-up suspended”**
-once. Idle capture then waits **five seconds after the suspension cue and its
+once, except for the silent Back amount default described below. Idle capture
+then waits **five seconds after the suspension cue and its
 acoustic tail** before accepting a new wake. Normal wake phrases and short-Back
 shortcuts are ignored during that cooldown. Hands-free mode remains enabled.
 
 An accepted Back command without an amount starts a number stage with its own
 one-retry allowance. That stage still shares the original 60-second deadline;
-its prompt or retry cannot create a new total budget. Recording-ending windows
-retain their separate 15-second timing: expiry announces suspension and the
-note continues under its own silence and six-minute recording rules. The
+its prompt or retry cannot create a new total budget. If the amount listening
+window opens and stays silent until its deadline, Back uses the normal 10 seconds.
+Recording-ending windows retain their separate 15-second timing. A silent Back
+amount window saves the note, announces ended, rewinds 10 seconds and plays the
+linked media. Other command-window expiry announces suspension and the note
+continues under its own silence and six-minute recording rules. The
 recording continuation question follows the fixed recording deadline described
 above, rather than the ordinary command retry policy.
 
@@ -234,14 +238,18 @@ announcement before any requested media action:
 | Pause or any accepted Pause alias | Save, announce ended, then leave the linked media paused | Save and announce ended; no media action |
 | Play, Resume, Clay, Pray or Prey | Save, announce ended, then play the original linked media item | Save and announce ended; no media action |
 | Sound up/down or Volume up/down | Save, announce ended, then change the original linked media's volume; leave it paused until Play | Save and announce ended; no volume action |
-| Back or Rewind without a number | Keep recording while asking for seconds; after the number, save, announce ended, rewind that amount and play | Save and announce ended immediately; no duration question or media action |
+| Back or Rewind without a number | Ask for seconds while recording; use the answer, or 10 seconds if the answer window stays silent, then save, announce ended, rewind and play | Save and announce ended immediately; no duration question or media action |
 | Back 20, or another supported amount | Save, announce ended, rewind the linked item by that amount, then play | Save and announce ended; no media action |
 | Exit during hands-free | Save, announce ended, close hands-free with confirmation, then normal Stop-style media restoration | Save, announce ended, then close hands-free with confirmation; no media action |
 
 Back supports 10, 20, 30, 40, 50 and 60, with optional "seconds". The number can
 be in the same short utterance as Back, or spoken after the **How many seconds?**
-prompt. A bare Back no longer chooses 10 seconds. A media-linked recording continues
-during the duration question; its independent six-minute limit still applies.
+prompt. A bare Back asks before choosing an amount. If the amount listening
+window opens and stays silent until its 15-second deadline, it uses the normal
+10 seconds. A spoken invalid or unclear amount is not replaced with 10 seconds.
+A media-linked recording continues during the duration question; its independent
+six-minute limit still applies. After a valid answer or the silent default, the
+note saves and announces ended before the linked media rewinds and plays.
 An individual recording ends on Back without asking for an unused media duration.
 During a recording's amount window, explicit Stop or End can still finish the
 note immediately; Exit saves it and ends hands-free. Pause aliases such as Eight
@@ -281,11 +289,14 @@ one retry, the spoken repeat prompt opens another command window of up to
 The same input lease remains reserved through the prompt and retry, and a new
 window generation discards late results from the previous attempt. The cue and
 its short audio tail are excluded from recognition. A second unclear result or
-a timeout announces suspension, releases input ownership after the cue, and
+a timeout after an attempted answer announces suspension, releases input
+ownership after the cue, and
 starts the five-second wake cooldown. The complete wake interaction remains
 bounded by its original 60-second deadline even while a prompt plays. Accepted
 Back-to-number follow-up gets a new stage allowance without resetting that
-deadline. Session exit and call/battery guards can cancel the interaction as usual.
+deadline. Silence throughout an opened amount window instead accepts the
+10-second default once; an invalid spoken amount never becomes that default.
+Session exit and call/battery guards can cancel the interaction as usual.
 
 A disconnected microphone route or repeated empty reads has a bounded recovery:
 try the phone microphone, then close with a visible error if no usable audio
@@ -302,7 +313,7 @@ question and then say only the number:
 
 | Say | Result |
 | --- | --- |
-| Chit-Chat Back | Ask How many seconds?, then wait for the number |
+| Chit-Chat Back | Ask How many seconds?; use the answer, or 10 seconds after a silent answer window |
 | Chit-Chat Back 20 | Rewind 20 seconds |
 | Chit-Chat Back thirty | Rewind 30 seconds |
 | Tik-Tik Back 20 | Rewind 20 seconds |
@@ -310,7 +321,7 @@ question and then say only the number:
 | Panda Bag forty | Request the same 40-second rewind |
 | Tik-Tik Pack 40 | Request the same 40-second rewind |
 | Pan Back 20 | Rewind 20 seconds |
-| Hey Back | Ask How many seconds?, then wait for the number |
+| Hey Back | Ask How many seconds?; use the answer, or 10 seconds after a silent answer window |
 | Chit-Chat Notes, then Back 20 after the wake beep | Rewind 20 seconds |
 | Panda Notes, then Back after the wake beep, then twenty after the question | Rewind 20 seconds |
 
@@ -346,18 +357,26 @@ command window; longer phrases such as `I exist` do not count. For idle
 hands-free, keep the wake phrase, beep, then Exit sequence described above.
 
 The app holds the same input reservation through the spoken question and opens
-a window of up to 15 seconds
-after the prompt and its acoustic tail. Say the number without repeating the
-wake phrase. During ordinary listening, this accepted number stage gets one
-spoken unclear retry of its own, even if the command stage already used a retry.
-The question, answer and retry still share the original 60-second wake deadline.
-A second unclear result, silence until timeout or that absolute deadline ends
-the interaction with **Wake-up suspended**, without rewinding, followed by the
-five-second wake cooldown.
-Exit is also accepted instead of a duration, so this question never prevents
-ending hands-free by voice.
-Invalid or extra durations are rejected; Eight/8 is not a supported amount and
-cannot become a Pause action inside this duration stage.
+a window of up to 15 seconds after the prompt and its acoustic tail. Say the
+number without repeating the wake phrase. If that listening window stays silent
+until its deadline, Back uses the existing **10-second default**. During ordinary
+hands-free listening, the question, answer and any retry share the original
+60-second wake deadline, so less than 15 seconds may remain for an answer.
+
+An unclear spoken answer gets one repeat prompt of its own during ordinary
+listening, even if the command stage already used a retry. Invalid or unrecognized
+spoken amounts are not replaced with 10 seconds. A second unclear result or an
+expired retry ends the interaction with **Wake-up suspended**, followed by the
+five-second wake cooldown. Invalid or extra durations are rejected; Eight/8 is
+not a supported amount and cannot become a Pause action inside this duration
+stage. Exit cancels the pending Back without rewinding and ends hands-free.
+
+The default only applies after the amount listening window actually opens.
+It does not run if the question never reaches an open answer window, such as a
+cue watchdog cancelling before input opens. It also does not run when the user
+cancels or exits, or another operation takes ownership. It uses the same
+confirmed timed-rewind path as a spoken amount; a stale result or timeout cannot
+repeat the action.
 
 The idle local detector recognizes each exact short Back address separately
 from the normal Notes wake phrase. It retains the current utterance and waits
@@ -367,6 +386,11 @@ the middle. Only a complete addressed Back command can trigger this shortcut;
 the short family name alone is not a general wake phrase. During recording,
 use the full wake phrase, wait for the beep, then say Back and its number, or Back
 alone followed by the number after the question.
+
+For an ordinary rewind, media that was playing before the command resumes after
+the rewind; media that was already paused stays paused. This also applies to the
+silent 10-second default. During a media-linked recording, Back keeps its existing
+ending sequence: save the note, announce ended, rewind the linked item, then play.
 
 ### Requested duration and media confirmation
 
@@ -448,6 +472,12 @@ seek-only player: if its media stayed playing, success and failure cues do not
 take focus and cannot deliberately pause it for the announcement. An explicit
 Pause still cancels any older pending automatic resume.
 
+When a timed rewind temporarily pauses playing media, the command retains that
+original playing state and restores the same item after the rewind and its cue.
+An item that was already paused remains paused. Restoration checks still reject
+a changed item, a cancelled command or an interrupted operation. Recording-ending
+Back separately requests Play after the saved note's rewind succeeds.
+
 The original 32 spoken prompts, including **media note taking mode started**, Playing,
 Pause, Back, recording status, retry, battery/storage warnings and the new
 **How many seconds?** and recording-continuation prompts, target -14.01 LUFS. The existing prompts
@@ -502,10 +532,12 @@ Addressed Stop and commands already authorized by the open window remain valid.
 The beep has the same output route and watchdog/fallback behavior as normal wake
 acknowledgement. Recognition skips the cue and its short acoustic tail, then
 opens a 15-second ending-command window. Full stream resets isolate the cue and
-later windows. A real command timeout enters `SUSPENSION_CUE`, invalidates any
-pending Scrib request and clears old command audio before the suspension speech
-is scheduled. KWS, command ASR and Scrib ignore the announcement and its acoustic
-tail. Completion returns to waiting for a wake while the recording continues.
+later windows. A silent amount-window timeout accepts the 10-second default as
+a recording-ending command and invalidates late results. Other command timeouts
+enter `SUSPENSION_CUE`, invalidate any pending Scrib request and clear old command
+audio before the suspension speech is scheduled. KWS, command ASR and Scrib ignore
+the announcement and its acoustic tail. Completion returns to waiting for a wake
+while the recording continues.
 A five-second guard also releases a missing suspension-cue completion, without
 announcing again; expiry of the initial wake-beep guard stays silent. The spoken
 cue has its own 4.5-second watchdog with a short fallback tone.
@@ -613,6 +645,12 @@ microphone test. Check Stop, Pause, Play and Back 20 after the recording wake
 beep in both media-linked and standalone mode. Confirm that each note saves,
 the ended cue comes first, and only media-linked mode performs the requested
 action on the original item. Inspect the Last voice stop line afterward.
+Also test ordinary Back with playing and paused media, both with an explicit
+amount and with silence after the question. Confirm the silent case waits for
+the amount window, uses 10 seconds once and preserves the earlier playing or
+paused state. Verify that invalid spoken amounts, Exit and manual cancellation
+do not trigger that default. During recording, check that silent Back saves and
+announces ended before rewinding and playing the linked media.
 
 See [Wake-engine review](wake-engine-review.md) for engine tradeoffs and the
 remaining phone comparison procedure.

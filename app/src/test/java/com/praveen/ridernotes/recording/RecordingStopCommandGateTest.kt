@@ -289,22 +289,94 @@ class RecordingStopCommandGateTest {
         assertEquals(Phase.STOPPED, gate.phase)
     }
 
-    @Test fun missingBackAmountSuspendsWithoutEndingOrDefaultRewind() {
+    @Test fun missingBackAmountEndsRecordingWithExactlyOneDefaultRewind() {
         val gate = RecordingStopCommandGate()
         val amount = gate.requestRewindDuration("Panda Back", 100L)!!
         assertTrue(gate.finishCue(amount.generation, 1_500L, 80L))
         assertNull(gate.expire(16_579L))
-        val expired = gate.expire(16_580L) as Event.Expired
-        assertTrue(expired.announceSuspended)
+        val stopped = gate.expire(16_580L) as Event.Stop
+        assertEquals(VoiceCommand.Rewind(VoiceCommand.DEFAULT_REWIND_SECONDS), stopped.command)
+        assertEquals("Default Back amount", stopped.source)
+        assertTrue(stopped.words.contains("after silence"))
         assertFalse(gate.awaitingRewindDuration)
-        assertEquals(Phase.SUSPENSION_CUE, gate.phase)
+        assertEquals(Phase.STOPPED, gate.phase)
+        assertTrue(gate.generation > amount.generation)
+        assertNull(gate.expire(16_580L))
+        assertNull(gate.expire(30_000L))
         assertNull(gate.acceptCommand(VoiceCommand.Rewind(10), "ten", amount.generation, 16_600L))
-        assertTrue(gate.finishSuspensionCue(expired.generation, 18_000L, 80L))
-        assertEquals(Phase.WAITING_WAKE, gate.phase)
+        assertFalse(gate.finishCue(amount.generation, 18_000L, 0L))
         assertNull(gate.bareCommandGeneration(18_100L))
-        gate.close()
         assertNull(gate.requestRewindDuration("Panda Back", 18_200L))
-        assertFalse(gate.finishCue(amount.generation, 18_200L, 0L))
+        gate.close()
+        assertNull(gate.expire(30_001L))
+    }
+
+    @Test fun unclearOrLongAmountSpeechNeverBecomesADefaultRewind() {
+        for (decodedInvalidCommand in listOf(false, true)) {
+            val gate = RecordingStopCommandGate()
+            val amount = gate.requestRewindDuration("Panda Back", 100L)!!
+            assertTrue(gate.finishCue(amount.generation, 1_500L, 80L))
+            if (decodedInvalidCommand) {
+                assertNull(gate.acceptCommand(VoiceCommand.Play, "eight", amount.generation, 1_600L))
+            } else {
+                // Speech evidence precedes decoder work and remains after an
+                // unavailable, failed or overlong decoder utterance is reset.
+                gate.observeCommandSpeech(true, amount.generation, 1_600L)
+                gate.observeCommandSpeech(true, amount.generation, 5_000L)
+            }
+            gate.observeCommandSpeech(false, amount.generation, 6_000L)
+            assertNull(gate.afterAudio(false, 16_000, 7_000L))
+            val expired = gate.expire(16_580L) as Event.Expired
+            assertTrue(expired.announceSuspended)
+            assertEquals(Phase.SUSPENSION_CUE, gate.phase)
+            assertTrue(gate.finishSuspensionCue(expired.generation, 18_000L, 80L))
+
+            // A later independent Back amount gets its own silence decision.
+            val next = gate.requestRewindDuration("Panda Back", 18_100L)!!
+            assertTrue(gate.finishCue(next.generation, 19_000L, 80L))
+            assertEquals(VoiceCommand.Rewind(VoiceCommand.DEFAULT_REWIND_SECONDS),
+                (gate.expire(34_080L) as Event.Stop).command)
+        }
+    }
+
+    @Test fun amountCueTailAndStaleSpeechCannotConsumeTheSilentDefault() {
+        val gate = RecordingStopCommandGate()
+        val amount = gate.requestRewindDuration("Panda Back", 100L)!!
+        gate.observeCommandSpeech(true, amount.generation, 500L)
+        assertTrue(gate.finishCue(amount.generation, 1_500L, 80L))
+        gate.observeCommandSpeech(true, amount.generation, 1_579L)
+        gate.observeCommandSpeech(true, amount.generation - 1L, 1_600L)
+        gate.observeCommandSpeech(true, amount.generation, 16_580L)
+        assertEquals(VoiceCommand.Rewind(VoiceCommand.DEFAULT_REWIND_SECONDS),
+            (gate.expire(16_580L) as Event.Stop).command)
+    }
+
+    @Test fun uncompletedAmountCueAndClosedAmountNeverSupplyADefault() {
+        val gate = RecordingStopCommandGate()
+        val amount = gate.requestRewindDuration("Panda Back", 100L)!!
+        val watchdog = gate.expire(5_100L) as Event.Expired
+        assertFalse(watchdog.announceSuspended)
+        assertEquals(Phase.WAITING_WAKE, gate.phase)
+        assertFalse(gate.finishCue(amount.generation, 5_200L, 0L))
+        assertNull(gate.expire(30_000L))
+
+        val next = gate.requestRewindDuration("Panda Back", 30_100L)!!
+        assertTrue(gate.finishCue(next.generation, 31_000L, 80L))
+        gate.close()
+        assertNull(gate.expire(46_080L))
+    }
+
+    @Test fun explicitStopCancelsAnAmountWithoutALaterDefault() {
+        for (native in listOf(false, true)) {
+            val gate = RecordingStopCommandGate()
+            val amount = gate.requestRewindDuration("Panda Back", 100L)!!
+            assertTrue(gate.finishCue(amount.generation, 1_500L, 80L))
+            val event = if (native) gate.match(Keyword.BARE_STOP, "STOP", 1_600L)
+                else gate.acceptCommand(VoiceCommand.Stop, "stop", amount.generation, 1_600L)
+            assertEquals(VoiceCommand.Stop, (event as Event.Stop).command)
+            assertEquals(Phase.STOPPED, gate.phase)
+            assertNull(gate.expire(16_580L))
+        }
     }
 
     @Test fun nativeOrDecodedExitCancelsAPendingBackAmountWithoutBecomingASeek() {
@@ -320,6 +392,7 @@ class RecordingStopCommandGateTest {
             assertEquals(Phase.STOPPED, gate.phase)
             assertFalse(gate.awaitingRewindDuration)
             assertNull(gate.acceptCommand(VoiceCommand.Rewind(20), "twenty", amount.generation, 1_700L))
+            assertNull(gate.expire(16_580L))
         }
     }
 

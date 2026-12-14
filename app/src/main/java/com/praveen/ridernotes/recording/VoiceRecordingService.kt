@@ -492,7 +492,12 @@ class VoiceRecordingService : Service() {
             onCommandWindowExpired = { lease ->
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L &&
                     ControlOwnership.isCurrent(lease) && canHandleHandsFreeCommand()) {
-                    suspendHandsFreeCommand(capture, lease)
+                    val defaultRewind = capture.takeSilentRewindOnTimeout(lease)
+                    if (defaultRewind != null) {
+                        handsFreeCommandLease = lease
+                        HandsFreeSession.updateMessage("No duration heard · rewinding ${defaultRewind.seconds} seconds.")
+                        handleHandsFreeCommand(defaultRewind, lease)
+                    } else suspendHandsFreeCommand(capture, lease)
                 } else {
                     ControlOwnership.release(lease)
                 }
@@ -618,7 +623,8 @@ class VoiceRecordingService : Service() {
                 }
                 ControlOwnership.markActive(lease)
                 try {
-                    handsFreePlayback.perform(if (command == VoiceCommand.Stop) VoiceCommand.Pause else command, lease) { result ->
+                    val rewindTarget = if (command is VoiceCommand.Rewind) handsFreeCapture?.playbackTargetFor(lease) else null
+                    handsFreePlayback.perform(if (command == VoiceCommand.Stop) VoiceCommand.Pause else command, lease, rewindTarget) { result ->
                         if (handsFreeCommandLease == lease && ControlOwnership.isCurrent(lease)) {
                             HandsFreeSession.updateMessage(result.message)
                         }

@@ -27,6 +27,7 @@ import com.praveen.ridernotes.recording.ControlOwner
 import com.praveen.ridernotes.recording.ControlOwnership
 import com.praveen.ridernotes.recording.ControlPhase
 import com.praveen.ridernotes.recording.HandsFreeSession
+import com.praveen.ridernotes.recording.PlaybackStartConfirmation
 import com.praveen.ridernotes.recording.RecordingController
 import com.praveen.ridernotes.recording.SavedVoiceNoteRepository
 import java.util.concurrent.ConcurrentHashMap
@@ -1330,14 +1331,65 @@ object MediaControlGateway {
             )))
             return
         }
-        val request = prepareTimedRewind(app, seconds, target, owner)
-        executeTimedRewind(app, request) { result ->
+        fun complete(result: VoicePlaybackResult) {
             if (lease == null) {
                 ControlOwnership.markFinishing(owner)
                 ControlOwnership.release(owner)
             }
             onFinished(result)
         }
+        val request = prepareTimedRewind(app, seconds, target, owner)
+        executeTimedRewind(app, request) { result ->
+            if (result.status == VoicePlaybackStatus.SUCCESS &&
+                target is VoicePlaybackTarget.Available && target.wasPlaying) {
+                resumeAfterTimedRewind(app, target, owner, result, ::complete)
+            } else complete(result)
+        }
+    }
+
+    /** A foreground voice prompt can pause an item before rewind takes its position snapshot. */
+    private fun resumeAfterTimedRewind(
+        context: Context,
+        target: VoicePlaybackTarget.Available,
+        lease: ControlLease,
+        rewound: VoicePlaybackResult,
+        onFinished: (VoicePlaybackResult) -> Unit
+    ) {
+        fun complete(playback: VoicePlaybackResult) {
+            onFinished(rewound.copy(
+                status = playback.status,
+                message = "${rewound.message} · ${playback.message}",
+                diagnostic = rewound.diagnostic?.let { "$it; playback=${playback.message}" }
+            ))
+        }
+        timedRewindGuard(context, lease)?.let { complete(it); return }
+        // This verifies the same session/item and rejects a call, another player,
+        // a recording, or an expired command lease before dispatching Play.
+        val requested = resumeHandsFreeMedia(context, target, lease)
+        if (requested.status != VoicePlaybackStatus.SUCCESS) {
+            complete(requested)
+            return
+        }
+        val confirmation = PlaybackStartConfirmation(SystemClock.elapsedRealtime())
+        val check = object : Runnable {
+            override fun run() {
+                timedRewindGuard(context, lease)?.let { complete(it); return }
+                val observed = confirmedHandsFreePlayback(context, target, lease)
+                if (observed != null && observed.status != VoicePlaybackStatus.SUCCESS) {
+                    complete(observed)
+                    return
+                }
+                when (confirmation.observe(observed != null, SystemClock.elapsedRealtime())) {
+                    PlaybackStartConfirmation.Result.WAITING ->
+                        resumeHandler.postDelayed(this, TIMED_REWIND_CONFIRMATION_POLL_MS)
+                    PlaybackStartConfirmation.Result.CONFIRMED -> complete(checkNotNull(observed))
+                    PlaybackStartConfirmation.Result.TIMED_OUT -> complete(VoicePlaybackResult(
+                        VoicePlaybackStatus.FAILED, "The media app did not confirm that playback resumed after rewind."
+                    ))
+                }
+            }
+        }
+        check.run()
     }
 
     /** Read-only planning; the acknowledgement must not move this absolute destination. */

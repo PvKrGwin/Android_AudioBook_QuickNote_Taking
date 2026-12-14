@@ -47,6 +47,16 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         perform(command, lease, target = null, afterRecording = false, onFinished)
     }
 
+    /** Rewind retains the selected item and playing state from before the wake cue took focus. */
+    fun perform(
+        command: VoiceCommand,
+        lease: ControlLease,
+        target: VoicePlaybackTarget?,
+        onFinished: (VoicePlaybackResult) -> Unit
+    ) {
+        perform(command, lease, target, afterRecording = false, onFinished)
+    }
+
     /** The recording's accepted command stays bound to its original media item. */
     fun performForRecordedNote(
         command: VoiceCommand,
@@ -92,7 +102,11 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
             when (command) {
                 VoiceCommand.Pause -> acknowledgePause(hold, onFinished)
                 VoiceCommand.Play -> acknowledgePlay(hold, onFinished)
-                is VoiceCommand.Rewind -> acknowledgeRewind(hold, command.seconds, afterRecording, onFinished)
+                is VoiceCommand.Rewind -> acknowledgeRewind(
+                    hold, command.seconds,
+                    playAfterRewind = afterRecording || (hold.target as? VoicePlaybackTarget.Available)?.wasPlaying == true,
+                    onFinished
+                )
                 else -> error("Expected a playback command")
             }
         }
@@ -247,6 +261,9 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
                             message = reported.message + " · hands-free command interrupted"))
                     }
                 } else if (playAfterRewind) {
+                    // The wake cue or amount prompt may already have paused this
+                    // item, so this acknowledgement need not own a pause request.
+                    // Restore the pre-command intent explicitly and confirm Play.
                     acknowledgePlay(hold) { playing ->
                         onFinished(playing.copy(message = "${reported.message} · ${playing.message}",
                             diagnostic = reported.diagnostic))

@@ -1079,10 +1079,12 @@ class MainActivity : ComponentActivity() {
                     if (canContinueVoiceCommand(session)) handleVoiceCommand(command, session)
                 }
             },
-            onTimeout = {
+            onTimeout = { heardResponse ->
                 if (canContinueVoiceCommand(session)) {
                     if (session.awaitingRewindDuration) {
-                        completeVoiceCommand("Wake-up suspended. No rewind duration received.", VoiceCommandFeedback.Cue.WAKE_SUSPENDED)
+                        if (!heardResponse && !session.rewindAnswerAttempted) {
+                            executeVoiceCommand(VoiceCommand.Rewind(VoiceCommand.DEFAULT_REWIND_SECONDS), session)
+                        } else completeVoiceCommand("Wake-up suspended. No valid rewind duration received.", VoiceCommandFeedback.Cue.WAKE_SUSPENDED)
                     } else completeVoiceCommand("No voice command heard.")
                 }
             },
@@ -1095,6 +1097,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleVoiceCommand(command: VoiceCommand?, session: VoiceCommandSession) {
         if (command == null) {
+            if (session.awaitingRewindDuration) session.rewindAnswerAttempted = true
             val message = if (session.awaitingRewindDuration) {
                 "Say 10, 20, 30, 40, 50 or 60. You do not need to say the wake phrase again."
             } else "Command not clear. Please repeat the command again."
@@ -1163,6 +1166,7 @@ class MainActivity : ComponentActivity() {
             }
             VoiceCommand.RequestRewindDuration -> {
                 session.awaitingRewindDuration = true
+                session.rewindAnswerAttempted = false
                 session.retryAvailable = true
                 voiceCommandMessage.value = "How many seconds? Say 10, 20, 30, 40, 50 or 60."
                 playVoiceFeedback(VoiceCommandFeedback.Cue.REWIND_AMOUNT) {
@@ -2215,6 +2219,7 @@ class MainActivity : ComponentActivity() {
     ) {
         var retryAvailable = true
         var awaitingRewindDuration = false
+        var rewindAnswerAttempted = false
     }
 
     private data class CloudResolutionFailure(
