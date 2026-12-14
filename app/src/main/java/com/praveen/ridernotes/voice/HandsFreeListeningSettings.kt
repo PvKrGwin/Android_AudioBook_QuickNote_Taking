@@ -49,6 +49,7 @@ import com.praveen.ridernotes.appearance.TactileTextButton
 import com.praveen.ridernotes.appearance.adaptiveStatusColor
 import com.praveen.ridernotes.recording.HandsFreeBluetoothSignalPolicy
 import com.praveen.ridernotes.recording.HandsFreeControllerSignalPolicy
+import com.praveen.ridernotes.recording.HandsFreePocketPolicy
 import com.praveen.ridernotes.recording.HandsFreeSession
 import com.praveen.ridernotes.recording.HandsFreeSuspensionReason
 import com.praveen.ridernotes.recording.ControlOwner
@@ -179,6 +180,7 @@ internal fun HandsFreeListeningSettings(
             if (showCommands) HandsFreeCommandList()
             if (showSettings) {
                 Text("Settings", fontWeight = FontWeight.SemiBold)
+                Text("Changes apply the next time you start listening.", style = MaterialTheme.typography.bodySmall)
                 ToggleChoice("Pause when Bluetooth signal is weak", options.pauseForWeakBluetooth) { enabled ->
                     bluetoothPermissionMessage = null
                     if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -191,12 +193,16 @@ internal fun HandsFreeListeningSettings(
                 }
                 Text("Bluetooth headphones on Android 13+: pauses listening below ${HandsFreeControllerSignalPolicy.WEAK_RAW_THRESHOLD} for more than ${HandsFreeControllerSignalPolicy.WEAK_DURATION_MS / 1_000} seconds; resumes at ${HandsFreeControllerSignalPolicy.RECOVER_RAW_THRESHOLD} or above for ${HandsFreeControllerSignalPolicy.RECOVER_DURATION_MS / 1_000} seconds. Applies automatically to the selected Classic Bluetooth headphones. Media pauses briefly for announcements, then resumes.",
                     style = MaterialTheme.typography.bodySmall)
+                Text("Signal readings are checked only while hands-free is active and Bluetooth audio is connected. Returning from a temporary signal suspension is part of the same hands-free session.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text("Signal readings are not a distance in metres. BLE audio uses its own dBm scale: ${HandsFreeBluetoothSignalPolicy.WEAK_DBM} to pause, ${HandsFreeBluetoothSignalPolicy.RECOVER_DBM} to resume (${HandsFreeBluetoothSignalPolicy.REQUIRED_SAMPLES} fresh readings).",
                     style = MaterialTheme.typography.bodySmall)
                 ToggleChoice("Handle hands-free when the phone is in a pocket", options.exitInPocket) { enabled ->
                     options = options.copy(exitInPocket = enabled)
                     WakeListeningPreferences.write(context, options)
                 }
+                Text("Pocket detection requires screen off, proximity near and light below ${HandsFreePocketPolicy.DARK_LUX.toInt()} lux for 2.5 seconds. Light above ${HandsFreePocketPolicy.BRIGHT_LUX.toInt()} lux, proximity far or screen on clears it after 1 second. Between ${HandsFreePocketPolicy.DARK_LUX.toInt()} and ${HandsFreePocketPolicy.BRIGHT_LUX.toInt()} lux, the confirmed state is held. Current sensor readings appear under Show diagnostics while listening.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text("Screen off: a usable Bluetooth headset and more than 3 seconds without media allow standalone notes through the headset mic. Otherwise, pocket detection ends listening.",
                     style = MaterialTheme.typography.bodySmall)
                 ToggleChoice("Noise and echo reduction (phone speaker)", options.echoCancelled) {

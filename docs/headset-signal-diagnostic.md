@@ -1,4 +1,4 @@
-# Headphone signal diagnostic and common warning rule
+# Headphone signal guard, spoken status, and pocket detection
 
 This diagnostic tests whether this phone can return fresh signal responses for a
 headphone connection that Android already knows is connected. It is an experiment
@@ -8,8 +8,8 @@ on `milestone-17.1-headset-signal-diagnostic`, based on working commit
 The optional automatic warning now uses the controller-query method for confirmed
 Classic Bluetooth audio routes, across headphone brands and addresses. There is
 no per-device registration or binding. Explicit BLE audio routes retain the BLE
-method and dBm thresholds. Pocket behavior, wake words,
-recording, and media-control logic are unchanged. Diagnostic samples themselves
+method and dBm thresholds. Pocket detection combines proximity and light with
+timed entry/exit; its existing Bluetooth listening pipeline still applies. Diagnostic samples themselves
 never enter the live hands-free policy; a separate reader obtains fresh samples
 when listening starts.
 
@@ -81,7 +81,17 @@ different headset starts with new evidence; addresses are used only to establish
 identity and reject stale callbacks. The route's audio type selects Classic/raw
 or BLE/dBm, without guessing from a device name or numeric reading. Unknown or
 disconnected routing cannot silently switch raw readings into the LE policy.
-Turning the optional weak-signal setting off disables monitoring.
+The optional weak-signal setting is read when a hands-free session starts.
+Restart listening after changing session settings.
+
+Automatic RSSI reads require both a live hands-free session and a confirmed
+connected Bluetooth audio route. Stopping hands-free releases the reader. A
+confirmed headset disconnect or switch to phone audio also closes the reader;
+the active hands-free session keeps only passive route checks to detect a return.
+An unknown route pauses signal requests. Temporary weak-signal suspension is part
+of the same live hands-free session, so monitoring continues for recovery while
+Bluetooth audio remains connected. The separately requested 15-second diagnostic
+is a manual test and never runs automatically.
 
 These are provisional common raw thresholds, not a calibrated distance. AeroFit
 Pro is the headset tested on the user's phone so far; support on other earphones
@@ -98,6 +108,55 @@ not establish return/recovery behavior or an exact distance. A policy test uses
 explicitly synthetic one-second spacing for that sequence; it confirms the strict
 away rule only on its final sample. The recovery threshold is an initial setting
 to verify on the phone.
+
+## Clearer spoken announcements
+
+Version `0.2.1-milestone17.1-bt-guard2` selects the highest reported quality among
+installed offline English voices, preferring the default/locale and lower latency
+when quality is tied. Speech rate is 1.05 and pitch is 1.02, keeping delivery close
+to natural speech with slightly brisker articulation. These are engine requests;
+the audible result still depends on the installed voice.
+
+Each utterance uses its own generated audio session and requests a modest
+200-millibel (+2 dB) loudness effect. If that effect is unsupported, speech uses
+ordinary full per-utterance volume. The effect is released on completion, stop,
+cancel, error, and timeout before media restoration. No shared stream volume is
+changed. Existing call checks and pause/announce/restore behavior apply.
+
+## Pocket sensitivity and timers
+
+With **Handle hands-free when the phone is in a pocket** enabled, the active
+hands-free session listens to both the proximity and ambient-light sensors.
+
+| Condition | Pocket decision |
+| --- | --- |
+| Screen off, proximity NEAR, and light **strictly below 3 lux** | Enter after the condition lasts **2.5 seconds**. |
+| Light **strictly above 4 lux**, proximity FAR, or screen on | Leave after a clear condition lasts **1 second**. |
+| Screen off, NEAR, and light between **3 and 4 lux inclusive** | Hold the confirmed state and cancel an unfinished transition timer. |
+| Missing or invalid sensor evidence, without another explicit clear condition | Wait, cancel the pending timer, and retain the confirmed state. |
+
+Both usable sensors are required for pocket entry. A blocked proximity sensor
+alone does not establish a pocket. Valid on-change readings remain valid until
+replaced or the session stops; an unchanged sensor does not have to send a
+continuous stream. Pre-registration, duplicate, out-of-order, and future sensor
+events cannot be used as fresh changes.
+
+**Show diagnostics → Last Bluetooth / pocket status** includes NEAR/FAR, the
+reported proximity value and sensor maximum, light in lux, and screen state. The
+proximity value is labelled as a sensor report because some phones expose only
+near/far states rather than a precise distance in centimetres.
+
+A lit car holder with light above 4 lux clears pocket detection after the exit
+timer, even if proximity remains NEAR. A dark closed compartment that reports
+NEAR and below 3 lux can still look like a pocket to these sensors. Compare the
+diagnostic readings in the actual holder and pocket; the light threshold cannot
+establish a physical gap or identify the type of enclosure.
+
+The existing pocket pipeline still requires a usable Bluetooth microphone and
+more than 3 seconds without media for standalone listening. Entering a confirmed
+pocket with media active or without a usable headset ends hands-free according
+to that existing policy. Clearing pocket detection cannot restart a session that
+already ended; start listening manually afterward.
 
 ### Android Studio terminal
 
@@ -179,3 +238,8 @@ identity changes.
 - [Android 13 GATT API](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/refs/heads/android13-release/system/stack/gatt/gatt_api.cc): background BR/EDR connection rejection.
 - [Android 13 ACL implementation](https://android.googlesource.com/platform/packages/modules/Bluetooth/+/refs/heads/android13-release/system/stack/acl/btm_acl.cc): transport selection in `BTM_ReadRSSI`.
 - [Bluetooth Core 5.4, Vol 4 Part E §7.5.4](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html): connected BR/EDR and LE RSSI semantics.
+- [Android position sensors](https://developer.android.com/develop/sensors-and-location/sensors/sensors_position): proximity may report distance or only near/far.
+- [Android environment sensors](https://developer.android.com/develop/sensors-and-location/sensors/sensors_environment): ambient light is reported in lux.
+- [Android TTS Voice](https://developer.android.com/reference/android/speech/tts/Voice): reported voice quality, latency, and network requirements.
+- [Android TTS Engine](https://developer.android.com/reference/android/speech/tts/TextToSpeech.Engine): installed voice features, per-utterance volume and audio session identifiers for effects.
+- [Android LoudnessEnhancer](https://developer.android.com/reference/android/media/audiofx/LoudnessEnhancer): audio-session effect and target gain in millibels.

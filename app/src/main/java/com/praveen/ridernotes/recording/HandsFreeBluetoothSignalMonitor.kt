@@ -223,10 +223,18 @@ internal class HandsFreeBluetoothSignalMonitor(
         samplingAddress = address.takeIf { selectedSource != null }
         samplingTransport = if (samplingAddress == null) HandsFreeBluetoothRoutePolicy.Transport.UNKNOWN
             else selected.transport
-        if (gattAddress?.let {
-                !HandsFreeBluetoothRoutePolicy.retainProbe(it, address, present) ||
-                    (address != null && selectedSource != null && gattSource != selectedSource)
-            } == true) {
+        val previousProbeAddress = gattAddress
+        if (previousProbeAddress != null &&
+            (!HandsFreeBluetoothRoutePolicy.retainProbe(previousProbeAddress, selected, present) ||
+                (address != null && selectedSource != null && gattSource != selectedSource))) {
+            // A confirmed route change deliberately stops probing even if the headset
+            // remains paired/connected. A previously working reader may reopen once
+            // when selected again; failures and unknown routing grant no extra attempts.
+            if (gatt != null && present?.hasAddress(previousProbeAddress) == true &&
+                (selected.route == HandsFreeBluetoothRoutePolicy.Route.NON_BLUETOOTH ||
+                    (address != null && selectedSource != null))) {
+                budget.releasedForRouteChange(previousProbeAddress)
+            }
             closeGatt()
             if (!stillCurrent(token)) return
         }
@@ -262,7 +270,7 @@ internal class HandsFreeBluetoothSignalMonitor(
         publishSelected(token, address)
         if (!allowRequest || !isSession(token)) return
         if (gatt == null) connect(token, address, selectedSource)
-        else if (gattSource == Source.CONTROLLER_RAW || gattConnected) requestRssi(token)
+        else if (gattSource == Source.CONTROLLER_RAW || gattConnected) requestRssi(token, recheckRoute = false)
     }
 
     @Suppress("DEPRECATION")
@@ -388,14 +396,20 @@ internal class HandsFreeBluetoothSignalMonitor(
         }
     }
 
-    private fun requestRssi(token: Long) {
+    private fun requestRssi(token: Long, recheckRoute: Boolean = true) {
+        if (!isSession(token) || readPending) return
+        // Opening/registration may have blocked since the last route check. Refresh
+        // before its first read; ordinary polling already confirmed the route above.
+        if (recheckRoute) refresh(token, allowRequest = false)
         val client = gatt ?: return
         val address = gattAddress ?: return
         val source = gattSource
         if (!isSession(token) || readPending || samplingAddress != address ||
             (source == Source.LE_DBM && !gattConnected)) return
         if (source != sourceFor(samplingTransport)) return
-        if (!hasBluetoothPermission()) {
+        val permitted = hasBluetoothPermission()
+        if (!stillCurrent(token)) return
+        if (!permitted) {
             fail(token, "Nearby devices permission is needed to read the Bluetooth signal.")
             return
         }
@@ -547,6 +561,7 @@ internal class HandsFreeBluetoothSignalMonitor(
     }
 
     private fun pollInterval(): Long = when {
+        samplingAddress == null || gatt == null -> IDLE_ROUTE_REFRESH_MS
         gattSource == Source.CONTROLLER_RAW && gatt != null && !hasAcceptedRead -> REGISTRATION_RETRY_MS
         trackedSource == Source.CONTROLLER_RAW -> RAW_SAMPLE_INTERVAL_MS
         else -> LE_SAMPLE_INTERVAL_MS
@@ -587,6 +602,7 @@ internal class HandsFreeBluetoothSignalMonitor(
     }
 
     private companion object {
+        const val IDLE_ROUTE_REFRESH_MS = 5_000L
         const val LE_SAMPLE_INTERVAL_MS = 5_000L
         const val RAW_SAMPLE_INTERVAL_MS = 1_000L
         const val RAW_FRESHNESS_MS = 2_500L

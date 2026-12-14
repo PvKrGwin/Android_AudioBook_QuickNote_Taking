@@ -96,9 +96,10 @@ internal object HandsFreeBluetoothRoutePolicy {
         return selected
     }
 
-    /** Keep one existing client through route changes without creating another connection attempt. */
-    fun retainProbe(address: String, selectedAddress: String?, present: Presence?): Boolean =
-        present?.hasAddress(address) != false && (selectedAddress == null || selectedAddress == address)
+    /** Unknown routing pauses reads; a confirmed phone route or disconnect releases the client. */
+    fun retainProbe(address: String, selected: Selection, present: Presence?): Boolean =
+        selected.route != Route.NON_BLUETOOTH && present?.hasAddress(address) != false &&
+            (selected.address == null || selected.address == address)
 
     fun normalizeAddress(value: String): String? = value.trim().uppercase(Locale.ROOT).takeIf {
         addressPattern.matches(it) && it != "00:00:00:00:00:00" && it != "02:00:00:00:00:00"
@@ -130,7 +131,8 @@ internal object HandsFreeBluetoothRoutePolicy {
 /**
  * One probe per actual audio-device presence epoch. Failed, never-supported devices get
  * at most two attempts per monitor lifetime. A device that has supplied a valid reading
- * may be probed again after a real disappearance/reappearance, without retrying in a loop.
+ * may be probed again after a real disappearance/reappearance or a deliberate release
+ * for a confirmed route change, without retrying in a loop.
  */
 internal class HandsFreeBluetoothProbeBudget {
     private data class Device(
@@ -168,6 +170,13 @@ internal class HandsFreeBluetoothProbeBudget {
 
     fun markSuccessful(address: String) {
         devices[address]?.succeeded = true
+    }
+
+    /** Called only when a live reader is closed for a confirmed switch away from its route. */
+    fun releasedForRouteChange(address: String) {
+        devices[address]?.let { state ->
+            if (state.present && state.succeeded) state.eligible = true
+        }
     }
 
     fun exhausted(address: String): Boolean = devices[address]?.let {
