@@ -149,7 +149,7 @@ internal class HandsFreeCommandCapture(
             if (expiredLease != null) {
                 onCommandWindowExpired(expiredLease)
             } else if (endWindow(expectedGeneration = generation) && !paused.get() && !closed.get()) {
-                onWakeStatus("Waiting for Chit-Chat Notes, Tik-Tik Notes, Panda Notes or Hey Notes.")
+                onWakeStatus("Waiting for Chit-Chat Notes, Tik-Tik Notes, Panda Notes, Hey Notes or Rider Notes.")
             }
         }.also { main.postDelayed(it, (commandUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) }
     }
@@ -673,7 +673,7 @@ internal class HandsFreeCommandCapture(
                     if (cooldownObserved) {
                         cooldownObserved = false
                         postIfOpen { if (!paused.get() && commandUntil == 0L)
-                            onWakeStatus("Waiting for Chit-Chat Notes, Tik-Tik Notes, Panda Notes or Hey Notes.") }
+                            onWakeStatus("Waiting for Chit-Chat Notes, Tik-Tik Notes, Panda Notes, Hey Notes or Rider Notes.") }
                     }
                     inlineBackAudio.accept(samples, count)
                     if (active.accept(samples, count)) {

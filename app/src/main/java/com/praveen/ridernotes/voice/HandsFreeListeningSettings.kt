@@ -86,10 +86,12 @@ internal fun HandsFreeListeningSettings(
                 }
                 Text(
                     "Start before locking the phone. The connected Bluetooth headset mic is preferred; otherwise the phone mic checks for commands on this device. " +
-                        "Say any wake phrase below, wait for the beep to finish, then promptly say “Record”. Finish the command within the 15-second listening window."
+                        "Say any wake phrase below, wait for the beep to finish, then promptly say “Record” or “Take notes”. Finish the command within the 15-second listening window."
                 )
-                Text("Chit-Chat Notes · Tik-Tik Notes · Panda Notes · Hey Notes", fontWeight = FontWeight.SemiBold)
-                Text("Notes, Nodes and Nuts work with each phrase. Panda also accepts Ponda, Pound and Pan; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
+                Text(VoiceWakeAddress.entries.joinToString(" · ") { it.displayName }, fontWeight = FontWeight.SemiBold)
+                Text("Notes, Nodes, Nuts, Nots, Note and Nudes work with each phrase. Panda also accepts Ponda, Pound and Pan; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings. Rider also accepts Writer, Write at, Right at, Right or and Write or.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("For example, say “Rider Notes”, wait for the beep, then “Take notes”. Take, Talk, Cake, Bake, Make, Wake, Lake or Rate followed by any of the six Notes words means Record. These phrases work after an accepted wake or in a full addressed command; on their own they do not wake idle listening or end a recording.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("After the beep, Play also accepts Start, Star, Resume, Presume, Continue, Clay, Pray or Prey. These commands resume available paused media from where the player paused it; they do not restart the item. Pause also accepts Wait, Weight, Way, Eight, Ate, Bus, Bose, Boss, Browse or Puss. An unclear ordinary command gets one repeat prompt; say just the command again within the next 15-second window.",
                     style = MaterialTheme.typography.bodySmall)
@@ -111,7 +113,7 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("During ordinary listening, an unclear number gets one repeat prompt. An unclear or invalid spoken amount is not replaced with 10 seconds; another unclear answer or an expired retry suspends the command. The question and answer still share the original 60-second wake limit, so less than 15 seconds may remain. Say Exit instead of a number to cancel Back and end hands-free.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("You can also say “Panda Back 20” or, after the wake beep, “Back 20” as one phrase. The shortcut works with Chit-Chat, Tik-Tik and Hey too. The word “seconds” is optional.",
+                Text("You can also say “Panda Back 20” or, after the wake beep, “Back 20” as one phrase. The shortcut works with Chit-Chat, Tik-Tik, Hey and Rider too. The word “seconds” is optional.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("To finish a voice recording, say your wake phrase, wait for the beep to finish, then say Stop, End, Pause, Play, Volume up/down, Sound up/down or Back with an optional number. Speak promptly and finish within the 15-second window. “Pan Notes End” also works as one phrase.",
                     style = MaterialTheme.typography.bodySmall)

@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.recording
 
 import com.praveen.ridernotes.recording.RecordingStopCommandGate.Keyword
+import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.VoiceWakeAddress
 import org.junit.Assert.*
 import org.junit.Test
@@ -48,6 +49,37 @@ class VoiceStopDetectorKeywordTest {
             assertEquals(RecordingStopCommandGate.Event.Stop(words), gate.match(addressedStop, words, 100L))
             assertEquals(RecordingStopCommandGate.Phase.STOPPED, gate.phase)
             assertNull(gate.match(addressedStop, words, 101L))
+        }
+    }
+
+    @Test fun nudesWakeArmsTheSameRecordingGateForEverySpokenName() {
+        for (address in VoiceWakeAddress.entries) for (name in address.spokenNames) {
+            val words = "$name nudes"
+            val gate = RecordingStopCommandGate()
+            val wake = gate.match(recordingKeyword(address.wakeKeyword)!!, words, 100L)
+                as RecordingStopCommandGate.Event.WakeDetected
+            assertEquals(words, wake.words)
+            assertEquals(RecordingStopCommandGate.Phase.WAITING_CUE, gate.phase)
+            assertNull(gate.match(recordingKeyword(address.wakeKeyword)!!, words, 101L))
+            assertEquals(wake.generation, gate.generation)
+        }
+    }
+
+    @Test fun riderAddressedStopAndExitPreserveIntentAcrossNotesVariants() {
+        assertEquals(Keyword.WAKE, recordingKeyword("rider_wake"))
+        assertNull(recordingKeyword("rider_back"))
+        for (name in VoiceWakeAddress.RIDER.spokenNames) for (note in VoiceWakeAddress.noteVariants) {
+            for (ending in listOf("stop", "end", "top")) {
+                val words = "$name $note $ending"
+                val gate = RecordingStopCommandGate()
+                assertEquals(RecordingStopCommandGate.Event.Stop(words),
+                    gate.match(recordingKeyword("rider_notes_stop")!!, words, 100L))
+                assertEquals(RecordingStopCommandGate.Phase.STOPPED, gate.phase)
+            }
+            val words = "$name $note exit"
+            val gate = RecordingStopCommandGate()
+            assertEquals(RecordingStopCommandGate.Event.Stop(words, VoiceCommand.ExitHandsFree),
+                gate.match(recordingKeyword("rider_notes_exit")!!, words, 100L))
         }
     }
 }

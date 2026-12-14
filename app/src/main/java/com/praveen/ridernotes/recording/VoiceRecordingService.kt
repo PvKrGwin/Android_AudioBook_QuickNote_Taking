@@ -505,7 +505,7 @@ class VoiceRecordingService : Service() {
             onReady = {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
                     if (ControlOwnership.snapshot.lease == null) {
-                        HandsFreeSession.updateMessage("Say Chit-Chat Notes, Tik-Tik Notes, Panda Notes or Hey Notes.")
+                        HandsFreeSession.updateMessage("Say Chit-Chat Notes, Tik-Tik Notes, Panda Notes, Hey Notes or Rider Notes.")
                         updateNotification("Hands-free · say your wake phrase")
                         if (handsFreeReminderPending && capture.pauseForAnnouncement()) announceHandsFreeReminder(capture)
                     } else reconcileControlOwnership()

@@ -32,7 +32,7 @@ revision. Owners are BLUETOOTH, HANDS_FREE and MANUAL; no lease means idle.
 Each enabled loop has its own derived state: READY, OWNED or SUSPENDED. A disabled
 loop is OFF. Passive wake listening does not reserve the operation indefinitely.
 The first matched Bluetooth button DOWN reserves INPUT before any button cue or
-800 ms gesture classification. An accepted voice wake or Chit-Chat Back shortcut
+800 ms gesture classification. An accepted voice wake or supported short-Back shortcut
 reserves INPUT before its cue, audio focus or command decoding. A foreground
 voice-listening session also owns its bounded command window.
 
@@ -248,8 +248,19 @@ retain the existing pause-after-save behavior for media-linked recordings.
 The keyword detector, local command decoder, Scrib fallback and recorder failure
 callback also check the captured recording identity.
 
-The wake families (including Pan as a Panda pronunciation), recording-ending
-window, phonetic Pause aliases and Back [number] shortcut use the command
+The five active wake families are Chit-Chat, Tik-Tik, Panda, Hey and Rider. Every
+family accepts Notes, Nodes, Nuts, Nots, Note or Nudes. Rider includes Writer,
+Write at, Right at, Right or and Write or; Pan remains a Panda pronunciation.
+The family-derived keyword labels share the same ownership and wake gates.
+
+Take, Talk, Cake, Bake, Make, Wake, Lake or Rate followed by one of the six Notes
+words maps to Record only after an accepted wake or as a complete addressed
+command in an authorized input session. The exact phrase must retain both the
+verb and note word. These phrases do not add ambient wake paths, use a short
+Back address to authorize Record, end an active recording, or escape a pending
+duration or continuation answer stage. RecordStandalone keeps its separate intent.
+
+The wake families, recording-ending window, phonetic Pause aliases and Back [number] shortcut use the command
 behavior in [the voice guide](hands-free-voice.md).
 Ownership is decided by the control source, not by the recognized spelling,
 recording file format or microphone device.

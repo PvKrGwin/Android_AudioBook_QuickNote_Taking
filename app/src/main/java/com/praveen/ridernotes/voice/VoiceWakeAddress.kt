@@ -13,7 +13,8 @@ internal enum class VoiceWakeAddress(
         listOf("tik", "tick", "tic").flatMap { second -> listOf("$first $second", "$first$second") }
     }),
     PANDA("panda", "Panda", listOf("panda", "ponda", "pound", "pan")),
-    HEY("hey", "Hey", listOf("hey"));
+    HEY("hey", "Hey", listOf("hey")),
+    RIDER("rider", "Rider", listOf("rider", "writer", "write at", "right at", "right or", "write or"));
 
     val wakeKeyword: String get() = "${keywordStem}_wake"
     val backKeyword: String get() = "${keywordStem}_back"
@@ -25,7 +26,7 @@ internal enum class VoiceWakeAddress(
         /** Only the recording wake gate may authorize this native command-window label. */
         const val RECORDING_STOP_COMMAND_KEYWORD = "recording_stop_command"
         const val RECORDING_EXIT_COMMAND_KEYWORD = "recording_exit_command"
-        val noteVariants = listOf("notes", "nodes", "nuts", "nots", "note")
+        val noteVariants = listOf("notes", "nodes", "nuts", "nots", "note", "nudes")
         internal val addressedPrefixes by lazy {
             values().flatMap { address ->
                 address.spokenNames.flatMap { name -> noteVariants.map { "$name $it " } }

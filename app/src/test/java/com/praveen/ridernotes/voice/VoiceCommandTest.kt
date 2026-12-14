@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.voice
 
+import com.praveen.ridernotes.recording.RecordingContinuationReply
+import com.praveen.ridernotes.recording.parseRecordingContinuationReply
 import com.praveen.ridernotes.recording.recordingEndCommandFromTranscript
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -21,8 +23,9 @@ class VoiceCommandTest {
             "bag forty" to VoiceCommand.Rewind(40), "pack thirsty" to VoiceCommand.Rewind(30),
             "back 20" to VoiceCommand.Rewind(20), "rewind forty seconds" to VoiceCommand.Rewind(40)
         )
-        for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TikTik", "Panda", "Ponda", "Pound", "Pan", "Hey")) {
-            for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
+        for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TikTik", "Panda", "Ponda", "Pound", "Pan", "Hey",
+            "Rider", "Writer", "Write at", "Right at", "Right or", "Write or")) {
+            for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note", "Nudes")) {
                 for ((words, command) in commands) {
                     val phrase = "$name $note, $words!"
                     assertEquals(phrase, command, VoiceCommand.parse(phrase))
@@ -30,6 +33,69 @@ class VoiceCommandTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun recordAlternativesSupportEveryRequestedVerbAndNotesVariantAfterWake() {
+        val verbs = listOf("Take", "Talk", "Cake", "Bake", "Make", "Wake", "Lake", "Rate")
+        val notes = listOf("Notes", "Nodes", "Nuts", "Nots", "Note", "Nudes")
+        for (verb in verbs) for (note in notes) {
+            val words = "$verb $note"
+            assertNull(words, VoiceCommand.parse(words))
+            assertNull(words, VoiceCommand.parseShortBack(words))
+            assertEquals(words, VoiceCommand.Record, VoiceCommand.parseAfterWake(" ${words.uppercase()}! "))
+            assertNull(words, VoiceCommand.parseRewindDuration(words))
+            // These aliases start the existing Record action; they never finish
+            // or recursively start a note inside an active recording command window.
+            assertNull(words, recordingEndCommandFromTranscript(words, 4L, 4L))
+            assertNull(words, recordingEndCommandFromTranscript(words, 4L, 4L, awaitingRewindDuration = true))
+            assertEquals(words, RecordingContinuationReply.UNCLEAR, parseRecordingContinuationReply(words))
+            for (family in VoiceWakeAddress.entries) for (name in family.spokenNames) for (wakeNote in notes) {
+                val addressed = "$name $wakeNote, $words!"
+                assertEquals(addressed, VoiceCommand.Record, VoiceCommand.parse(addressed))
+                assertEquals(addressed, VoiceCommand.Record, VoiceCommand.parseAfterWake(addressed))
+                assertNull(addressed, VoiceCommand.parseRewindDuration(addressed))
+                assertNull(addressed, recordingEndCommandFromTranscript(addressed, 4L, 4L))
+                assertEquals(addressed, RecordingContinuationReply.UNCLEAR,
+                    parseRecordingContinuationReply(addressed))
+            }
+        }
+        for (verb in verbs) {
+            assertNull(verb, VoiceCommand.parseAfterWake(verb))
+            assertNull(verb, VoiceCommand.parse("Rider Notes $verb"))
+        }
+    }
+
+    @Test
+    fun riderShortFormsRemainBackOnlyAndNewRecordAliasesRequireWholeWords() {
+        for (name in listOf("Rider", "Writer", "Write at", "Right at", "Right or", "Write or")) {
+            for (verb in listOf("Back", "Bag", "Pack")) {
+                assertEquals(VoiceCommand.RequestRewindDuration, VoiceCommand.parseShortBack("$name $verb"))
+                assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parse("$name $verb twenty"))
+                assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parse("$name Nudes $verb twenty"))
+            }
+            for (command in listOf("Record", "Take Notes", "Wake Nudes", "Play", "Start", "Stop", "Top", "Exit")) {
+                assertNull("$name $command", VoiceCommand.parseAfterWake("$name $command"))
+            }
+            assertNull(name, VoiceCommand.parseAfterWake("$name Nudes"))
+        }
+        for (words in listOf("take", "talk", "cake", "bake", "make", "wake", "lake", "rate",
+            "taking notes", "talking notes", "cake notesbook", "bake noted", "make notebooks",
+            "wake up", "lake note book", "rate notes ten", "take a note", "take standalone notes",
+            "take notes and play", "talk nodes please", "do not make notes", "don't wake nudes",
+            "I said take notes", "notes take", "takenotes", "make nudes tomorrow")) {
+            assertNull(words, VoiceCommand.parseAfterWake(words))
+            assertNull(words, VoiceCommand.parse("Rider Nudes $words"))
+            assertNull(words, VoiceCommand.parseRewindDuration(words))
+        }
+        for (phrase in listOf("Riderly Notes Take Notes", "WriterNotes Record", "Write Notes Record",
+            "Right Notes Record", "Write at Notesbook Record", "Please Rider Notes Take Notes",
+            "I said Right or Nudes Record", "Rider NudesRecord", "Take Notes Rider Notes")) {
+            assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+            assertNull(phrase, VoiceCommand.parse(phrase))
+        }
+        assertEquals(VoiceCommand.Record, VoiceCommand.parseAfterWake("Record"))
+        assertEquals(VoiceCommand.RecordStandalone, VoiceCommand.parseAfterWake("Record a standalone note"))
     }
 
     @Test
@@ -565,7 +631,7 @@ class VoiceCommandTest {
             "Please Chit-Chat Back 20", "I said Chit-Chat Back", "Chit-Chat Back and stop",
             "Chit-Chat Back 20 then play", "Chit-Chat Background 20", "Chit-Chat Backward 20",
             "ChitChatBack 20", "Chit-Chat Back20", "Chit Back 20", "Chat Back 20",
-            "Ganesha Back 20", "Rider Notes Back 20", "Hey Jarvis Back 20", "Notes Back 20",
+            "Ganesha Back 20", "Rider Notesbook Back 20", "Hey Jarvis Back 20", "Notes Back 20",
             "Back 20 please", "go Back 20", "", "unrelated speech"
         ).forEach { phrase ->
             assertNull(phrase, VoiceCommand.parse(phrase))
@@ -617,7 +683,7 @@ class VoiceCommandTest {
 
     @Test
     fun rejectsPreviousWakeNamesInBothParsingModes() {
-        for (prefix in listOf("Ganesha Notes", "Ganesh Nots", "Ganesha Nuts", "Rider Notes", "Hey Jarvis")) {
+        for (prefix in listOf("Ganesha Notes", "Ganesh Nots", "Ganesha Nuts", "Rider Notesbook", "Hey Jarvis")) {
             for (command in listOf("record", "pause", "play", "stop", "exit", "rewind 20 seconds")) {
                 val phrase = "$prefix $command"
                 assertNull(phrase, VoiceCommand.parse(phrase))

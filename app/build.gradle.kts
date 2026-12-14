@@ -133,8 +133,10 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             "TICTIK" to "▁T IC TI K", "TICTICK" to "▁T IC TIC K", "TICTIC" to "▁T IC TIC",
             "PANDA" to "▁PA ND A", "PONDA" to "▁PO ND A", "POUND" to "▁PO UN D", "PAN" to "▁PA N",
             "HEY" to "▁HE Y",
+            "RIDER" to "▁RI DER", "WRITER" to "▁W RI TER", "WRITE" to "▁W RI TE",
+            "RIGHT" to "▁RIGHT", "AT" to "▁AT", "OR" to "▁OR",
             "NOTES" to "▁NOT ES", "NODES" to "▁NO DE S", "NOTS" to "▁NOT S",
-            "NUTS" to "▁ N U T S", "NOTE" to "▁NOT E",
+            "NUTS" to "▁ N U T S", "NOTE" to "▁NOT E", "NUDES" to "▁ N U DE S",
             "RECORD" to "▁RE C OR D", "RECORDING" to "▁RE C OR D ING",
             "STOP" to "▁ST O P", "TOP" to "▁TO P", "END" to "▁EN D", "EXIT" to "▁EX IT", "PAUSE" to "▁PA U SE",
             "BUS" to "▁BU S", "BOSE" to "▁BO SE", "BOSS" to "▁BO S S",
@@ -179,18 +181,24 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                 tikSyllables.flatMap { second -> listOf(listOf(first, second), listOf(first + second)) }
             }),
             WakeFamily("panda", listOf(listOf("PANDA"), listOf("PONDA"), listOf("POUND"), listOf("PAN"))),
-            WakeFamily("hey", listOf(listOf("HEY")))
+            WakeFamily("hey", listOf(listOf("HEY"))),
+            WakeFamily("rider", listOf(listOf("RIDER"), listOf("WRITER"), listOf("WRITE", "AT"),
+                listOf("RIGHT", "AT"), listOf("RIGHT", "OR"), listOf("WRITE", "OR")))
         )
-        val noteVariants = listOf("NOTES", "NODES", "NUTS", "NOTS", "NOTE")
+        val noteVariants = listOf("NOTES", "NODES", "NUTS", "NOTS", "NOTE", "NUDES")
         val familyPrefixes = linkedMapOf<String, List<String>>()
         val familyShortPrefixes = linkedMapOf<String, List<String>>()
         for (family in families) {
+            val canonicalNames = family.nameVariants.map { words ->
+                words.joinToString(" ") { canonical.getValue(it) }
+            }.toSet()
             val shortPrefixes = linkedSetOf<String>()
             for (nameWords in family.nameVariants) {
                 // Natural tick/tic spellings get their canonical path only, keeping
                 // the graph bounded while primary names retain pronunciation alternatives.
-                val limit = if (family.stem == "tik_tik" &&
-                    nameWords != listOf("TIK", "TIK") && nameWords != listOf("TIKTIK")) 1 else 2
+                // Rider's six spellings also use one verified path per word.
+                val limit = if (family.stem == "rider" || (family.stem == "tik_tik" &&
+                    nameWords != listOf("TIK", "TIK") && nameWords != listOf("TIKTIK"))) 1 else 2
                 var namePaths = listOf("")
                 for (word in nameWords) {
                     namePaths = namePaths.flatMap { prefix ->
@@ -203,7 +211,11 @@ abstract class ExtractKeywordAssets : DefaultTask() {
             }
             val prefixes = linkedSetOf<String>()
             for (namePath in shortPrefixes) for (note in noteVariants) {
-                val notePaths = encodings(note, if (note == "NOTES" || note == "NODES") 2 else 1)
+                // Preserve every existing path. New Nudes combinations use only
+                // canonical names; Rider uses canonical Notes suffixes as well.
+                if (note == "NUDES" && namePath !in canonicalNames) continue
+                val notePaths = encodings(note,
+                    if (family.stem != "rider" && (note == "NOTES" || note == "NODES")) 2 else 1)
                 prefixes.addAll(notePaths.map { "$namePath $it" })
             }
             check(prefixes.isNotEmpty()) { "The speech model cannot encode ${family.stem}" }
@@ -254,9 +266,11 @@ abstract class ExtractKeywordAssets : DefaultTask() {
                 lines(word, "${family.stem}_notes_exit", familyPrefixes.getValue(family.stem))
             }
         }.distinct()
-        check(wakeLines.size <= 400) { "Wake grammar exceeded its bounded path budget" }
-        check(stopLines.size <= 800) { "Recording Stop/End/Top grammar exceeded its bounded path budget" }
-        check(exitLines.size <= 280) { "Addressed Exit grammar exceeded its bounded path budget" }
+        // Canonical Rider/Nudes additions produce 459 wake, 981 stop and 327 exit
+        // paths, retaining the existing alternatives without multiplying new ones.
+        check(wakeLines.size <= 460) { "Wake grammar exceeded its bounded path budget" }
+        check(stopLines.size <= 985) { "Recording Stop/End/Top grammar exceeded its bounded path budget" }
+        check(exitLines.size <= 330) { "Addressed Exit grammar exceeded its bounded path budget" }
         // Check the preferred full-phrase paths independently of the alternative
         // search. Every family/spelling must keep every Notes tolerance and addressed Stop.
         for (family in families) for (nameWords in family.nameVariants) {
@@ -295,7 +309,7 @@ abstract class ExtractKeywordAssets : DefaultTask() {
         }
         val recordingExitLines = exitPaths.map { "$it @recording_exit_command" }
         val recordingLines = (stopLines + exitLines + recordingWakeLines + recordingCommandLines + recordingExitLines).distinct()
-        check(recordingLines.size <= 1340) { "Recording wake/Stop/Top/Exit grammar exceeded its bounded path budget" }
+        check(recordingLines.size <= 1650) { "Recording wake/Stop/Top/Exit grammar exceeded its bounded path budget" }
         write("chit_chat_wake.txt", wakeLines)
         write("chit_chat_stop.txt", recordingLines)
         val backPrefixes = (prefixes + shortPrefixes).distinct()

@@ -108,8 +108,8 @@ automatically after boot. Open Rider Notes and start a new session when needed.
 
 While listening for a wake, say any supported wake phrase, wait for its beep,
 then say **Exit**. During hands-free recording, complete phrases such as
-**Chit-Chat Notes Exit**, **Tik-Tik Notes Exit**, **Panda Notes Exit** and
-**Hey Notes Exit** also work, with the same supported address variants.
+**Chit-Chat Notes Exit**, **Tik-Tik Notes Exit**, **Panda Notes Exit**,
+**Hey Notes Exit** and **Rider Notes Exit** also work, with the same supported address variants.
 
 - While waiting for a command, Exit ends hands-free with audible confirmation.
 - During an active hands-free recording, Exit saves the note and announces
@@ -168,7 +168,7 @@ with bounded audio buffering for the short Back shortcut. The full command
 recognizer is initialized when the mic is ready but receives no idle audio; it
 starts decoding only inside an accepted command window or after a complete
 short-Back shortcut is accepted. An unclear command can use Scrib as a bounded
-fallback. The four wake families and Pan pronunciation share one keyword
+fallback. The five wake families and their pronunciation variants share one keyword
 spotter, rather than starting a model for each name.
 
 This still uses power: `HandsFreeMicrophone` continuously captures 16 kHz mono
@@ -189,19 +189,23 @@ charging is paused. An accepted recording still follows its save/cleanup path.
 
 ## Spoken addresses
 
-Four wake families are enabled together: **Chit-Chat Notes**, **Tik-Tik Notes**,
-**Panda Notes**, and **Hey Notes**. Each accepts `notes`, `nodes`, `nuts`, `nots`,
-or `note` as the final word. Chit-Chat accepts spaced and joined forms. Tik-Tik
+Five wake families are enabled together: **Chit-Chat Notes**, **Tik-Tik Notes**,
+**Panda Notes**, **Hey Notes** and **Rider Notes**. Each accepts `notes`, `nodes`,
+`nuts`, `nots`, `note` or `nudes` as the final word. Chit-Chat accepts spaced and joined forms. Tik-Tik
 also accepts spaced, hyphenated and joined combinations of `tik`, `tick` and
 `tic`; Tik-Tok is deliberately not an alias. Panda also accepts **Ponda**,
-**Pound** and **Pan**, with the same Notes/Nodes/Nuts/Nots/Note tolerances.
+**Pound** and **Pan**. Rider also accepts **Writer**, **Write at**, **Right at**,
+**Right or** and **Write or**. Every name variant uses the same six alternatives
+for Notes. For example, **Rider Notes**, **Writer Nodes**, **Write at Nudes**
+and **Right or Nuts** belong to the same active Rider wake family.
 
 The same alternatives are generated for the local wake, recording Stop, command
 and rewind keyword grammars. Each word is encoded against the actual model token
 inventory during the build. Canonical paths are checked against the pinned
 SentencePiece model before bounded alternate paths are added. Generated assets
 contain the wake addresses, short Back paths and recording-ending labels. The
-prior Ganesha/Rider/Hey Jarvis addresses are not active commands.
+prior Ganesha and Hey Jarvis addresses remain inactive. Rider is an active family
+with the same wake, command, Back, recording Stop and Exit behavior as the others.
 
 The token paths were also checked with the pinned model's actual SentencePiece
 tokenizer. In particular, NODES retains the canonical `▁NO DE S` path as well as
@@ -209,7 +213,7 @@ the alternative `▁NO D ES`; the build checks that the canonical path is presen
 STOP's existing `▁ST O P` sequence, TOP's `▁TO P` sequence and PAN's `▁PA N`
 sequence are canonical for this model. PAN also retains the valid alternate path
 `▁P AN`. TOP uses the same addressed and armed recording-stop labels as STOP;
-the ordinary wake graph is unchanged.
+it is confined to the recording grammar and does not create an idle wake phrase.
 
 In hands-free listening, say any address, wait for the beep, then say Record,
 Play, Pause, Stop, Back, **Sound up**, **Sound down**, **Volume up**, **Volume down**
@@ -223,6 +227,30 @@ is accepted for Eight. Stop and Top map to Pause when no recording is active.
 During recording, both retain the recording-ending meaning. These aliases do not execute as
 bare ambient commands while the app is waiting for a wake phrase. A full
 addressed command is also accepted inside the wake window.
+
+### Starting a recording with Take notes
+
+**Take notes** also means Record. The accepted complete phrases combine one of
+**Take, Talk, Cake, Bake, Make, Wake, Lake or Rate** with one of **Notes, Nodes,
+Nuts, Nots, Note or Nudes**. For example, **Take note**, **Talk nodes** and
+**Make notes** all request the normal Record action. These tolerate the listed
+recognition variations; the phrase still needs both words.
+
+For hands-free use, say **Rider Notes**, wait for the beep, then say **Take notes**.
+The other wake families and their variants work in exactly the same sequence.
+A foreground voice-command session can accept the full addressed phrase
+**Rider Notes Take notes**; a complete addressed phrase is also accepted within
+an already opened hands-free command window. **Writer Nudes Take notes** and
+**Panda Nodes Make note** are other complete addressed examples.
+
+These Record phrases on their own do not wake idle listening. They do not gain
+permission from a short address such as **Rider Take notes**; the Notes word in
+the address is required. They use the normal Record choice of linked media or an
+individual note and do not replace **Record a standalone note**. They also do
+not end or start another recording during an active note, answer a Back amount,
+or replace the Yes/No/Exit replies to a continuation question.
+
+### Ending a recording
 
 During a voice recording, say the wake phrase, wait for its acknowledgement to
 finish, then promptly say **Stop**, **End**, **Pause**, **Play**, **Sound up/down**,
@@ -264,13 +292,13 @@ A changed or unavailable original media item produces the
 appropriate failure response; it does not select an unrelated item. Explicit
 timed voice rewind requires the media app's absolute seek control and a confirmed
 result; a generic player-defined rewind interval is never substituted.
-Record and RecordStandalone are not recording-ending commands.
+Record, its **Take notes** phrase variants and RecordStandalone are not recording-ending commands.
 
 ## Wake acknowledgement and command decoding
 
 Wake matching uses the local Sherpa-ONNX keyword spotter. A new native stream
 is created when resetting between windows, so previously buffered cue/command
-audio does not carry into the next wake attempt. The four families share one
+audio does not carry into the next wake attempt. The five families share one
 spotter, with 24 active search paths and the existing sensitivity setting.
 
 After a match, the capture reserves its existing input lease and plays a cue
@@ -312,8 +340,8 @@ delivered. Recording ownership and the six-hour/app-open exit rules still apply.
 ## Short Back command
 
 For rewind, **Panda Back** is a complete shortcut that omits Notes. The same form
-works with Chit-Chat, Tik-Tik and Hey, including the Panda pronunciation aliases
-Ponda, Pound and Pan. **Bag** and **Pack** are also accepted in place of Back,
+works with Chit-Chat, Tik-Tik, Hey and Rider, including the Panda pronunciation
+aliases Ponda, Pound and Pan and all listed Rider variants. **Bag** and **Pack** are also accepted in place of Back,
 including after the wake beep and in a complete shortcut. Include the number in the command, or wait for the duration
 question and then say only the number:
 
@@ -327,6 +355,8 @@ question and then say only the number:
 | Panda Bag forty | Request the same 40-second rewind |
 | Tik-Tik Pack 40 | Request the same 40-second rewind |
 | Pan Back 20 | Rewind 20 seconds |
+| Rider Back 20 | Rewind 20 seconds |
+| Writer Bag forty | Request the same 40-second rewind |
 | Hey Back | Ask How many seconds?; use the answer, or 10 seconds after a silent answer window |
 | Chit-Chat Notes, then Back 20 after the wake beep | Rewind 20 seconds |
 | Panda Notes, then Back after the wake beep, then twenty after the question | Rewind 20 seconds |
@@ -592,8 +622,8 @@ directly requests stop-and-save without waiting for Scrib. Within an armed
 window, the local command recognizer also accepts Stop/End, Pause, Play, Back,
 Sound up/down, Volume up/down and Exit after a full-utterance parse. It waits for
 500 ms of quiet and rejects overlong
-speech instead of executing a Back prefix before a following number. Record and
-unrelated dictation do not end the recording. If a short isolated
+speech instead of executing a Back prefix before a following number. Record,
+its **Take notes** phrase variants and unrelated dictation do not end the recording. If a short isolated
 utterance is missed, the optional Scrib fallback uses the existing 0.48-second
 silence boundary, followed by 600 ms of additional quiet audio for the local
 detector to finish. This grace uses processed-audio time. A new utterance cancels
@@ -667,8 +697,9 @@ capture tests check that a following number stays in the same utterance and
 that the prefix alone cannot trigger an action before the utterance ends.
 Session tests check the exact six-hour boundary, time spent suspended, stale
 session identity, immediate app-open invalidation, foreground return, explicit
-open intents and configuration replacement. Recognition tests cover all four
-families, bounded aliases, strict Stop/Back behavior, microphone recovery,
+open intents and configuration replacement. Recognition tests cover all five
+families, all six Notes variants, bounded Rider and **Take notes** aliases,
+strict Stop/Back behavior, microphone recovery,
 window/cue completion fencing and retained diagnostic words. Additional tests
 cover the one-retry allowance per ordinary stage, the shared 60-second wake
 deadline, the five-second cooldown, same-lease command retries, bare ending-command

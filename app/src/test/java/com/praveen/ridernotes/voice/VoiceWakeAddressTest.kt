@@ -13,7 +13,8 @@ class VoiceWakeAddressTest {
             Triple(VoiceWakeAddress.CHIT_CHAT, "chit_chat", "Chit-Chat"),
             Triple(VoiceWakeAddress.TIK_TIK, "tik_tik", "Tik-Tik"),
             Triple(VoiceWakeAddress.PANDA, "panda", "Panda"),
-            Triple(VoiceWakeAddress.HEY, "hey", "Hey")
+            Triple(VoiceWakeAddress.HEY, "hey", "Hey"),
+            Triple(VoiceWakeAddress.RIDER, "rider", "Rider")
         )
         for ((family, stem, name) in families) {
             assertEquals(family, VoiceWakeAddress.fromKeyword("${stem}_wake"))
@@ -35,7 +36,7 @@ class VoiceWakeAddressTest {
             assertEquals("$name Notes Stop", VoiceWakeAddress.displayForKeyword("${stem}_notes_stop"))
             assertEquals("$name Notes Exit", VoiceWakeAddress.displayForKeyword("${stem}_notes_exit"))
         }
-        assertEquals(16, families.flatMap { (family, _, _) ->
+        assertEquals(20, families.flatMap { (family, _, _) ->
             listOf(family.wakeKeyword, family.backKeyword, family.stopKeyword, family.exitKeyword)
         }.toSet().size)
     }
@@ -49,6 +50,23 @@ class VoiceWakeAddressTest {
             }
             assertTrue("$name ", "$name " in VoiceWakeAddress.shortBackPrefixes)
         }
+    }
+
+    @Test
+    fun riderPronunciationsShareOneFamilyAndNudesIsAvailableToEveryFamily() {
+        assertEquals(listOf("rider", "writer", "write at", "right at", "right or", "write or"),
+            VoiceWakeAddress.RIDER.spokenNames)
+        assertEquals(listOf("notes", "nodes", "nuts", "nots", "note", "nudes"), VoiceWakeAddress.noteVariants)
+        for (family in VoiceWakeAddress.entries) {
+            for (name in family.spokenNames) {
+                for (note in VoiceWakeAddress.noteVariants) {
+                    assertTrue("$name $note ", "$name $note " in VoiceWakeAddress.addressedPrefixes)
+                }
+                assertTrue("$name ", "$name " in VoiceWakeAddress.shortBackPrefixes)
+            }
+        }
+        assertEquals(VoiceWakeAddress.RIDER, VoiceWakeAddress.fromKeyword(" RIDER_WAKE "))
+        assertEquals("Rider Notes", VoiceWakeAddress.displayForKeyword("rider_wake"))
     }
 
     @Test
@@ -68,7 +86,7 @@ class VoiceWakeAddressTest {
     @Test
     fun unknownLabelsCannotAuthorizeAnyWakeOrStop() {
         for (keyword in listOf(null, "", "stop", "exit", "back", "bag", "pack", "panda_bag", "panda_pack",
-            "tik_tok_wake", "rider_notes", "panda_stop", "panda_exit", "hey")) {
+            "tik_tok_wake", "rider_notes", "writer_wake", "write_at_wake", "panda_stop", "panda_exit", "hey")) {
             assertNull(VoiceWakeAddress.fromKeyword(keyword))
             assertNull(VoiceWakeAddress.displayForKeyword(keyword))
             assertFalse(VoiceWakeAddress.isWakeKeyword(keyword))

@@ -30,6 +30,12 @@ internal sealed interface VoiceCommand {
         private val separators = Regex("[\\p{P}\\s]+")
         private val signedNumber = Regex("(?:^|\\s)[+\\-−]\\s*\\d")
         private val backVerbs = listOf("back", "bag", "pack")
+        private val recordNoteCommands by lazy {
+            // These are commands inside a wake window or after a full address,
+            // never extra ambient wake phrases or standalone recording verbs.
+            listOf("take", "talk", "cake", "bake", "make", "wake", "lake", "rate")
+                .flatMap { verb -> VoiceWakeAddress.noteVariants.map { "$verb $it" } }.toSet()
+        }
         private val spokenSeconds = mapOf(
             "ten" to 10,
             "twenty" to 20, "twenny" to 20, "twentie" to 20, "twen tee" to 20, "twen tea" to 20,
@@ -71,6 +77,7 @@ internal sealed interface VoiceCommand {
                 "volume down", "volumedown", "volumes down",
                 "volume don", "volume done", "volume den", "volumes don", "volumes done", "volumes den" -> VolumeDown
                 "record", "record a note", "record note" -> Record
+                in recordNoteCommands -> Record
                 "record a standalone note", "record a stand alone note" -> RecordStandalone
                 "stop", "stop recording", "top", "top recording", "end", "end recording" -> Stop
                 "exit", "ex it", "eggs it", "egg sit", "eggsit", "exsit", "exist" -> ExitHandsFree
@@ -168,7 +175,7 @@ internal class VoiceCommandListener(private val context: Context) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !durationOnly) {
                     putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS,
                         arrayListOf("sound up", "sound down", "volume up", "volume down",
-                            "play", "resume", "start", "continue", "stop"))
+                            "play", "resume", "start", "continue", "stop", "record", "take notes"))
                 }
             }
 
