@@ -242,7 +242,9 @@ fun TopicLibraryScreen(
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val groupId = currentGroupId
-        if (uri != null && groupId != null && !PhoneBattery.rejectAttachment(context)) {
+        if (uri != null && cloudReadOnly) {
+            mediaMessage = "Topics are read-only during sync. Finish syncing, then add the attachment again."
+        } else if (uri != null && groupId != null && !PhoneBattery.rejectAttachment(context)) {
             runCatching { TopicLibraryRepository.addAttachment(
                 context,
                 groupId,
@@ -259,7 +261,9 @@ fun TopicLibraryScreen(
     }
     val replacementPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val itemId = editingItemId
-        if (uri != null && itemId != null && !PhoneBattery.rejectAttachment(context)) {
+        if (uri != null && cloudReadOnly) {
+            mediaMessage = "Topics are read-only during sync. Finish syncing, then replace the attachment again."
+        } else if (uri != null && itemId != null && !PhoneBattery.rejectAttachment(context)) {
             runCatching { TopicLibraryRepository.replaceAttachment(context, itemId, uri) }
                 .onSuccess { refresh() }.onFailure {
                     PhoneStorageFeedback.report(context, it)
@@ -528,7 +532,11 @@ fun TopicLibraryScreen(
         inputNotes,
         { inputNotes = it }, ::resetInput
     ) {
-        if (PhoneBattery.rejectAttachment(context)) {
+        if (cloudReadOnly) {
+            mediaMessage = "Topics are read-only during sync. Finish syncing, then add the attachment again."
+            pendingAttachmentNotes = null
+            resetInput()
+        } else if (PhoneBattery.rejectAttachment(context)) {
             resetInput()
         } else {
             pendingAttachmentNotes = inputNotes
