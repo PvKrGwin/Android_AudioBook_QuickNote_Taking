@@ -1,6 +1,8 @@
 package com.praveen.ridernotes.voice
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,9 +23,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -36,6 +41,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.praveen.ridernotes.appearance.TactileButton
 import com.praveen.ridernotes.appearance.TactileTextButton
 import com.praveen.ridernotes.appearance.adaptiveStatusColor
@@ -43,6 +51,7 @@ import com.praveen.ridernotes.recording.HandsFreeBluetoothSignalPolicy
 import com.praveen.ridernotes.recording.HandsFreeSession
 import com.praveen.ridernotes.recording.HandsFreeSuspensionReason
 import com.praveen.ridernotes.recording.ControlOwner
+import com.praveen.ridernotes.recording.HeadsetSignalDiagnostic
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -67,6 +76,71 @@ internal fun HandsFreeListeningSettings(
     var showCommands by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestCanStart by rememberUpdatedState(canStart)
+    val latestDiagnosticsVisible by rememberUpdatedState(showDiagnostics)
+    val latestLifecycleOwner by rememberUpdatedState(lifecycleOwner)
+    var signalTestState by remember { mutableStateOf(HeadsetSignalDiagnostic.State()) }
+    val signalTest = remember(context.applicationContext) {
+        HeadsetSignalDiagnostic(context.applicationContext) { signalTestState = it }
+    }
+    var signalPermissionMessage by remember { mutableStateOf<String?>(null) }
+    var signalPermissionPending by remember { mutableStateOf(false) }
+    var pendingSignalAddress by remember { mutableStateOf<String?>(null) }
+
+    // This launcher must not change the separate weak-signal setting above.
+    val signalPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val requested = signalPermissionPending
+        val address = pendingSignalAddress
+        signalPermissionPending = false
+        pendingSignalAddress = null
+        if (requested && granted && latestCanStart && latestDiagnosticsVisible &&
+            latestLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            signalPermissionMessage = null
+            signalTest.start(address)
+        } else if (requested && !granted) {
+            signalPermissionMessage = "Nearby devices permission is needed to test the connected headphones."
+        }
+    }
+    val stopSignalTest = {
+        signalPermissionPending = false
+        pendingSignalAddress = null
+        signalTest.stop()
+    }
+    val runSignalTest: (String?) -> Unit = { address ->
+        if (latestCanStart && latestDiagnosticsVisible && !signalTestState.running &&
+            !signalPermissionPending &&
+            latestLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            signalPermissionMessage = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                pendingSignalAddress = address
+                signalPermissionPending = true
+                signalPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                signalTest.start(address)
+            }
+        }
+    }
+    DisposableEffect(signalTest) {
+        onDispose {
+            signalPermissionPending = false
+            pendingSignalAddress = null
+            signalTest.dispose()
+        }
+    }
+    DisposableEffect(signalTest, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) stopSignalTest()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    LaunchedEffect(canStart, showDiagnostics) {
+        if (!canStart || !showDiagnostics) stopSignalTest()
+    }
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -82,7 +156,10 @@ internal fun HandsFreeListeningSettings(
             // Wrapping keeps the actions usable on narrow screens and at large font sizes.
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (microphoneEnabled) {
-                    TactileButton(onClick = { startError = onStart() }, enabled = canStart) {
+                    TactileButton(onClick = {
+                        stopSignalTest()
+                        startError = onStart()
+                    }, enabled = canStart) {
                         Text("Start listening")
                     }
                 } else {
@@ -90,7 +167,10 @@ internal fun HandsFreeListeningSettings(
                 }
                 HandsFreeSectionToggle("commands", showCommands, { showCommands = !showCommands })
                 HandsFreeSectionToggle("settings", showSettings, { showSettings = !showSettings })
-                HandsFreeSectionToggle("diagnostics", showDiagnostics, { showDiagnostics = !showDiagnostics })
+                HandsFreeSectionToggle("diagnostics", showDiagnostics, {
+                    if (showDiagnostics) stopSignalTest()
+                    showDiagnostics = !showDiagnostics
+                })
             }
             bluetoothPermissionMessage?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -128,6 +208,14 @@ internal fun HandsFreeListeningSettings(
                 }
             }
             if (showDiagnostics) {
+                HeadsetSignalDiagnosticPanel(
+                    state = signalTestState,
+                    canStart = canStart && !signalPermissionPending,
+                    permissionMessage = signalPermissionMessage,
+                    permissionPending = signalPermissionPending,
+                    onStart = runSignalTest,
+                    onStop = stopSignalTest
+                )
                 Text("Last session diagnostics", fontWeight = FontWeight.SemiBold)
                 state.lastAvailabilityDetails?.let { details ->
                     Text("Last Bluetooth / pocket status", fontWeight = FontWeight.SemiBold)
@@ -137,6 +225,71 @@ internal fun HandsFreeListeningSettings(
                 HandsFreeMediaCommandDiagnostic(state)
                 state.diagnostics?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HeadsetSignalDiagnosticPanel(
+    state: HeadsetSignalDiagnostic.State,
+    canStart: Boolean,
+    permissionMessage: String?,
+    permissionPending: Boolean,
+    onStart: (String?) -> Unit,
+    onStop: () -> Unit
+) {
+    val context = LocalContext.current
+    var copyMessage by remember(state.report) { mutableStateOf<String?>(null) }
+    Text("Headphone signal test", fontWeight = FontWeight.SemiBold)
+    Text(
+        "Connect your headphones and keep this screen open for 15 seconds. The experimental readings do not control hands-free.",
+        style = MaterialTheme.typography.bodySmall
+    )
+    Text(
+        if (permissionPending) "Waiting for Nearby devices permission…" else state.message,
+        style = MaterialTheme.typography.bodySmall
+    )
+    permissionMessage?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TactileButton(onClick = { onStart(null) }, enabled = canStart && !state.running) {
+            Text("Run headphone signal test (15 s)")
+        }
+        if (state.running) {
+            TactileTextButton(onClick = onStop, playTapSound = false) { Text("Stop test") }
+        }
+        TactileTextButton(onClick = {
+            copyMessage = runCatching {
+                val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                clipboard.setPrimaryClip(ClipData.newPlainText("Headphone signal test", state.report))
+                "Report copied."
+            }.getOrDefault("The report could not be copied.")
+        }, enabled = state.report.isNotBlank()) { Text("Copy report") }
+    }
+    if (state.candidates.isNotEmpty()) {
+        Text("Choose connected headphones", style = MaterialTheme.typography.labelLarge)
+        val duplicateNames = state.candidates.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
+        for (device in state.candidates) {
+            TactileTextButton(
+                onClick = { onStart(device.address) },
+                enabled = canStart && !state.running
+            ) {
+                Text(if (device.name in duplicateNames) "${device.name} (${device.address.takeLast(8)})" else device.name)
+            }
+        }
+    }
+    if (state.sampleCount > 0) {
+        Text("Readings received: ${state.sampleCount}", style = MaterialTheme.typography.bodySmall)
+    }
+    copyMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    if (state.report.isNotBlank()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Text(state.report, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
