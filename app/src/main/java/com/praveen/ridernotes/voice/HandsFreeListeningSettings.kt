@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.praveen.ridernotes.appearance.TactileButton
 import com.praveen.ridernotes.appearance.TactileTextButton
 import com.praveen.ridernotes.appearance.adaptiveStatusColor
+import com.praveen.ridernotes.recording.HandsFreeBluetoothSignalPolicy
 import com.praveen.ridernotes.recording.HandsFreeSession
 import com.praveen.ridernotes.recording.HandsFreeSuspensionReason
 import com.praveen.ridernotes.recording.ControlOwner
@@ -162,8 +163,16 @@ internal fun HandsFreeListeningSettings(
                 }
                 Text("Supported earphones only, on Android 13 or later. Signal strength estimates the wireless link; it cannot measure whether the phone can hear you. If Android or the earphones do not provide a reading, the status says unavailable. No Bluetooth scanning is used.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("Weak Bluetooth signal temporarily pauses wake listening and announces the reason. Listening resumes automatically after recovery; the original 6-hour timer keeps running.",
+                Text("Pauses and announces at ${HandsFreeBluetoothSignalPolicy.WEAK_DBM} dBm or lower; resumes at ${HandsFreeBluetoothSignalPolicy.RECOVER_DBM} dBm or higher. Each needs ${HandsFreeBluetoothSignalPolicy.REQUIRED_SAMPLES} fresh readings, requested about 5 seconds apart. Media playback continues and the original 6-hour timer keeps running.",
                     style = MaterialTheme.typography.bodySmall)
+                Text("Enable this option before starting. The active hands-free status shows a dBm reading or explains why the signal is unavailable. The last Bluetooth and pocket status stays here after listening ends.",
+                    style = MaterialTheme.typography.bodySmall)
+                state.lastAvailabilityDetails?.let { details ->
+                    Text("Last Bluetooth / pocket status", fontWeight = FontWeight.SemiBold)
+                    Text(details, style = MaterialTheme.typography.bodySmall)
+                    Text("From the previous listening session. Start listening for a fresh reading.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 bluetoothPermissionMessage?.let { Text(it, color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall) }
                 ToggleChoice("Handle hands-free when the phone is in a pocket", options.exitInPocket) { enabled ->

@@ -27,7 +27,8 @@ internal object HandsFreeSession {
         val suspendedForOwner: Boolean = false,
         val suspendedForEnvironment: Boolean = false,
         val suspensionReasons: Set<HandsFreeSuspensionReason> = emptySet(),
-        val availabilityDetails: String? = null
+        val availabilityDetails: String? = null,
+        val lastAvailabilityDetails: String? = null
     ) {
         val isActive: Boolean get() = startedAtElapsedMs != 0L
         val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
@@ -41,7 +42,11 @@ internal object HandsFreeSession {
             suspendedForOwner = false,
             suspendedForEnvironment = false,
             suspensionReasons = emptySet(),
-            availabilityDetails = null
+            availabilityDetails = null,
+            // Opening the app ends listening; keep its last signal/status evidence
+            // separately from the active state so it can still be inspected.
+            lastAvailabilityDetails = availabilityDetails?.takeIf { it.isNotBlank() }
+                ?: lastAvailabilityDetails
         )
     }
 

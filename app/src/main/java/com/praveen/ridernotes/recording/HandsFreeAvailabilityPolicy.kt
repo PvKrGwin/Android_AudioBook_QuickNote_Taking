@@ -68,8 +68,10 @@ internal class HandsFreeBluetoothSignalPolicy {
     }
 
     companion object {
-        const val WEAK_DBM = -75
-        const val RECOVER_DBM = -65
+        // Suspend earlier while keeping a 10 dB gap before resuming. These are
+        // link-strength thresholds, not a calibrated distance from the phone.
+        const val WEAK_DBM = -65
+        const val RECOVER_DBM = -55
         const val REQUIRED_SAMPLES = 2
         const val MAX_SAMPLE_AGE_MS = 15_000L
     }

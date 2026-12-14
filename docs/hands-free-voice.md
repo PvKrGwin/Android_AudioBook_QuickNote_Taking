@@ -47,8 +47,15 @@ off. Existing enabled or disabled choices are retained across an upgrade:
   permission, and a selected Bluetooth device exposing a compatible LE connection.
   The system media route is checked; other apps can override their own audio route.
   RSSI measures the LE link, not distance, audibility, or A2DP/SCO sound quality.
-  Two distinct readings at or below -75 dBm suspend wake listening; two readings
-  at or above -65 dBm recover it. Reads are requested every five seconds. Invalid,
+  Two distinct readings at or below **-65 dBm** suspend wake listening; two readings
+  at or above **-55 dBm** recover it. These replace the earlier -75/-65 dBm
+  thresholds, making suspension more sensitive while retaining a 10 dB recovery
+  gap. This is an engineering starting point, not a room-count or distance limit.
+  Reads are requested every five seconds, so confirmation normally needs roughly
+  5-10 seconds after crossing plus callback and announcement delay. An active
+  command or recording can defer the announcement until that operation finishes.
+  Media playback is restored after the brief announcement; the guard suspends
+  hands-free listening. Invalid,
   missing, stale or future readings never establish weakness or recovery.
   Missing readings after an established weak condition retain a clearly labelled
   wait for recovery; a confirmed switch to phone audio also clears this condition.
@@ -57,6 +64,13 @@ off. Existing enabled or disabled choices are retained across an upgrade:
   is retained through temporary route changes, with readings withheld until its
   route is confirmed again.
   Unsupported headsets show **signal unavailable** instead of an invented value.
+  The option remains off by default and requires enabling before starting.
+  The active hands-free status shows the dBm reading or unavailable reason.
+  After listening ends, including when reopening the app, **Last Bluetooth /
+  pocket status** in expanded settings retains the latest check details, including
+  an unavailable speech status. This is the last session's snapshot, not a live
+  reading; starting a new session clears it. Active suspension state still clears
+  on exit. Changing thresholds adds no signal polling or Bluetooth scans.
 - **Handle hands-free when the phone is in a pocket.** Requires proximity and
   light sensors. Screen off, proximity near and light at or below 5 lux for
   2.5 seconds establish the estimate. If the selected Bluetooth audio headset has

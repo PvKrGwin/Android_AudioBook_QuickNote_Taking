@@ -62,6 +62,8 @@ class HandsFreeSessionTest {
 
     @Test
     fun endingKeepsRecognizedWordsButClearsActiveOwnership() {
+        val latestAvailability = "Bluetooth LE signal: -68 dBm (selected audio route).\n" +
+            "Spoken status unavailable · check this status or the notification."
         val listening = HandsFreeSession.State(
             startedAtElapsedMs = 5_000L,
             diagnostics = "Phone microphone · wake cue completed",
@@ -73,7 +75,11 @@ class HandsFreeSessionTest {
             lastVoiceStopSource = "Local keyword detector",
             controlOwner = ControlOwner.BLUETOOTH,
             controlPhase = ControlPhase.ACTIVE,
-            suspendedForOwner = true
+            suspendedForOwner = true,
+            suspendedForEnvironment = true,
+            suspensionReasons = setOf(HandsFreeSuspensionReason.WEAK_BLUETOOTH),
+            availabilityDetails = latestAvailability,
+            lastAvailabilityDetails = "Earlier Bluetooth LE signal: -48 dBm."
         )
         val ended = listening.ended(HandsFreeEndReason.APP_OPEN.message)
         assertFalse(ended.isActive)
@@ -81,6 +87,10 @@ class HandsFreeSessionTest {
         assertNull(ended.controlOwner)
         assertNull(ended.controlPhase)
         assertFalse(ended.suspendedForOwner)
+        assertFalse(ended.suspendedForEnvironment)
+        assertTrue(ended.suspensionReasons.isEmpty())
+        assertNull(ended.availabilityDetails)
+        assertEquals(latestAvailability, ended.lastAvailabilityDetails)
         assertEquals(listening.diagnostics, ended.diagnostics)
         assertEquals("PANDA NODES", ended.lastWakePhrase)
         assertEquals("record", ended.lastCommand)
@@ -89,6 +99,25 @@ class HandsFreeSessionTest {
         assertEquals(listening.lastMediaCommandDiagnostic, ended.lastMediaCommandDiagnostic)
         assertEquals(listening.lastVoiceStopSource, ended.lastVoiceStopSource)
         assertEquals(HandsFreeEndReason.APP_OPEN.message, ended.message)
+        assertEquals(latestAvailability, ended.ended("Already stopped").lastAvailabilityDetails)
+    }
+
+    @Test
+    fun emptyAvailabilityDoesNotEraseSavedStatusAndANewSessionStartsWithoutIt() {
+        val saved = "Bluetooth signal is unavailable on this headset."
+        for (emptyDetails in listOf<String?>(null, "", " \n ")) {
+            val previous = HandsFreeSession.State(
+                availabilityDetails = emptyDetails,
+                lastAvailabilityDetails = saved
+            )
+            assertEquals(saved, previous.ended("Stopped").lastAvailabilityDetails)
+        }
+
+        // start() creates a fresh State; prior RSSI must not look like a current reading.
+        val restarted = HandsFreeSession.State(startedAtElapsedMs = 10_000L)
+        assertTrue(restarted.isActive)
+        assertNull(restarted.availabilityDetails)
+        assertNull(restarted.lastAvailabilityDetails)
     }
 }
 
