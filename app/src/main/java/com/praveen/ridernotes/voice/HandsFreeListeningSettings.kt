@@ -37,6 +37,7 @@ import com.praveen.ridernotes.appearance.TactileButton
 import com.praveen.ridernotes.appearance.TactileTextButton
 import com.praveen.ridernotes.appearance.adaptiveStatusColor
 import com.praveen.ridernotes.recording.HandsFreeSession
+import com.praveen.ridernotes.recording.HandsFreeSuspensionReason
 import com.praveen.ridernotes.recording.ControlOwner
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -161,15 +162,19 @@ internal fun HandsFreeListeningSettings(
                 }
                 Text("Supported earphones only, on Android 13 or later. Signal strength estimates the wireless link; it cannot measure whether the phone can hear you. If Android or the earphones do not provide a reading, the status says unavailable. No Bluetooth scanning is used.",
                     style = MaterialTheme.typography.bodySmall)
+                Text("Weak Bluetooth signal temporarily pauses wake listening and announces the reason. Listening resumes automatically after recovery; the original 6-hour timer keeps running.",
+                    style = MaterialTheme.typography.bodySmall)
                 bluetoothPermissionMessage?.let { Text(it, color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall) }
-                ToggleChoice("Pause when the phone appears to be in a pocket", options.pauseInPocket) { enabled ->
-                    options = options.copy(pauseInPocket = enabled)
+                ToggleChoice("End hands-free when the phone appears to be in a pocket", options.exitInPocket) { enabled ->
+                    options = options.copy(exitInPocket = enabled)
                     WakeListeningPreferences.write(context, options)
                 }
-                Text("Uses the proximity and light sensors while the screen is off. A covered phone can also look like a pocket. Darkness alone does not pause listening. Missing sensors are shown as unavailable.",
+                Text("Uses the proximity and light sensors while the screen is off. A covered phone can also look like a pocket. Darkness alone does not end hands-free. Missing sensors are shown as unavailable.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("These optional pauses announce the reason and resume automatically when all enabled conditions clear. The original 6-hour timer keeps running while paused. An accepted command or recording finishes before wake listening pauses. Spoken status uses an installed offline English voice; the notification always shows the status.",
+                Text("Pocket detection announces the reason and ends hands-free completely. Taking the phone out does not cancel a pending exit or restart listening; tap Start listening to begin a new session.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("An accepted command or recording finishes before a weak-signal pause or pocket exit. Spoken status uses an installed offline English voice; the notification always shows the status.",
                     style = MaterialTheme.typography.bodySmall)
                 ToggleChoice("Echo-cancelled microphone (speaker playback)", options.echoCancelled) {
                     options = options.copy(echoCancelled = it)
@@ -206,6 +211,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
 
     // A new session starts compact; message and diagnostic updates never reopen it.
     var expanded by rememberSaveable(state.startedAtElapsedMs) { mutableStateOf(false) }
+    val pocketExitPending = HandsFreeSuspensionReason.POCKET in state.suspensionReasons
     val contentColor = if (state.suspendedForEnvironment)
         adaptiveStatusColor(Color(0xFF6D4100), Color(0xFFFFDEAC))
         else adaptiveStatusColor(Color(0xFF07564B), Color(0xFFC1F4E9))
@@ -224,6 +230,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
         ) {
             Text(
                 when {
+                    state.suspendedForEnvironment && pocketExitPending -> "Ending hands-free mode"
                     state.suspendedForEnvironment -> "Hands-free temporarily suspended"
                     state.suspendedForOwner -> "Hands-free mode is waiting"
                     else -> "Hands-free mode is on"
@@ -268,10 +275,13 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                     ControlOwner.MANUAL -> "Manual controls"
                     null -> "None · ready"
                 })
-                if (state.suspendedForOwner) Text("Voice listening resumes after the current operation finishes.")
+                if (state.suspendedForOwner) Text(
+                    if (pocketExitPending) "Hands-free ends after the current operation finishes."
+                    else "Voice listening resumes after the current operation finishes."
+                )
                 Text("Wake and recording Stop: local keywords · commands: local speech, then Scrib fallback")
                 Text("Status: " + (state.message ?: "Starting"))
-                Text("Auto-exit after 6 hours, when you reopen Rider Notes, or below 15% battery while unplugged.",
+                Text("Auto-exit after 6 hours, when you reopen Rider Notes, below 15% battery while unplugged, or on pocket detection when enabled.",
                     style = MaterialTheme.typography.bodySmall)
             }
         }

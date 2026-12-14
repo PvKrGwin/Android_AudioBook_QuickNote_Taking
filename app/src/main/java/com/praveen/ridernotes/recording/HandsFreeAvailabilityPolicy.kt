@@ -75,20 +75,23 @@ internal class HandsFreeBluetoothSignalPolicy {
     }
 }
 
-/** Both optional conditions must clear; suspension never creates a new session. */
+/** Pocket is a latched exit request; only weak Bluetooth can resume automatically. */
 internal fun handsFreeSuspensionReasons(weakBluetooth: Boolean, pocket: Boolean): Set<HandsFreeSuspensionReason> = buildSet {
     if (weakBluetooth) add(HandsFreeSuspensionReason.WEAK_BLUETOOTH)
     if (pocket) add(HandsFreeSuspensionReason.POCKET)
 }
 
 internal fun handsFreeSuspensionMessage(reasons: Set<HandsFreeSuspensionReason>): String =
-    "Hands-free temporarily suspended · " + reasons.joinToString(" · ") { it.label } +
-        ". Resumes when clear, within the original 6-hour session."
+    if (HandsFreeSuspensionReason.POCKET in reasons) {
+        "Phone appeared to be in a pocket · ending hands-free mode. Start listening again manually when ready."
+    } else {
+        "Hands-free temporarily suspended · " + reasons.joinToString(" · ") { it.label } +
+            ". Resumes when clear, within the original 6-hour session."
+    }
 
 internal fun handsFreeSuspensionSpeech(reasons: Set<HandsFreeSuspensionReason>): String = when {
     reasons.isEmpty() -> "Hands-free listening resumed."
-    reasons.size > 1 -> "The phone appears covered and the Bluetooth signal is weak. Hands-free listening is temporarily paused."
     HandsFreeSuspensionReason.POCKET in reasons ->
-        "The phone appears to be in a pocket. The microphone may be muffled. Hands-free listening is temporarily paused."
+        "The phone appears to be in a pocket. The microphone may be muffled. Hands-free mode is ending. Start listening again manually when you are ready."
     else -> "The Bluetooth signal is weak. Hands-free listening is temporarily paused."
 }

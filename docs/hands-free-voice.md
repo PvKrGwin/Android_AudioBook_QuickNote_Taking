@@ -4,7 +4,7 @@ Bluetooth, voice and manual commands use independent input state and one exclusi
 operation owner. See [Independent control state machines](control-state-machines.md)
 for the ownership, suspend/resume and manual Stop behavior.
 
-## Phone wake microphone and temporary suspension
+## Phone wake microphone, pocket exit and signal suspension
 
 Idle wake detection requests and verifies the **built-in phone microphone**.
 It does not retain a Bluetooth communication request while waiting. After an
@@ -20,7 +20,7 @@ recognition capture without speaker AEC/NS. Native input can be rebuilt after a
 headset connection change without creating a new hands-free session.
 
 Two independent options under **Hands-free listening → Expand details** default
-off so an upgrade does not silently enable sensor-based pauses:
+off. Existing enabled or disabled choices are retained across an upgrade:
 
 - **Pause when Bluetooth signal is weak.** Requires Android 13+, Nearby devices
   permission, and a selected Bluetooth device exposing a compatible LE connection.
@@ -36,25 +36,33 @@ off so an upgrade does not silently enable sensor-based pauses:
   is retained through temporary route changes, with readings withheld until its
   route is confirmed again.
   Unsupported headsets show **signal unavailable** instead of an invented value.
-- **Pause when the phone appears to be in a pocket.** Requires proximity and
+- **End hands-free when the phone appears to be in a pocket.** Requires proximity and
   light sensors. Screen off, proximity near and light at or below 5 lux for
-  2.5 seconds establish the estimate. Proximity far, screen on, or at least
-  15 lux for one second clear it. A covered phone can resemble a pocket;
-  darkness alone never pauses listening. Missing/failed sensors are unavailable.
+  2.5 seconds establish the estimate. Pocket detection announces the reason and
+  **ends the hands-free session completely**. Taking the phone out does not
+  restart listening; tap **Start listening** to begin a new session. A covered
+  phone can resemble a pocket; darkness alone never ends hands-free.
+  Missing/failed sensors are unavailable.
 
-Both enabled conditions must clear before wake capture resumes. Monitoring stays
-active while the microphone is closed. An accepted command or recording finishes
-before wake listening pauses. The banner highlights suspension and the foreground
-notification includes its reason. An installed offline English text-to-speech
-voice announces entry/resumption once per transition. Speech initialization and
-playback have a 12-second bound; visible status remains if speech is unavailable.
-Announcements release focus and safely restore the same previously playing media
-item when they paused it.
+An accepted command or recording finishes before a weak-signal pause or pocket
+exit. If both conditions apply, pocket detection ends the session rather than
+leaving it waiting for signal recovery. Once pocket exit is pending, uncovering
+the phone does not cancel it; the accepted operation still finishes first.
 
-Suspension, announcements and recovery retain the **original six-hour elapsed
-deadline**. They never start a replacement session or extend that deadline.
+Weak Bluetooth signal remains a **temporary suspension**. Monitoring stays active
+while the wake microphone is closed, and listening resumes automatically after
+signal recovery. The banner highlights suspension and the foreground notification
+includes its reason. An installed offline English text-to-speech voice announces
+weak-signal suspension/recovery and pocket exit once per transition. Speech
+initialization and playback have a 12-second bound; visible status remains if
+speech is unavailable. Announcements release focus and safely restore the same
+previously playing media item when they paused it.
+
+Weak-signal suspension, announcements and recovery retain the **original six-hour
+elapsed deadline**. They never start a replacement session or extend that deadline.
 Expired, ended, app-entry-invalidated or older sessions cannot be revived by
-delayed callbacks.
+delayed callbacks. Pocket exit closes the session and its monitoring; uncovering
+the phone or a later Bluetooth reading cannot resume it.
 
 Bluetooth monitoring does not scan, pair, discover services or change audio routes.
 It allows one ten-second GATT attempt per actual device disappearance/reappearance,
@@ -148,7 +156,11 @@ Hands-free listening ends at the earlier of these events:
 
 - **Six hours after Start hands-free listening.** This uses elapsed time from
   that session's start. Commands, recordings and temporary suspension for
-  Bluetooth/manual control, weak signal or pocket detection do not restart the timer.
+  Bluetooth/manual control or weak signal do not restart the timer.
+- **Pocket detection, when its option is enabled.** Any accepted command or
+  recording finishes first, then the app announces the reason and ends hands-free.
+  Removing the phone from the pocket does not restart the session; tap
+  **Start listening** to begin again.
 - **Opening or returning to Rider Notes.** This includes returning from the
   launcher, recent apps or a link that brings the app to the foreground.
 - **A reported battery level below 15% while unplugged.** Listening stops, or is
@@ -792,6 +804,13 @@ the amount window, uses 10 seconds once and preserves the earlier playing or
 paused state. Verify that invalid spoken amounts, Exit and manual cancellation
 do not trigger that default. During recording, check that silent Back saves and
 announces ended before rewinding and playing the linked media.
+
+With pocket exit enabled, check both idle listening and an active recording.
+Confirm that the accepted operation finishes, the pocket-exit reason is announced,
+and hands-free ends. Uncover the phone and verify that listening stays off until
+**Start listening** is tapped again. Separately check weak Bluetooth suspension:
+supported recovery readings should resume the same session without extending
+its original six-hour deadline.
 
 See [Wake-engine review](wake-engine-review.md) for engine tradeoffs and the
 remaining phone comparison procedure.

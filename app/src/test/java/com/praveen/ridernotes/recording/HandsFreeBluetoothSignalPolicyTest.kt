@@ -74,10 +74,18 @@ class HandsFreeBluetoothSignalPolicyTest {
         assertFalse(policy.observe(false, false, true, null, null, 22_000).suspended)
     }
 
-    @Test fun bothReasonsMustClearBeforeWakeListeningCanResume() {
-        assertEquals(2, handsFreeSuspensionReasons(true, true).size)
-        assertEquals(setOf(HandsFreeSuspensionReason.POCKET), handsFreeSuspensionReasons(false, true))
-        assertEquals(setOf(HandsFreeSuspensionReason.WEAK_BLUETOOTH), handsFreeSuspensionReasons(true, false))
-        assertTrue(handsFreeSuspensionReasons(false, false).isEmpty())
+    @Test fun bluetoothRecoveryCannotClearAConfirmedPocketExit() {
+        val pocketExit = HandsFreePocketExitPolicy()
+        pocketExit.observe(true)
+        sample(-80, 1_000)
+        val weak = sample(-80, 6_000)
+        assertEquals(2, handsFreeSuspensionReasons(weak.suspended, pocketExit.pending).size)
+        sample(-60, 11_000)
+        val recovered = sample(-60, 16_000)
+        pocketExit.observe(false)
+        assertEquals(setOf(HandsFreeSuspensionReason.POCKET),
+            handsFreeSuspensionReasons(recovered.suspended, pocketExit.pending))
+        pocketExit.reset()
+        assertTrue(handsFreeSuspensionReasons(recovered.suspended, pocketExit.pending).isEmpty())
     }
 }

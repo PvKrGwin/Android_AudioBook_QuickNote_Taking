@@ -8,14 +8,14 @@ import org.junit.Test
 
 /** Pure service admission/state contracts; native microphone and TTS need device coverage. */
 class HandsFreeAvailabilityLifecycleTest {
-    @Test fun clearingTheEnvironmentStillWaitsForTheOwnerAndPhysicalMicrophoneClosure() {
+    @Test fun weakSignalRecoveryStillWaitsForTheOwnerAndPhysicalMicrophoneClosure() {
         val control = ControlStateMachine()
         val recording = checkNotNull(control.tryAcquire(ControlOwner.BLUETOOTH, ControlOperation.RECORDING))
         control.markPreparing(recording)
         control.markActive(recording)
 
         assertFalse(shouldResumeHandsFreeListening(true, control.snapshot.lease, true, false, true))
-        // Clearing the pocket/signal condition cannot take control from the recorder.
+        // Bluetooth recovery cannot take control from the recorder.
         assertFalse(shouldResumeHandsFreeListening(true, control.snapshot.lease, true, false, false))
         assertTrue(control.isCurrent(recording))
         assertEquals(ControlPhase.ACTIVE, control.snapshot.phase)
@@ -37,24 +37,23 @@ class HandsFreeAvailabilityLifecycleTest {
         assertTrue(shouldResumeHandsFreeListening(true, null, false, false, false))
     }
 
-    @Test fun temporarySuspensionAndRecoveryPreserveTheOriginalReminderAndExpiry() {
+    @Test fun temporaryWeakSignalSuspensionAndRecoveryPreserveTheOriginalReminderAndExpiry() {
         val active = HandsFreeSession.State(startedAtElapsedMs = 42_000L)
         val suspended = active.copy(
             suspendedForEnvironment = true,
-            suspensionReasons = handsFreeSuspensionReasons(weakBluetooth = true, pocket = true),
-            availabilityDetails = "Weak Bluetooth signal and covered phone"
+            suspensionReasons = handsFreeSuspensionReasons(weakBluetooth = true, pocket = false),
+            availabilityDetails = "Weak Bluetooth signal"
         )
-        val partlyRecovered = suspended.copy(suspensionReasons = handsFreeSuspensionReasons(false, true))
-        assertTrue(partlyRecovered.suspensionReasons.isNotEmpty())
+        val pendingResumeSpeech = suspended.copy(suspensionReasons = emptySet())
         assertFalse(shouldResumeHandsFreeListening(
-            partlyRecovered.isActive, null, false, false, partlyRecovered.suspendedForEnvironment
+            pendingResumeSpeech.isActive, null, false, false, pendingResumeSpeech.suspendedForEnvironment
         ))
-        val recovered = partlyRecovered.copy(
+        val recovered = pendingResumeSpeech.copy(
             suspendedForEnvironment = false,
             suspensionReasons = emptySet(),
             availabilityDetails = "Conditions cleared"
         )
-        for (state in listOf(suspended, partlyRecovered, recovered)) {
+        for (state in listOf(suspended, pendingResumeSpeech, recovered)) {
             assertEquals(active.startedAtElapsedMs, state.startedAtElapsedMs)
             assertEquals(active.reminderAtElapsedMs, state.reminderAtElapsedMs)
             assertEquals(active.expiresAtElapsedMs, state.expiresAtElapsedMs)
@@ -70,7 +69,7 @@ class HandsFreeAvailabilityLifecycleTest {
         ))
     }
 
-    @Test fun endingWhileSuspendedClearsAvailabilityWithoutDiscardingTheLastDiagnostics() {
+    @Test fun endingClearsAvailabilityWithoutDiscardingTheLastDiagnostics() {
         val suspended = HandsFreeSession.State(
             startedAtElapsedMs = 42_000L,
             diagnostics = "Phone microphone ready",

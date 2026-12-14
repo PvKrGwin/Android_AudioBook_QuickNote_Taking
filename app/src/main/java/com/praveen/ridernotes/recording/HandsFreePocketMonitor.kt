@@ -14,7 +14,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 
-/** Sensors remain registered while pocket pause closes the microphone. */
+/** Pocket detection remains registered until the listening session ends. */
 internal class HandsFreePocketMonitor(
     context: Context,
     private val onChanged: (HandsFreePocketState) -> Unit

@@ -46,18 +46,18 @@ class HandsFreePocketPolicyTest {
         assertTrue(policy.evaluate(5_500L).state.shouldSuspend)
     }
 
-    @Test fun farReadingMustRemainStableBeforeResuming() {
+    @Test fun farReadingMustRemainStableBeforeClearingTheEstimate() {
         val policy = pocketed()
         assertEquals(4_000L, policy.proximity(5f, 5f, 3_000L, 3_000L).nextCheckAtElapsedMs)
         assertTrue(policy.evaluate(3_999L).state.shouldSuspend)
-        // A brief opening followed by coverage should not resume the microphone.
+        // A brief opening followed by coverage should not clear the estimate.
         assertNull(policy.proximity(0f, 5f, 3_999L, 3_999L).nextCheckAtElapsedMs)
         assertTrue(policy.evaluate(4_000L).state.shouldSuspend)
         policy.proximity(5f, 5f, 4_001L, 4_001L)
         assertFalse(policy.evaluate(5_001L).state.shouldSuspend)
     }
 
-    @Test fun screenOnResumesWithoutWaitingForAnotherSensorEvent() {
+    @Test fun screenOnClearsTheEstimateWithoutWaitingForAnotherSensorEvent() {
         val policy = pocketed()
         assertEquals(4_000L, policy.screenChanged(true, 3_000L).nextCheckAtElapsedMs)
         assertTrue(policy.evaluate(3_999L).state.shouldSuspend)
@@ -116,7 +116,7 @@ class HandsFreePocketPolicyTest {
         assertFalse(update.state.shouldSuspend)
     }
 
-    @Test fun disabledUnavailableAndInvalidSensorsNeverKeepListeningPaused() {
+    @Test fun disabledUnavailableAndInvalidSensorsDoNotAssertPocketCoverage() {
         val policy = pocketed()
         val disabled = policy.stop()
         assertEquals(HandsFreePocketStatus.DISABLED, disabled.state.status)
