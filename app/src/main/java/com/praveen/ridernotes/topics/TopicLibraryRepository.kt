@@ -300,9 +300,11 @@ object TopicLibraryRepository {
         groupId: String,
         uri: Uri,
         index: Int? = null,
-        notes: String? = null
+        notes: String? = null,
+        zipOnly: Boolean = false
     ): Boolean {
         val (displayName, size) = attachmentInfo(context, uri)
+        TopicAttachmentPicker.requireAcceptedName(displayName, zipOnly)
         val itemId = id()
         val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
         val relative = "assets/${itemId}_$safeName"

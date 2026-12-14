@@ -249,14 +249,24 @@ object PhoneMediaStorage {
     }
 
     fun statistics(context: Context): List<String> {
-        val local = listOf(File(context.filesDir, "voice_notes"), File(context.filesDir, "topic_library"))
-            .sumOf { root -> root.walkTopDown().filter { it.isFile && it.extension !in setOf("zip", "tmp") }.sumOf(File::length) }
+        val local = localStorageBytes(context.filesDir)
         val temporary = cache(context).walkTopDown().filter(File::isFile).sumOf(File::length)
         return listOf("On this device  ${storageSize(local)}", "Temporary cache  ${storageSize(temporary)}") +
             CloudSyncManager.configuredDestinations(context).map { (destination, _) ->
                 val bytes = prefs(context).getLong("size:${destination.key}", -1)
                 "${destination.label}  ${if (bytes < 0) "Size not checked" else storageSize(bytes)}"
             }
+    }
+
+    internal fun localStorageBytes(filesDir: File): Long {
+        val topics = File(filesDir, "topic_library")
+        val assets = File(topics, "assets").toPath()
+        return listOf(File(filesDir, "voice_notes"), topics).sumOf { root ->
+            root.walkTopDown().filter { file ->
+                // Attachments are user files, even when their extension is ZIP or TMP.
+                file.isFile && (file.toPath().startsWith(assets) || file.extension !in setOf("zip", "tmp"))
+            }.sumOf(File::length)
+        }
     }
 
     fun cleanup(context: Context, stopped: () -> Boolean): Boolean = synchronized(operationLock) {

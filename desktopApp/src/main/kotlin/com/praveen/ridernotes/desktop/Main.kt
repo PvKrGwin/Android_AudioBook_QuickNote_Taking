@@ -11,6 +11,7 @@ import com.praveen.ridernotes.common.PendingDeviceNotice
 
 import com.praveen.ridernotes.common.CloudStorageFailure
 import com.praveen.ridernotes.common.TopicLink
+import com.praveen.ridernotes.common.topic.TopicAttachmentFiles
 import com.praveen.ridernotes.desktop.DesktopButton as Button
 import com.praveen.ridernotes.desktop.DesktopCheckbox as Checkbox
 import com.praveen.ridernotes.desktop.DesktopDropdownMenuItem as DropdownMenuItem
@@ -2555,6 +2556,7 @@ private fun DesktopMediaActions(
     var pinned by remember(file) { mutableStateOf(DesktopMediaStorage.pinned(snapshot, file)) }
     val cloudOnly = DesktopMediaStorage.isCloudOnly(snapshot, file)
     if (!file.isFile && !cloudOnly) return
+    val zipAttachment = audioPlayer == null && TopicAttachmentFiles.isZip(file.name)
     val playback = audioPlayer?.state
     val activeFile = playback?.file
     val current = activeFile?.name == file.name && playback?.playing == true
@@ -2587,9 +2589,15 @@ private fun DesktopMediaActions(
         DesktopScrollRow("Media playback actions scrollbar", horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(enabled = !busy, onClick = {
                 if (current && activeFile != null && audioPlayer != null) audioPlayer.playOrPause(activeFile)
-                else open { if (audioPlayer != null) audioPlayer.playOrPause(it) else openFile(it) }
+                else open { source ->
+                    if (audioPlayer != null) audioPlayer.playOrPause(source)
+                    else openFile(source).onFailure {
+                        status = "Could not open ${if (zipAttachment) "ZIP archive" else "attachment"}. " +
+                            (it.message ?: "Check the file's default app in Windows.")
+                    }
+                }
             }, contentPadding = if (compact) PaddingValues(horizontal = 8.dp, vertical = 2.dp) else ButtonDefaults.ContentPadding) {
-                Text(if (audioPlayer == null) "Open attachment" else if (!current) "Play recording"
+                Text(if (zipAttachment) "Open ZIP" else if (audioPlayer == null) "Open attachment" else if (!current) "Play recording"
                     else if (playback?.paused == true) "Resume" else "Pause")
             }
             if (current && audioPlayer != null) OutlinedButton(onClick = audioPlayer::stop) { Text("Stop") }
@@ -3459,20 +3467,22 @@ private fun TopicsScreen(
     }
 
     if (showAttachmentNotesDialog) {
+        val zipAttachment = TopicAttachmentFiles.isZip(pendingAttachment?.name)
         DesktopFormDialog(
             onDismissRequest = {
                 showAttachmentNotesDialog = false
                 pendingAttachment = null
                 pointNotes = ""
             },
-            title = { Text("Attachment notes") },
+            title = { Text(if (zipAttachment) "ZIP archive notes" else "Attachment notes") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(pendingAttachment?.name ?: "Selected attachment", fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(
                         pointNotes,
                         { pointNotes = it },
-                        label = { Text("Notes about this file or image (optional)") },
+                        label = { Text(if (zipAttachment) "Notes about this ZIP archive (optional)"
+                            else "Notes about this file or image (optional)") },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -3493,7 +3503,7 @@ private fun TopicsScreen(
                     showAttachmentNotesDialog = false
                     pendingAttachment = null
                     pointNotes = ""
-                }) { Text("Add attachment") }
+                }) { Text(if (zipAttachment) "Add ZIP" else "Add attachment") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -3755,6 +3765,27 @@ private fun TopicsScreen(
                                         }
                                 }
                             }) { Text("+ File") }
+                            TextButton(onClick = {
+                                if (DesktopBattery.lowPercent() != null) {
+                                    onWarning(DesktopBattery.attachmentBlocked)
+                                    return@TextButton
+                                }
+                                chooseAttachment(zipOnly = true)?.let { file ->
+                                    runCatching {
+                                        require(file.isFile && TopicAttachmentFiles.isZip(file.name)) {
+                                            "Choose a ZIP archive (.zip)."
+                                        }
+                                        DeviceStorage.requireSpace(snapshot.libraryRoot, file.length())
+                                    }.onSuccess {
+                                        pendingAttachment = file
+                                        pointNotes = ""
+                                        showAttachmentNotesDialog = true
+                                    }.onFailure {
+                                        DeviceStorageAlerts.report(it)
+                                        onWarning(it.message ?: "Could not add this ZIP archive.")
+                                    }
+                                }
+                            }) { Text("+ ZIP") }
                             if (!recording && pendingTopicAudio == null) {
                                 TextButton(playSound = false, onClick = {
                                     runCatching { recorder.start() }
@@ -4114,6 +4145,9 @@ private fun TopicPointCard(
     val isCurrent = playback.file != null && playback.file?.name == linkedNote?.audioFile?.name
     val expanded = detailExpanded || isCurrent
     val linkedBrowseUrl = linkedNote?.let(::noteBrowseUrl)
+    val zipAttachment = item.type == "ATTACHMENT" && TopicAttachmentFiles.isZip(item.target)
+    val attachmentName = item.target?.takeIf { item.type == "ATTACHMENT" }
+        ?.let(TopicAttachmentFiles::displayName)
     val originalMissing = item.type == "RECORDING" &&
         (linkedNote == null || linkedNote.audioFile?.let {
             it.isFile || DesktopMediaStorage.isCloudOnly(snapshot, it)
@@ -4357,7 +4391,8 @@ private fun TopicPointCard(
                 }
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Type: ${item.type}", fontSize = 12.sp)
+                        Text("Type: ${if (zipAttachment) "ZIP archive" else item.type}", fontSize = 12.sp)
+                        attachmentName?.let { Text("File: $it", fontSize = 12.sp) }
                         pointBody?.takeIf(String::isNotBlank)?.let { body ->
                             if (item.type != "TEXT") Text("Additional notes", fontWeight = FontWeight.SemiBold)
                             Text(pcReadableRichText(TopicRichText.decode(body, item.richText).annotatedString,
@@ -4451,6 +4486,10 @@ private fun TopicPointCard(
                 }
                 }
             } else {
+                if (zipAttachment) {
+                    Text("ZIP archive · $attachmentName", fontSize = 12.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 if (mode != PcReadingMode.COMPACT) (item.additionalNotes ?: item.text)?.takeIf(String::isNotBlank)?.let {
                     Text(it, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
@@ -4819,13 +4858,23 @@ private fun replacePrimaryBackup(primary: File, secondary: File) {
     }
 }
 
-private fun chooseAttachment(): File? {
-    val chooser = JFileChooser().apply { dialogTitle = "Add file to this topic" }
+private fun chooseAttachment(zipOnly: Boolean = false): File? {
+    val chooser = JFileChooser().apply {
+        dialogTitle = if (zipOnly) "Add ZIP archive to this topic" else "Add file to this topic"
+        if (zipOnly) {
+            fileFilter = FileNameExtensionFilter("ZIP archives (*.zip)", "zip")
+            isAcceptAllFileFilterUsed = false
+        }
+    }
     return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
 }
 
 private fun openFile(file: File) = runCatching {
-    if (Desktop.isDesktopSupported()) Desktop.getDesktop().open(file)
+    check(file.isFile) { "Attachment was not found." }
+    check(Desktop.isDesktopSupported()) { "Opening files is not supported on this computer." }
+    val desktop = Desktop.getDesktop()
+    check(desktop.isSupported(Desktop.Action.OPEN)) { "Opening files is not supported on this computer." }
+    desktop.open(file)
 }
 
 private fun openUrl(url: String) = runCatching {

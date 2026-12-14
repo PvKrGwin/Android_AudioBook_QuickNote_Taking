@@ -8,10 +8,12 @@ import com.praveen.ridernotes.appearance.TactileOutlinedButton as OutlinedButton
 import com.praveen.ridernotes.appearance.TactileTextButton as TextButton
 
 import com.praveen.ridernotes.common.TopicLink
+import com.praveen.ridernotes.common.topic.TopicAttachmentFiles
 import com.praveen.ridernotes.common.topic.TopicFolderTree
 import com.praveen.ridernotes.recording.PhoneBattery
 
 import android.animation.ValueAnimator
+import android.content.ClipData
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.SystemClock
@@ -148,6 +150,7 @@ fun TopicLibraryScreen(
     var inputBody by remember { mutableStateOf("") }
     var inputNotes by remember { mutableStateOf("") }
     var pendingAttachmentNotes by remember { mutableStateOf<String?>(null) }
+    var zipAttachmentOnly by remember { mutableStateOf(false) }
     var actionPlacement by remember { mutableStateOf<TopicPlacement?>(null) }
     var linkItemId by remember { mutableStateOf<String?>(null) }
     var linkPickerGroupId by remember { mutableStateOf<String?>(null) }
@@ -229,7 +232,14 @@ fun TopicLibraryScreen(
     }
 
     fun refresh() { library = TopicLibraryRepository.load(context) }
-    fun resetInput() { inputTitle = ""; inputBody = ""; inputNotes = ""; editBody = TextFieldValue(""); dialog = null }
+    fun resetInput() {
+        inputTitle = ""
+        inputBody = ""
+        inputNotes = ""
+        editBody = TextFieldValue("")
+        dialog = null
+        zipAttachmentOnly = false
+    }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val groupId = currentGroupId
         if (uri != null && groupId != null && !PhoneBattery.rejectAttachment(context)) {
@@ -237,13 +247,15 @@ fun TopicLibraryScreen(
                 context,
                 groupId,
                 uri,
-                notes = pendingAttachmentNotes
+                notes = pendingAttachmentNotes,
+                zipOnly = zipAttachmentOnly
             ) }.onSuccess { refresh() }.onFailure {
                 PhoneStorageFeedback.report(context, it)
                 mediaMessage = it.message ?: "Could not add this attachment."
             }
         }
         pendingAttachmentNotes = null
+        zipAttachmentOnly = false
     }
     val replacementPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val itemId = editingItemId
@@ -511,7 +523,9 @@ fun TopicLibraryScreen(
         resetInput(); refresh()
     }
     if (dialog == "attachmentNote") InputDialog(
-        "Attachment notes", "Notes about this file or image (optional)", inputNotes,
+        if (zipAttachmentOnly) "ZIP archive notes" else "Attachment notes",
+        if (zipAttachmentOnly) "Notes about this ZIP archive (optional)" else "Notes about this file or image (optional)",
+        inputNotes,
         { inputNotes = it }, ::resetInput
     ) {
         if (PhoneBattery.rejectAttachment(context)) {
@@ -519,7 +533,7 @@ fun TopicLibraryScreen(
         } else {
             pendingAttachmentNotes = inputNotes
             dialog = null
-            filePicker.launch(arrayOf("*/*"))
+            filePicker.launch(TopicAttachmentPicker.mimeTypes(zipAttachmentOnly))
         }
     }
     if (dialog == "recordings") {
@@ -668,9 +682,18 @@ fun TopicLibraryScreen(
                     if (!PhoneBattery.rejectAttachment(context)) {
                         openPointFolder()
                         inputNotes = ""
+                        zipAttachmentOnly = false
                         dialog = "attachmentNote"
                     }
                 }) { Text("Add file in this folder") }
+                TextButton(onClick = selectOption {
+                    if (!PhoneBattery.rejectAttachment(context)) {
+                        openPointFolder()
+                        inputNotes = ""
+                        zipAttachmentOnly = true
+                        dialog = "attachmentNote"
+                    }
+                }) { Text("Add ZIP archive in this folder") }
                 TextButton(onClick = selectOption {
                     openPointFolder()
                     dialog = "recordings"
@@ -1154,6 +1177,8 @@ fun TopicLibraryScreen(
                 val item = itemById[placement.itemId] ?: return@itemsIndexed
                 val note = if (item.type == TopicLibraryRepository.TYPE_RECORDING) savedNotes.firstOrNull { it.audioFile.name == item.target } else null
                 val attachment = if (item.type == TopicLibraryRepository.TYPE_ATTACHMENT) TopicLibraryRepository.attachmentFile(context, item) else null
+                val zipAttachment = item.type == TopicLibraryRepository.TYPE_ATTACHMENT &&
+                    TopicAttachmentFiles.isZip(item.target)
                 val mediaFile = attachment ?: note?.audioFile
                 val cloudOnly = remember(mediaFile, pinVersion, mediaFile?.isFile, savedNotes) {
                     mediaFile?.let { PhoneMediaStorage.isCloudOnly(context, it) } == true
@@ -1228,7 +1253,7 @@ fun TopicLibraryScreen(
                             )
                             SelectionContainer(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "${displayIndex + 1}. ${item.title}",
+                                    "${displayIndex + 1}. ${if (zipAttachment) "🗜 " else ""}${item.title}",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = itemFont,
                                     maxLines = if (expanded) Int.MAX_VALUE else if (mode == ReadingMode.COMPACT) 2 else 4,
@@ -1271,7 +1296,12 @@ fun TopicLibraryScreen(
                                     }) { Text("Copy text", fontSize = 11.sp) }
                                 }
                             }
-                            Text(item.type.lowercase().replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelSmall)
+                            Text(if (zipAttachment) "ZIP archive" else item.type.lowercase().replaceFirstChar { it.uppercase() },
+                                style = MaterialTheme.typography.labelSmall)
+                            if (zipAttachment) {
+                                Text("File: ${TopicAttachmentFiles.displayName(item.target)}",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
                             displayBody?.takeIf(String::isNotBlank)?.let { body ->
                                 if (item.type != TopicLibraryRepository.TYPE_TEXT) {
                                 Text("Additional notes", fontWeight = FontWeight.SemiBold, fontSize = bodyFont)
@@ -1377,18 +1407,22 @@ fun TopicLibraryScreen(
                                             }.onSuccess { resolved ->
                                                 runCatching {
                                                     val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", resolved)
-                                                    val mime = context.contentResolver.getType(uri) ?: "*/*"
+                                                    val target = item.target ?: resolved.name
+                                                    val mime = TopicAttachmentFiles.openMimeType(target, context.contentResolver.getType(uri))
                                                     context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
-                                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                        .apply { clipData = ClipData.newRawUri(TopicAttachmentFiles.displayName(target), uri) })
                                                 }.onSuccess { mediaMessage = null }
-                                                    .onFailure { mediaMessage = "No app could open this attachment." }
+                                                    .onFailure { mediaMessage = if (zipAttachment) "No app could open this ZIP archive." else "No app could open this attachment." }
                                             }.onFailure {
                                                 PhoneStorageFeedback.report(context, it)
-                                                mediaMessage = it.message ?: "Download failed. Tap Open file to try again."
+                                                mediaMessage = it.message ?: if (zipAttachment) {
+                                                    "Download failed. Tap Open ZIP to try again."
+                                                } else "Download failed. Tap Open file to try again."
                                             }
                                         }
                                     }
-                                }) { Text("Open file") }
+                                }) { Text(if (zipAttachment) "Open ZIP" else "Open file") }
                             }
                         }
                         if (mode == ReadingMode.DETAILED || expanded) {
@@ -1416,9 +1450,18 @@ fun TopicLibraryScreen(
                         addMenuExpanded = false
                         if (!PhoneBattery.rejectAttachment(context)) {
                             inputNotes = ""
+                            zipAttachmentOnly = false
                             dialog = "attachmentNote"
                         }
                     }) { Text("File or image") }
+                    TextButton(onClick = {
+                        addMenuExpanded = false
+                        if (!PhoneBattery.rejectAttachment(context)) {
+                            inputNotes = ""
+                            zipAttachmentOnly = true
+                            dialog = "attachmentNote"
+                        }
+                    }) { Text("ZIP archive") }
                     TextButton(onClick = { addMenuExpanded = false; dialog = "recordings" }) { Text("Existing recording") }
                     TextButton(onClick = { addMenuExpanded = false; onStartRecording(currentGroup.id, null) }) { Text("New recording") }
                 }
