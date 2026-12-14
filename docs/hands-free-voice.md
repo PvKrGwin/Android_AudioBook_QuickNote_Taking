@@ -100,6 +100,12 @@ sub-second music-stream beep receives a music exception. Competing media, a
 positively playing external media session or a detected call always wins. Cleanup
 unregisters all audio/pocket/signal observers and cancels their polls and timers.
 
+The existing Bluetooth screen-on/off chimes and button acknowledgement tones also
+publish bounded own-cue windows. Screen chimes retain their one-second clips and
+media-volume control but use navigation/sonification attributes, so locking or
+unlocking the phone does not reset the media-quiet interval. Cancelling a cue
+releases its window; a call or ended session cannot trigger a fallback sound.
+
 Expected native microphone handoffs allow at most 15 seconds of missing selected
 route evidence while the same headset's matching ports remain present. Verified
 PCM ends this allowance early; observations never extend it. Actual device

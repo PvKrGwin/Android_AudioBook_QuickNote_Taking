@@ -28,6 +28,7 @@ import com.praveen.ridernotes.recording.ControlOperation
 import com.praveen.ridernotes.recording.ControlOwner
 import com.praveen.ridernotes.recording.ControlOwnership
 import com.praveen.ridernotes.recording.ControlPhase
+import com.praveen.ridernotes.recording.HandsFreeAudioActivityMonitor
 import com.praveen.ridernotes.recording.RecordingController
 import com.praveen.ridernotes.recording.RiderRecordTileService
 
@@ -62,6 +63,7 @@ class BleButtonAccessibilityService : AccessibilityService() {
     private val screenCallbackToken = Any()
     private val buttonTones = mutableMapOf<ToneGenerator, ControlLease>()
     private val screenTones = mutableSetOf<ToneGenerator>()
+    private val toneAudioLeases = mutableMapOf<ToneGenerator, HandsFreeAudioActivityMonitor.AppAudioLease>()
 
     private val recordingStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -367,7 +369,9 @@ class BleButtonAccessibilityService : AccessibilityService() {
         val tone = newButtonTone(lease, 90) ?: return 0L
         repeat(count) { index ->
             postButtonCallback(lease, index * ACK_BEEP_INTERVAL_MS) {
-                runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 90) }
+                startOwnedTone(tone, ToneGenerator.TONE_PROP_BEEP, 90, buttonCallbackToken) {
+                    buttonTones[tone] == lease && isCurrentButtonLease(lease)
+                }
             }
         }
         val duration = (count - 1) * ACK_BEEP_INTERVAL_MS + 180L
@@ -384,6 +388,39 @@ class BleButtonAccessibilityService : AccessibilityService() {
 
     private fun releaseButtonTone(tone: ToneGenerator) {
         if (buttonTones.remove(tone) != null) runCatching { tone.release() }
+        toneAudioLeases.remove(tone)?.close()
+    }
+
+    private fun startOwnedTone(
+        tone: ToneGenerator,
+        toneType: Int,
+        durationMs: Int,
+        callbackToken: Any,
+        canPlay: () -> Boolean
+    ): Result<Boolean> {
+        if (destroyed || !canPlay()) return Result.success(false)
+        val windowMs = durationMs.toLong() + TONE_AUDIO_MARGIN_MS
+        val activity = HandsFreeAudioActivityMonitor.beginAppMusicTone(windowMs)
+        toneAudioLeases.remove(tone)?.close()
+        // Monitor callbacks can terminate hands-free or change input ownership.
+        // Recheck the originating reservation and this exact generator afterward.
+        if (destroyed || !activity.isCurrent() || !canPlay()) {
+            activity.close()
+            return Result.success(false)
+        }
+        toneAudioLeases[tone] = activity
+        val result = runCatching { tone.startTone(toneType, durationMs) }
+        if (result.getOrDefault(false)) {
+            handler.postAtTime({ finishToneAudio(tone, activity) }, callbackToken,
+                SystemClock.uptimeMillis() + windowMs)
+        } else finishToneAudio(tone, activity)
+        return result
+    }
+
+    private fun finishToneAudio(tone: ToneGenerator, activity: HandsFreeAudioActivityMonitor.AppAudioLease) {
+        if (toneAudioLeases[tone] !== activity) return
+        toneAudioLeases.remove(tone)
+        activity.close()
     }
 
     private fun postButtonCallback(lease: ControlLease, delayMs: Long, action: () -> Unit) {
@@ -507,10 +544,14 @@ class BleButtonAccessibilityService : AccessibilityService() {
         val tone = newButtonTone(lease, 100) ?: return
         var firstStarted = false
         postButtonCallback(lease, 0L) {
-            firstStarted = runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 160) }.getOrDefault(false)
+            firstStarted = startOwnedTone(tone, ToneGenerator.TONE_PROP_BEEP, 160, buttonCallbackToken) {
+                buttonTones[tone] == lease && isCurrentButtonLease(lease)
+            }.getOrDefault(false)
         }
         postButtonCallback(lease, 320L) {
-            val secondStarted = runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 160) }.getOrDefault(false)
+            val secondStarted = startOwnedTone(tone, ToneGenerator.TONE_PROP_BEEP, 160, buttonCallbackToken) {
+                buttonTones[tone] == lease && isCurrentButtonLease(lease)
+            }.getOrDefault(false)
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "SCREEN_OFF_BUTTON_BEEP: two short beeps requested (first=$firstStarted, second=$secondStarted)",
@@ -532,6 +573,7 @@ class BleButtonAccessibilityService : AccessibilityService() {
         screenTones.toList().forEach { tone ->
             screenTones.remove(tone)
             runCatching { tone.release() }
+            toneAudioLeases.remove(tone)?.close()
         }
         // Releasing SoundPool stops any loaded cue already playing. It is
         // preloaded again when the button loop becomes available.
@@ -617,7 +659,11 @@ class BleButtonAccessibilityService : AccessibilityService() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun playScreenReadyTone() {
-        if (screenTransitionChimes.play(screenOn = true)) return
+        val admittedRevision = ControlOwnership.snapshot.revision
+        if (screenTransitionChimes.play(screenOn = true) {
+                screenCuesAllowed() && ControlOwnership.snapshot.revision == admittedRevision
+            }) return
+        if (!screenCuesAllowed() || ControlOwnership.snapshot.revision != admittedRevision) return
         playScreenTransitionTone(
             tones = intArrayOf(
                 ToneGenerator.TONE_DTMF_1,
@@ -633,7 +679,11 @@ class BleButtonAccessibilityService : AccessibilityService() {
     }
 
     private fun playScreenOffTone() {
-        if (screenTransitionChimes.play(screenOn = false)) return
+        val admittedRevision = ControlOwnership.snapshot.revision
+        if (screenTransitionChimes.play(screenOn = false) {
+                screenCuesAllowed() && ControlOwnership.snapshot.revision == admittedRevision
+            }) return
+        if (!screenCuesAllowed() || ControlOwnership.snapshot.revision != admittedRevision) return
         playScreenTransitionTone(
             tones = intArrayOf(
                 ToneGenerator.TONE_DTMF_9,
@@ -671,7 +721,10 @@ class BleButtonAccessibilityService : AccessibilityService() {
                 // A cue that preceded an owner transition cannot restart after
                 // that operation finishes; each note retains its admission.
                 if (screenCuesAllowed() && ControlOwnership.snapshot.revision == admittedRevision) {
-                    runCatching { generator.startTone(tone, SCREEN_FALLBACK_NOTE_MS) }
+                    startOwnedTone(generator, tone, SCREEN_FALLBACK_NOTE_MS, screenCallbackToken) {
+                        generator in screenTones && screenCuesAllowed() &&
+                            ControlOwnership.snapshot.revision == admittedRevision
+                    }
                         .onFailure { error ->
                             ButtonEventStore.record(
                                 ButtonEvent.recordingResult(
@@ -684,6 +737,7 @@ class BleButtonAccessibilityService : AccessibilityService() {
         }
         handler.postAtTime({
             if (screenTones.remove(generator)) runCatching { generator.release() }
+            toneAudioLeases.remove(generator)?.close()
         }, screenCallbackToken, SystemClock.uptimeMillis() +
             tones.size * SCREEN_FALLBACK_STEP_MS + SCREEN_FALLBACK_RELEASE_MARGIN_MS)
     }
@@ -717,6 +771,7 @@ class BleButtonAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val ACK_BEEP_INTERVAL_MS = 150L
+        private const val TONE_AUDIO_MARGIN_MS = 75L
         private const val WARNING_DOUBLE_PRESS_MS = 800L
         private const val SCREEN_READY_VOLUME = 85
         private const val SCREEN_OFF_VOLUME = 90
@@ -726,4 +781,3 @@ class BleButtonAccessibilityService : AccessibilityService() {
         private const val RECORDING_INDICATOR_BLINK_MS = 500L
     }
 }
-

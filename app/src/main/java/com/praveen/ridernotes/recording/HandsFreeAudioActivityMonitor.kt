@@ -67,6 +67,7 @@ internal class HandsFreeAudioActivityMonitor(
         internalAudio.clear()
         state = State()
         val owner = ++generation
+        liveMonitors.add(this)
         val devices = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
                 if (running && generation == owner) refresh()
@@ -113,6 +114,7 @@ internal class HandsFreeAudioActivityMonitor(
         checkMainThread()
         if (!running) return
         running = false
+        liveMonitors.remove(this)
         generation++
         handler.removeCallbacks(poll)
         cancelDeadline()
@@ -297,8 +299,62 @@ internal class HandsFreeAudioActivityMonitor(
         else -> HandsFreePlaybackKind.OTHER
     }
 
-    private companion object {
-        const val POLL_MS = 500L
-        const val NO_AUDIO_TOKEN = 0L
+    /** A service-owned cue may outlive its originating hands-free session. */
+    class AppAudioLease internal constructor(
+        private val stillCurrent: () -> Boolean,
+        private val finish: () -> Unit
+    ) : AutoCloseable {
+        private var closed = false
+
+        fun isCurrent(): Boolean {
+            checkAppAudioThread()
+            return !closed && stillCurrent()
+        }
+
+        override fun close() {
+            checkAppAudioThread()
+            if (closed) return
+            closed = true
+            finish()
+        }
+    }
+
+    companion object {
+        private const val POLL_MS = 500L
+        private const val NO_AUDIO_TOKEN = 0L
+        private val liveMonitors = linkedSetOf<HandsFreeAudioActivityMonitor>()
+
+        /** No monitor is created or restarted for a cue outside hands-free. */
+        fun beginAppCue(timeoutMs: Long): AppAudioLease = beginAppAudio(timeoutMs, musicTone = false)
+
+        /** Each actual STREAM_MUSIC tone needs its own sub-second allowance. */
+        fun beginAppMusicTone(maxMs: Long): AppAudioLease = beginAppAudio(maxMs, musicTone = true)
+
+        private fun beginAppAudio(timeoutMs: Long, musicTone: Boolean): AppAudioLease {
+            checkAppAudioThread()
+            require(timeoutMs in 1L..(if (musicTone) 999L else HandsFreeInternalAudioWindows.MAX_CUE_MS))
+            val expiresAt = SystemClock.elapsedRealtime() + timeoutMs
+            val targets = liveMonitors.toList().map { monitor ->
+                val owner = monitor.generation
+                val token = if (musicTone) monitor.beginMusicTone(timeoutMs) else monitor.beginInternalAudio(timeoutMs)
+                Triple(monitor, owner, token)
+            }
+            return AppAudioLease(
+                stillCurrent = {
+                    SystemClock.elapsedRealtime() < expiresAt && targets.all { (monitor, owner, _) ->
+                        monitor.running && monitor.generation == owner && monitor.state.callActive != true
+                    }
+                },
+                finish = {
+                    targets.forEach { (monitor, owner, token) ->
+                        if (monitor.running && monitor.generation == owner) monitor.endInternalAudio(token)
+                    }
+                }
+            )
+        }
+
+        private fun checkAppAudioThread() = check(Looper.myLooper() == Looper.getMainLooper()) {
+            "App audio cues must be registered on the main thread."
+        }
     }
 }
