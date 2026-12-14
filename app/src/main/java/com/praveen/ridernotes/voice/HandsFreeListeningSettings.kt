@@ -176,15 +176,17 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("In Bluetooth pocket mode, Play/Resume/Continue resumes available media and ends hands-free. Media starting also ends this mode. Calls end hands-free in every mode; start listening again manually afterward. With recent media or no usable Bluetooth microphone, pocket detection announces and ends the session.",
                     style = MaterialTheme.typography.bodySmall)
-                ToggleChoice("Echo-cancelled microphone (speaker playback)", options.echoCancelled) {
+                ToggleChoice("Noise and echo reduction (phone speaker)", options.echoCancelled) {
                     options = options.copy(echoCancelled = it)
                     WakeListeningPreferences.write(context, options)
                 }
+                Text("Reduces noise and playback echo in the listening microphone using filters supported by your phone. Available filters appear in diagnostics. Bluetooth and headphones bypass these speaker filters. Restart hands-free listening after changing this option.",
+                    style = MaterialTheme.typography.bodySmall)
                 ToggleChoice("Higher wake and Stop sensitivity (more false matches possible)", options.highSensitivity) {
                     options = options.copy(highSensitivity = it)
                     WakeListeningPreferences.write(context, options)
                 }
-                Text("For a quiet-room test, leave echo cancellation off. Turn it on before starting when testing against speaker playback. Standard keyword threshold: 0.25; high sensitivity: 0.15.", style = MaterialTheme.typography.bodySmall)
+                Text("For a quiet-room test, leave noise and echo reduction off. Enable it when testing against phone-speaker playback and compare the sound and wake response. Filtering varies by phone; listening continues if a filter is unavailable. Standard keyword threshold: 0.25; high sensitivity: 0.15.", style = MaterialTheme.typography.bodySmall)
                 if (state.diagnostics != null || state.lastWakePhrase != null || state.lastCommand != null ||
                     state.lastMediaCommandDiagnostic != null) {
                     Text("Last hands-free diagnostics", fontWeight = FontWeight.SemiBold)

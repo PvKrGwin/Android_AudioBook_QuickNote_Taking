@@ -99,8 +99,8 @@ internal class HandsFreeMicrophoneRoute(
     }
 }
 
-/** Communication processing is useful for the loudspeaker, not headphone playback. */
-internal fun useHandsFreeCommunicationSource(
+/** Speaker filters apply only to phone capture alongside loudspeaker playback. */
+internal fun useHandsFreeSpeakerFilters(
     echoCancelled: Boolean,
     externalOutput: Boolean,
     bluetoothCommand: Boolean = false

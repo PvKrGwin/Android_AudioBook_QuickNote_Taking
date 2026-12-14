@@ -15,9 +15,30 @@ final media feedback or restoration. Retry and Back-amount prompts reacquire it
 without resetting the overall wake-turn deadline. Inline `Back 20` keeps the full
 phrase on the phone microphone. Actual note recording has its separate handoff.
 
-Speaker echo cancellation follows the existing option; headphone playback uses
-recognition capture without speaker AEC/NS. Native input can be rebuilt after a
-headset connection change without creating a new hands-free session.
+Idle and command capture always use `VOICE_RECOGNITION`, including with **Noise
+and echo reduction (phone speaker)** enabled. The option requests supported
+`AcousticEchoCanceler` and `NoiseSuppressor` effects independently on that
+`AudioRecord` session. It no longer selects the vendor's `VOICE_COMMUNICATION`
+capture preset. Idle phone-microphone capture does not change `AudioManager.mode`,
+media volume or playback focus to obtain these filters. Existing brief command
+feedback/ducking after an accepted wake is separate.
+
+Each effect must be available, create successfully, provide control, return a
+successful enable status and report enabled. Rejected effects are released;
+unsupported effects leave ordinary recognition capture available. Diagnostics
+sample enabled/control state after recording starts. An enabled report is not
+proof of effective cancellation of another app's media on a particular phone.
+If native capture cannot start after attaching a filter, the recorder and effects
+are released and capture retries once without explicit filters. That fallback
+stays in effect across native input rebuilds for this capture. Unfiltered native,
+permission and route-selection failures retain their normal failure handling.
+No fallback selects the communication preset.
+
+Bluetooth/headphone playback and Bluetooth pocket wake capture bypass these
+speaker filters. Native input can be rebuilt after a headset connection change
+without creating a new hands-free session or resetting the fallback allowance.
+The saved `echo_cancelled` preference and its default remain unchanged. Restart
+hands-free listening after changing the option.
 
 Two independent options under **Hands-free listening → Expand details** default
 off. Existing enabled or disabled choices are retained across an upgrade:
@@ -837,6 +858,20 @@ stale reports, near-start limits, wrong movement, one dispatch and expiry. Bag
 and Pack tests retain the same address, recording-generation and amount-window
 boundaries as Back.
 The Android build validates generated keyword tokens and APK packaging.
+Speaker-filter tests cover the existing speaker/headphone eligibility matrix,
+one unfiltered start retry only after an attached filter, no retries for missing
+effects or unfiltered failures, and retaining the exhausted allowance across
+route changes. A new capture receives its own allowance.
+
+On the phone, compare the same media clip at a fixed volume on the loudspeaker
+with hands-free off, on with noise/echo reduction off, and on with it enabled.
+Check output loudness/quality and wake recognition in each case. The microphone
+diagnostic should retain `recognition source` and separately report AEC/NS as
+enabled, unavailable or not enabled. Bluetooth/headphones should report bypassed
+speaker filters. Vendor processing and acoustic cancellation still require this
+device check; the API does not guarantee an effective echo reference for every
+third-party player. A brief command cue may retain its usual playback ducking.
+
 On-device recognition quality, route noise and response latency still require a
 microphone test. Check Stop, Pause, Play and Back 20 after the recording wake
 beep in both media-linked and standalone mode. Confirm that each note saves,

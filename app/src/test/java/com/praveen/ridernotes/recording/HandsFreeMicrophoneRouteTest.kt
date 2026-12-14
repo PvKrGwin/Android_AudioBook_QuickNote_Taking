@@ -261,13 +261,13 @@ class HandsFreeMicrophoneRouteTest {
         assertNull(route.current())
     }
 
-    @Test fun communicationProcessingIsConfinedToEchoEnabledSpeakerPlayback() {
-        assertTrue(useHandsFreeCommunicationSource(echoCancelled = true, externalOutput = false))
-        assertFalse(useHandsFreeCommunicationSource(echoCancelled = false, externalOutput = false))
-        assertFalse(useHandsFreeCommunicationSource(echoCancelled = true, externalOutput = true))
-        assertFalse(useHandsFreeCommunicationSource(echoCancelled = false, externalOutput = true))
+    @Test fun speakerFiltersAreConfinedToEchoEnabledSpeakerPlayback() {
+        assertTrue(useHandsFreeSpeakerFilters(echoCancelled = true, externalOutput = false))
+        assertFalse(useHandsFreeSpeakerFilters(echoCancelled = false, externalOutput = false))
+        assertFalse(useHandsFreeSpeakerFilters(echoCancelled = true, externalOutput = true))
+        assertFalse(useHandsFreeSpeakerFilters(echoCancelled = false, externalOutput = true))
         // The selected media output can still say speaker while Bluetooth connects.
-        assertFalse(useHandsFreeCommunicationSource(echoCancelled = true, externalOutput = false,
+        assertFalse(useHandsFreeSpeakerFilters(echoCancelled = true, externalOutput = false,
             bluetoothCommand = true))
     }
 

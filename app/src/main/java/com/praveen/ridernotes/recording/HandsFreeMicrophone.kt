@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
 import android.os.SystemClock
 import android.os.Build
@@ -32,8 +33,9 @@ internal class HandsFreeMicrophone(
     private var input: AudioRecord? = null
     private var communicationRouteRequested = false
     private val routing = HandsFreeMicrophoneRoute(ROUTE_TIMEOUT_MS, preferBluetoothWake)
+    private val speakerFilterFallback = HandsFreeSpeakerFilterFallback()
     private var captureFinished = false
-    private var readyAnnounced = false // Reader-thread-owned across source changes.
+    private var readyAnnounced = false // Reader-thread-owned across native input changes.
 
     fun start() {
         synchronized(lock) {
@@ -88,14 +90,16 @@ internal class HandsFreeMicrophone(
             check(minimumBuffer > 0) { "The microphone does not support hands-free audio." }
             while (!closing) {
                 // A headset connection can change while the six-hour session is
-                // active. Rebuild only the native input when its source changes.
-                val communicationSource = useCommunicationSource(manager)
+                // active. Rebuild only the native input when filter eligibility changes.
+                val speakerFilters = useSpeakerFilters(manager)
                 var recorder: AudioRecord? = null
                 var echoCanceler: AcousticEchoCanceler? = null
                 var noiseSuppressor: NoiseSuppressor? = null
                 try {
                     val audio = AudioRecord.Builder()
-                        .setAudioSource(if (communicationSource) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                        // Keep the recognition preset even with speaker filters. The
+                        // communication preset can select vendor VoIP audio processing.
+                        .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
                         .setAudioFormat(
                             AudioFormat.Builder()
                                 .setSampleRate(SAMPLE_RATE)
@@ -110,25 +114,46 @@ internal class HandsFreeMicrophone(
                     val initialInput = if (preferBluetoothWake) {
                         preferBluetooth(manager, audio) ?: error(BLUETOOTH_WAKE_UNAVAILABLE)
                     } else preferPhone(manager, audio, phoneMic)
-                    if (communicationSource) {
-                        echoCanceler = runCatching {
-                            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(audio.audioSessionId) else null
-                        }.getOrNull()
-                        runCatching { echoCanceler?.setEnabled(true) }
-                        noiseSuppressor = runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(audio.audioSessionId) else null }.getOrNull()
-                        runCatching { noiseSuppressor?.setEnabled(true) }
+                    if (speakerFilters) {
+                        echoCanceler = enableInputFilter(AcousticEchoCanceler::isAvailable) {
+                            AcousticEchoCanceler.create(audio.audioSessionId)
+                        }
+                        noiseSuppressor = enableInputFilter(NoiseSuppressor::isAvailable) {
+                            NoiseSuppressor.create(audio.audioSessionId)
+                        }
                     }
-                    val source = if (communicationSource) "communication" else "recognition"
-                    val effects = " · $source source · AEC " + (runCatching { echoCanceler?.enabled == true }.getOrDefault(false)) + " · NS " + (runCatching { noiseSuppressor?.enabled == true }.getOrDefault(false))
                     synchronized(lock) {
                         if (closing) return
                         input = audio
                     }
-                    audio.startRecording()
-                    check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        "The microphone could not start."
+                    try {
+                        audio.startRecording()
+                        check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            "The microphone could not start."
+                        }
+                    } catch (error: IllegalStateException) {
+                        // Only a filter-associated start failure receives this retry.
+                        // The finally block releases this recorder and both effects
+                        // before retrying once on the same recognition preset.
+                        if (!closing && speakerFilterFallback.onStartFailure(
+                                filtersAttached = echoCanceler != null || noiseSuppressor != null
+                            )) {
+                            android.util.Log.w("RiderHandsFree", "Retrying microphone without speaker filters", error)
+                            continue
+                        }
+                        throw error
                     }
-                    readMicrophone(manager, audio, phoneMic, initialInput, effects, communicationSource)
+                    // Report what the platform accepts after capture starts, not just
+                    // whether an effect class is advertised. This is not an acoustic test.
+                    val filterStatus = when {
+                        speakerFilters -> inputFilterStatus("AEC", echoCanceler) + " · " +
+                            inputFilterStatus("NS", noiseSuppressor)
+                        speakerFilterFallback.disabled -> "speaker filters disabled after start failure"
+                        !echoCancelled -> "speaker filters off"
+                        else -> "speaker filters bypassed for external audio"
+                    }
+                    val effects = " · recognition source · $filterStatus"
+                    readMicrophone(manager, audio, phoneMic, initialInput, effects, speakerFilters)
                 } finally {
                     synchronized(lock) { input = null }
                     recorder?.let { audio ->
@@ -162,6 +187,23 @@ internal class HandsFreeMicrophone(
                 onClosed()
             }
         }
+    }
+
+    private fun <T : AudioEffect> enableInputFilter(available: () -> Boolean, create: () -> T?): T? {
+        if (!runCatching(available).getOrDefault(false)) return null
+        val effect = runCatching(create).getOrNull() ?: return null
+        val enabled = runCatching {
+            effect.hasControl() && effect.setEnabled(true) == AudioEffect.SUCCESS && effect.enabled
+        }.getOrDefault(false)
+        if (enabled) return effect
+        runCatching { effect.release() }
+        return null
+    }
+
+    private fun inputFilterStatus(label: String, effect: AudioEffect?): String = when {
+        effect == null -> "$label unavailable on this input"
+        runCatching { effect.hasControl() && effect.enabled }.getOrDefault(false) -> "$label enabled (reported)"
+        else -> "$label not enabled"
     }
 
     private fun bluetoothInput(manager: AudioManager): AudioDeviceInfo? =
@@ -223,8 +265,8 @@ internal class HandsFreeMicrophone(
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && device.type == AudioDeviceInfo.TYPE_BLE_SPEAKER) ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && device.type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
 
-    private fun useCommunicationSource(manager: AudioManager): Boolean {
-        if (preferBluetoothWake) return false
+    private fun useSpeakerFilters(manager: AudioManager): Boolean {
+        if (preferBluetoothWake || speakerFilterFallback.disabled) return false
         val outputs = selectedMediaOutputs(manager) ?: manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
         val externalOutput = outputs.any { device ->
             isBluetoothMedia(device) ||
@@ -232,14 +274,14 @@ internal class HandsFreeMicrophone(
                 device.type == AudioDeviceInfo.TYPE_USB_HEADSET || device.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
                 device.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
         }
-        // Keep a pending Bluetooth turn on one source even while its temporary
+        // Keep a pending Bluetooth turn free of speaker filters while its temporary
         // output is connecting or clearing; otherwise rebuilding could oscillate.
         val bluetoothCommand = routing.current()?.bluetoothAllowed == true && bluetoothInput(manager) != null
-        return useHandsFreeCommunicationSource(echoCancelled, externalOutput, bluetoothCommand)
+        return useHandsFreeSpeakerFilters(echoCancelled, externalOutput, bluetoothCommand)
     }
 
     private fun readMicrophone(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo?,
-                               initialInput: AudioDeviceInfo, effects: String, communicationSource: Boolean) {
+                               initialInput: AudioDeviceInfo, effects: String, speakerFilters: Boolean) {
         val samples = ShortArray(CHUNK_SAMPLES)
         var applied: HandsFreeMicrophoneRoute.Request? = null
         var preferred = initialInput
@@ -249,7 +291,7 @@ internal class HandsFreeMicrophone(
         while (!closing) {
             val request = routing.current() ?: return
             if (applied !== request) {
-                if (useCommunicationSource(manager) != communicationSource) return
+                if (useSpeakerFilters(manager) != speakerFilters) return
                 val selected = synchronized(lock) {
                     if (closing || !routing.isCurrent(request)) return@synchronized null
                     if (preferBluetoothWake && communicationRouteRequested && isBluetooth(preferred)) {
@@ -280,7 +322,7 @@ internal class HandsFreeMicrophone(
             if (closing) return
             val now = SystemClock.elapsedRealtime()
             if (now >= recheckAt) {
-                if (useCommunicationSource(manager) != communicationSource) return
+                if (useSpeakerFilters(manager) != speakerFilters) return
                 recheckAt = now + ROUTE_RECHECK_MS
             }
             val route = audio.routedDevice
