@@ -1,0 +1,43 @@
+name: Publish M17.1 Update 2 APKs
+on:
+  push:
+    branches: [release-m17.1-update-2]
+    paths: ['.github/workflows/release-m17-1-update-2.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Retrieve verified M17.1 build and existing Scrib companion
+        run: |
+          set -euo pipefail
+          gh run download 49414769746 -n RiderNotes-M17.1-Voice-Diagnostics -D .
+          mv app-debug.apk RiderNotes-Android-M17.1-Update2.apk
+          gh release download RiderNotes-M17.1-Update-1 --pattern Scrib-0.26-arm64-v8a.apk --dir .
+          echo '645bdcbba8c73e57c6548bb70a9aab029dd6ee7ba7a3dcc24b9fd2c9d3d38ff2  RiderNotes-Android-M17.1-Update2.apk' | sha256sum --check
+          echo 'ff4356b690389b3e4abec590715a2a8a1bcea5a15e3e0a7766c418efd7471c64  Scrib-0.26-arm64-v8a.apk' | sha256sum --check
+          unzip -tq RiderNotes-Android-M17.1-Update2.apk
+          unzip -tq Scrib-0.26-arm64-v8a.apk
+          sha256sum RiderNotes-Android-M17.1-Update2.apk Scrib-0.26-arm64-v8a.apk > SHA256SUMS.txt
+      - name: Publish APK release from exact tested source
+        run: |
+          cat > release-notes.md <<'NOTES'
+          ## M17.1 Update 2 — Android APKs
+          
+          Rider Notes version 0.2.1-milestone17.1-bt-guard2, from commit 916e1fe. The Android unit-test and build workflow succeeded; the APK is the original CI debug build, not a rebuild or re-sign.
+          
+          - **RiderNotes-Android-M17.1-Update2.apk**: current Rider Notes Android build with connected-headset signal diagnostics, refined pocket thresholds, and speech-clarity changes.
+          - **Scrib-0.26-arm64-v8a.apk**: unchanged offline transcription companion from M17.1 Update 1.
+          - **SHA256SUMS.txt**: checksums for both APKs.
+          
+          **Known issue:** Pocket Bluetooth listening may report “Bluetooth mic unavailable” even with no media playing. Microphone acquisition/retry and the "stock" Stop-command alias are deferred to M17.2 (issues #12 and #13).
+          
+          **Installation:** This is the CI debug APK. Android requires the same signing certificate to update an existing installation. If installation reports a signature mismatch, do not uninstall or clear app data before confirming backups; use a build signed with the same key as your installed app. Scrib need not be reinstalled if already present. The existing Windows portable app remains available in M17.1 Update 1.
+          NOTES
+          gh release create RiderNotes-M17.1-Update-2 RiderNotes-Android-M17.1-Update2.apk Scrib-0.26-arm64-v8a.apk SHA256SUMS.txt --target 916e1fed6b54101fccb8f406fd61c077fcd9c07b --title "Rider Notes M17.1 Update 2 — Android APKs" --notes-file release-notes.md
