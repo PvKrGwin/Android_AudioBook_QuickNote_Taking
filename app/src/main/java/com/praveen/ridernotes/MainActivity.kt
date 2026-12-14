@@ -228,7 +228,7 @@ class MainActivity : ComponentActivity() {
     private var transcriptionSnapshotChange = false
     private var transcriptionForeground = false
     private var transcriptionDownloadMessageActive = false
-    private val transcriptionBacklog by lazy {
+    private val transcriptionBacklog: TranscriptionBacklog by lazy {
         TranscriptionBacklog(this, ::transcriptionResumeLocked) {
             if (!isDestroyed) {
                 transcriptionBacklogMessage.value = transcriptionBacklog.statusMessage()
