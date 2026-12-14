@@ -56,7 +56,8 @@ internal sealed interface VoiceCommand {
             when (words) {
                 "pause", "pause playback", "bus", "bose", "boss", "browse", "puss",
                 "wait", "weight", "way", "eight", "ate", "8" -> Pause
-                "play", "clay", "pray", "prey", "resume", "resume playback" -> Play
+                "play", "clay", "pray", "prey", "resume", "resume playback",
+                "start", "star", "presume", "continue" -> Play
                 // Accept complete phrases, including joined/plural words and
                 // the observed Sound-to-Song transcription; never infer direction.
                 "sound up", "volume up", "soundup", "volumeup", "sounds up", "volumes up",
@@ -71,7 +72,7 @@ internal sealed interface VoiceCommand {
                 "volume don", "volume done", "volume den", "volumes don", "volumes done", "volumes den" -> VolumeDown
                 "record", "record a note", "record note" -> Record
                 "record a standalone note", "record a stand alone note" -> RecordStandalone
-                "stop", "stop recording", "end", "end recording" -> Stop
+                "stop", "stop recording", "top", "top recording", "end", "end recording" -> Stop
                 "exit", "ex it", "eggs it", "egg sit", "eggsit", "exsit", "exist" -> ExitHandsFree
                 else -> parseRewindWords(words, "rewind") ?: parseBackWords(words)
             }
@@ -166,7 +167,8 @@ internal class VoiceCommandListener(private val context: Context) {
                 // hints. A pending rewind amount must keep its numeric context.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !durationOnly) {
                     putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS,
-                        arrayListOf("sound up", "sound down", "volume up", "volume down"))
+                        arrayListOf("sound up", "sound down", "volume up", "volume down",
+                            "play", "resume", "start", "continue", "stop"))
                 }
             }
 

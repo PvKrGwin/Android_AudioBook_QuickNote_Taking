@@ -91,9 +91,9 @@ internal fun HandsFreeListeningSettings(
                 Text("Chit-Chat Notes · Tik-Tik Notes · Panda Notes · Hey Notes", fontWeight = FontWeight.SemiBold)
                 Text("Notes, Nodes and Nuts work with each phrase. Panda also accepts Ponda, Pound and Pan; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("After the beep, Play also accepts Clay, Pray or Prey. Pause also accepts Wait, Weight, Way, Eight, Ate, Bus, Bose, Boss, Browse or Puss. An unclear ordinary command gets one repeat prompt; say just the command again within the next 15-second window.",
+                Text("After the beep, Play also accepts Start, Star, Resume, Presume, Continue, Clay, Pray or Prey. These commands resume available paused media from where the player paused it; they do not restart the item. Pause also accepts Wait, Weight, Way, Eight, Ate, Bus, Bose, Boss, Browse or Puss. An unclear ordinary command gets one repeat prompt; say just the command again within the next 15-second window.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("Stop pauses media when no recording is active. During recording, Stop ends and saves the note.",
+                Text("Stop also accepts Top. Either pauses media when no recording is active. During recording, Stop or Top ends and saves the note; Top recording works too. Nodes remains accepted in place of Notes in the wake phrase.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("After the wake beep, say Sound up or Volume up, or Sound down or Volume down. Each changes the media level by 10 percentage points, rounded to a supported volume step. After a successful command, media that was playing keeps playing or resumes after the confirmation; media that was already paused stays paused. With no available media, the app announces No media.",
                     style = MaterialTheme.typography.bodySmall)
@@ -121,7 +121,7 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("Around 5 minutes 30 seconds, after any current command finishes, the app asks whether to continue and beeps. Say Yes to renew the six-minute timer. An unclear answer gets one repeat prompt, then the app listens quietly for Yes, No or Stop until the original deadline. Exit also saves the note and ends hands-free. Silence or another unclear answer never extends the deadline; without a clear Yes, the note saves and ends. Opening Rider Notes shows the red Stop and save control.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. After Volume up/down succeeds, linked media that was playing before the note resumes; media that was already paused stays paused. An individual recording simply ends without controlling media.",
+                Text("The note saves and “Recording ended” plays first. In media mode, Stop, Top or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. After Volume up/down succeeds, linked media that was playing before the note resumes; media that was already paused stays paused. An individual recording simply ends without controlling media.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
                     style = MaterialTheme.typography.bodySmall)

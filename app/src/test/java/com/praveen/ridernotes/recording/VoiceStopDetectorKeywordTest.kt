@@ -18,8 +18,36 @@ class VoiceStopDetectorKeywordTest {
     }
 
     @Test fun unknownAndUnrelatedLabelsCannotFallThroughToBareStop() {
-        for (label in listOf(null, "", "unknown", "exit", "stop", "panda_back", "recording_exit_command_extra")) {
+        for (label in listOf(null, "", "unknown", "exit", "stop", "top", "panda_back", "recording_exit_command_extra")) {
             assertNull(label, recordingKeyword(label))
+        }
+    }
+
+    @Test fun nativeTopUsesTheExistingArmedStopGate() {
+        val bareStop = recordingKeyword(VoiceWakeAddress.RECORDING_STOP_COMMAND_KEYWORD)!!
+        for (words in listOf("TOP", "TOP RECORDING")) {
+            val gate = RecordingStopCommandGate()
+            assertNull(gate.match(bareStop, words, 100L))
+            assertEquals(RecordingStopCommandGate.Phase.WAITING_WAKE, gate.phase)
+
+            gate.match(Keyword.WAKE, "PANDA NODES", 200L)
+            val cue = gate.afterAudio(false, 8_000, 700L) as RecordingStopCommandGate.Event.CueRequested
+            assertNull(gate.match(bareStop, words, 800L))
+            assertTrue(gate.finishCue(cue.generation, 1_000L, 80L))
+            assertNull(gate.match(bareStop, words, 1_079L))
+            assertEquals(RecordingStopCommandGate.Event.Stop(words), gate.match(bareStop, words, 1_080L))
+            assertNull(gate.match(bareStop, words, 1_081L))
+        }
+    }
+
+    @Test fun addressedTopWithNodesKeepsTheSameStopIntentAcrossWakeFamilies() {
+        for (address in VoiceWakeAddress.entries) {
+            val words = "${address.spokenNames.first()} nodes top"
+            val gate = RecordingStopCommandGate()
+            val addressedStop = recordingKeyword(address.stopKeyword)!!
+            assertEquals(RecordingStopCommandGate.Event.Stop(words), gate.match(addressedStop, words, 100L))
+            assertEquals(RecordingStopCommandGate.Phase.STOPPED, gate.phase)
+            assertNull(gate.match(addressedStop, words, 101L))
         }
     }
 }

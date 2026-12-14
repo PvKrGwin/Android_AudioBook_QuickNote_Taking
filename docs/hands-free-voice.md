@@ -206,25 +206,31 @@ prior Ganesha/Rider/Hey Jarvis addresses are not active commands.
 The token paths were also checked with the pinned model's actual SentencePiece
 tokenizer. In particular, NODES retains the canonical `▁NO DE S` path as well as
 the alternative `▁NO D ES`; the build checks that the canonical path is present.
-STOP's existing `▁ST O P` sequence and PAN's `▁PA N` sequence are canonical for
-this model. PAN also retains the valid alternate path `▁P AN`.
+STOP's existing `▁ST O P` sequence, TOP's `▁TO P` sequence and PAN's `▁PA N`
+sequence are canonical for this model. PAN also retains the valid alternate path
+`▁P AN`. TOP uses the same addressed and armed recording-stop labels as STOP;
+the ordinary wake graph is unchanged.
 
 In hands-free listening, say any address, wait for the beep, then say Record,
 Play, Pause, Stop, Back, **Sound up**, **Sound down**, **Volume up**, **Volume down**
-or Exit. **Clay, Pray and Prey** also mean Play. **Wait, Weight,
+or Exit. **Start, Star, Resume, Presume, Continue, Clay, Pray and Prey** also mean
+Play. A Play command resumes available paused media from the position retained
+by its player; it does not seek to the beginning. **Top** also means Stop.
+**Wait, Weight,
 Way, Eight, Ate, Bus, Bose, Boss, Browse and Puss** also mean Pause inside
 that window or as part of a complete addressed command; the ASR rendering `8`
-is accepted for Eight. Stop maps to Pause when no recording is active. During
-recording, Stop retains its recording-ending meaning. These aliases do not execute as
+is accepted for Eight. Stop and Top map to Pause when no recording is active.
+During recording, both retain the recording-ending meaning. These aliases do not execute as
 bare ambient commands while the app is waiting for a wake phrase. A full
 addressed command is also accepted inside the wake window.
 
 During a voice recording, say the wake phrase, wait for its acknowledgement to
 finish, then promptly say **Stop**, **End**, **Pause**, **Play**, **Sound up/down**,
 **Volume up/down** or **Back** with an optional supported number.
-**Stop recording**, **End recording**, **Resume**
-and **Rewind** work too, as do the existing Pause pronunciation aliases. A full
-phrase such as **Panda Notes Stop** or **Pan Nuts End** remains accepted. A wake
+**Stop recording**, **Top**, **Top recording**, **End recording**, the Play aliases
+listed above and **Rewind** work too, as do the existing Pause pronunciation
+aliases. A full phrase such as **Panda Notes Stop**, **Panda Nodes Top** or
+**Pan Nuts End** is supported. A wake
 phrase alone does not stop the recording. Bare commands outside the armed
 recording command window cannot end it. **Exit** also ends an active hands-free
 recording and then ends its hands-free session.
@@ -234,9 +240,9 @@ announcement before any requested media action:
 
 | Command after the wake beep | Media-linked recording | Individual recording |
 | --- | --- | --- |
-| Stop or End | Save, announce ended, then keep the existing automatic media-resume behavior | Save and announce ended; no media action |
+| Stop, Top or End | Save, announce ended, then keep the existing automatic media-resume behavior | Save and announce ended; no media action |
 | Pause or any accepted Pause alias | Save, announce ended, then leave the linked media paused | Save and announce ended; no media action |
-| Play, Resume, Clay, Pray or Prey | Save, announce ended, then play the original linked media item | Save and announce ended; no media action |
+| Play, Start, Star, Resume, Presume, Continue, Clay, Pray or Prey | Save, announce ended, then play the original linked media item | Save and announce ended; no media action |
 | Sound up/down or Volume up/down | Save, announce ended, then change the original linked media's volume; resume if it was playing before the note, otherwise keep it paused | Save and announce ended; no volume action |
 | Back or Rewind without a number | Ask for seconds while recording; use the answer, or 10 seconds if the answer window stays silent, then save, announce ended, rewind and play | Save and announce ended immediately; no duration question or media action |
 | Back 20, or another supported amount | Save, announce ended, rewind the linked item by that amount, then play | Save and announce ended; no media action |
@@ -251,7 +257,7 @@ A media-linked recording continues during the duration question; its independent
 six-minute limit still applies. After a valid answer or the silent default, the
 note saves and announces ended before the linked media rewinds and plays.
 An individual recording ends on Back without asking for an unused media duration.
-During a recording's amount window, explicit Stop or End can still finish the
+During a recording's amount window, explicit Stop, Top or End can still finish the
 note immediately; Exit saves it and ends hands-free. Pause aliases such as Eight
 and volume commands are not treated as amounts.
 A changed or unavailable original media item produces the
@@ -479,6 +485,15 @@ pending Back number question or the recording-continuation Yes/No question.
 
 ## Playback confirmation and prompt volume
 
+Play, Start, Star, Resume, Presume, Continue, Clay, Pray and Prey all use the same
+explicit Play action. Available paused media resumes from its retained position,
+including after a previous Pause or after adjusting volume while paused. This
+explicit request does not depend on whether the item was playing before an
+earlier command, and it does not issue a seek, skip or restart. The player must
+still expose an available media session; an unavailable item gets the normal
+No media response. These command aliases do not answer a Back amount question
+or the recording-continuation Yes/No question.
+
 Play sends the request before speaking its success acknowledgement. The selected
 media session must report `STATE_PLAYING` for at least 150 ms within five seconds.
 Command dispatch, buffering and connecting alone do not count as playback.
@@ -541,7 +556,8 @@ UI effects are outside the speech-normalization set.
 Wake and recording Stop share `ChitChatWakePcm`, the local streaming Sherpa
 keyword detector. Its target chooses either `chit_chat_wake.txt` or the separate
 `chit_chat_stop.txt` recording grammar. The recording grammar includes wake,
-addressed Stop/End and bare Stop/End labels. `VoiceStopDetector` also uses
+addressed Stop/End/Top and bare Stop/End/Top paths. TOP shares the existing Stop
+intent labels and has no separate action. `VoiceStopDetector` also uses
 `CommandWindowPcm` for complete ending commands after the cue, and
 `RecordingStopCommandGate` admits a bare command only after a wake. The keyword
 spotter uses the same 24 active paths, keyword score 2.0, two trailing blanks,
@@ -550,7 +566,7 @@ audio comes from the existing recording PCM stream; the Stop listener opens no
 additional microphone.
 
 A recording wake waits for 500 ms of quiet before the beep, bounded by two
-seconds, so a one-shot addressed Stop/End can finish first. Resetting the spotter
+seconds, so a one-shot addressed Stop/End/Top can finish first. Resetting the spotter
 after a keyword retains queued feature frames containing a following command.
 Only `WAITING_WAKE` admits a new normal wake. Repeated wake detections while the
 cue is pending or the command/amount window is open do not change its generation,

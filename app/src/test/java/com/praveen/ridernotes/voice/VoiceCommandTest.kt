@@ -324,6 +324,64 @@ class VoiceCommandTest {
     }
 
     @Test
+    fun playAndTopAliasesKeepIntentWithNotesOrNodesAndCurrentRecordingWindows() {
+        val commands = mapOf(
+            "Start" to VoiceCommand.Play,
+            "Star" to VoiceCommand.Play,
+            "Resume" to VoiceCommand.Play,
+            "Presume" to VoiceCommand.Play,
+            "Continue" to VoiceCommand.Play,
+            "Top" to VoiceCommand.Stop,
+            "Top recording" to VoiceCommand.Stop
+        )
+        for ((words, expected) in commands) {
+            assertNull(words, VoiceCommand.parse(words))
+            assertNull(words, VoiceCommand.parseShortBack(words))
+            assertEquals(words, expected, VoiceCommand.parseAfterWake(" ${words.uppercase()}! "))
+            assertNull(words, VoiceCommand.parseRewindDuration(words))
+            assertEquals(words, expected, recordingEndCommandFromTranscript(words, 4L, 4L))
+            assertNull(words, recordingEndCommandFromTranscript(words, null, 4L))
+            assertNull(words, recordingEndCommandFromTranscript(words, 4L, 5L))
+            // A recording's pending amount already permits Stop. Top keeps that
+            // same cancellation meaning; Play aliases cannot escape the stage.
+            assertEquals(words, expected.takeIf { it == VoiceCommand.Stop },
+                recordingEndCommandFromTranscript(words, 4L, 4L, awaitingRewindDuration = true))
+            for (name in listOf("Chit-Chat", "Tik-Tik", "Panda", "Ponda", "Pan", "Hey")) {
+                assertNull("$name $words", VoiceCommand.parseAfterWake("$name $words"))
+                for (note in listOf("Notes", "Nodes")) {
+                    val addressed = "$name $note, $words!"
+                    assertEquals(addressed, expected, VoiceCommand.parse(addressed))
+                    assertEquals(addressed, expected, VoiceCommand.parseAfterWake(addressed))
+                    assertEquals(addressed, expected, recordingEndCommandFromTranscript(addressed))
+                    assertNull(addressed, VoiceCommand.parseShortBack(addressed))
+                    assertNull(addressed, VoiceCommand.parseRewindDuration(addressed))
+                }
+            }
+            for (extra in listOf("do not $words", "don't $words", "$words and pause", "$words tomorrow",
+                "$words ten", "Back $words", "I said $words")) {
+                assertNull(extra, VoiceCommand.parseAfterWake(extra))
+                assertNull(extra, VoiceCommand.parse("Panda Nodes $extra"))
+                assertNull(extra, VoiceCommand.parseRewindDuration(extra))
+            }
+        }
+    }
+
+    @Test
+    fun playAndTopAliasesNeverMatchFragmentsOrStartARecording() {
+        for (phrase in listOf("starter", "started", "restart", "starlight", "stars", "presumed",
+            "continued", "continuing", "topping", "topper", "top up", "top twenty",
+            "start recording", "start a note", "star note", "resume recording", "continue recording")) {
+            assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+            assertNull(phrase, VoiceCommand.parse("Panda Nodes $phrase"))
+            assertNull(phrase, VoiceCommand.parseRewindDuration(phrase))
+            assertNull(phrase, recordingEndCommandFromTranscript(phrase, 4L, 4L))
+        }
+        assertEquals(VoiceCommand.Play, VoiceCommand.parseAfterWake("Resume playback"))
+        assertEquals(VoiceCommand.Record, VoiceCommand.parseAfterWake("Record"))
+        assertEquals(VoiceCommand.Stop, VoiceCommand.parseAfterWake("Stop"))
+    }
+
+    @Test
     fun tikTickAndTicSpellingsCanMixButNeverBecomeTikTok() {
         for (first in listOf("Tik", "Tick", "Tic")) for (second in listOf("Tik", "Tick", "Tic")) {
             for (name in listOf("$first $second", "$first-$second", "$first$second")) {

@@ -82,11 +82,11 @@ continuation resumes it. A later button or voice trigger cannot take over that
 request. Cancelling its accepted recording reservation releases only that
 reservation and restores its associated media context.
 
-A voice-owned recording can finish with Stop/End, Pause, Play or Back after its
+A voice-owned recording can finish with Stop/Top/End, Pause, Play or Back after its
 accepted wake and acknowledgement. These commands first save the note and play
 the recording-ended cue. For a media-linked note, Pause keeps the original item
 paused, Play plays it, and Back rewinds it by the requested supported amount and
-then plays. Stop/End keeps the existing automatic resume path. A standalone
+then plays. Stop/Top/End keeps the existing automatic resume path. A standalone
 recording saves and announces ended without an explicit media command. During
 hands-free recording, Exit also ends the enabled hands-free session after saving
 and the recording-ended announcement.
@@ -260,6 +260,13 @@ A voice playback transaction holds its lease through temporary media pause,
 spoken acknowledgement, command execution and immediate cleanup. Bluetooth
 playback and foreground/manual playback enter the same admission boundary.
 The media gateway validates a supplied playback lease before applying an action.
+
+Start, Star, Resume, Presume, Continue, Clay, Pray and Prey map to the same explicit
+Play operation. An available paused media session may be resumed independently
+of its earlier playing state; the command uses the player's retained position
+without seeking or restarting. Top maps to Stop and uses the existing recording
+Stop gate and labels. These aliases retain the same wake, command-window and
+special-question admission rules as their canonical commands.
 
 An ordinary Rewind retains the media state captured before its temporary pause
 and acknowledgement. After the seek, media that was playing resumes, while media
