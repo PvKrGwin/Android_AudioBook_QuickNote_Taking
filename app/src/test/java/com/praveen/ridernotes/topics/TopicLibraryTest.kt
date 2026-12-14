@@ -1,9 +1,14 @@
 package com.praveen.ridernotes.topics
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 
 class TopicLibraryTest {
     @Test
@@ -24,7 +29,7 @@ class TopicLibraryTest {
         val library = TopicLibrary(listOf(source, child, destination), listOf(text, link, pdf, recording), sourcePlacements)
         var nextId = 0
 
-        val (updated, transfer) = library.transferFolder(source.id, destination.id, copy = true) { "copy-${nextId++}" }
+        val (updated, transfer) = library.transferFolder(source.id, destination.id, copy = true, editedAt = 1_000L) { "copy-${nextId++}" }
 
         val copiedRoot = updated.groups.single { it.id == transfer.resultFolderId }
         val copiedChild = updated.groups.single { it.id == transfer.copiedFolderIds.getValue(child.id) }
@@ -37,11 +42,12 @@ class TopicLibraryTest {
         val copies = updated.placements.drop(sourcePlacements.size)
         assertEquals(listOf(copiedRoot.id, copiedRoot.id, copiedChild.id, copiedChild.id), copies.map { it.groupId })
         assertEquals(listOf(0, 1, 0, 1), copies.map { it.order })
+        assertTrue(copies.all { it.updatedAt == 1_000L })
         assertTrue(copies.first().important)
         assertEquals("RED", copies.first().color)
         val itemsById = updated.items.associateBy(TopicItem::id)
-        assertEquals(text.copy(id = copies[0].itemId), itemsById[copies[0].itemId])
-        assertEquals(link.copy(id = copies[2].itemId), itemsById[copies[2].itemId])
+        assertEquals(text.copy(id = copies[0].itemId, updatedAt = 1_000L), itemsById[copies[0].itemId])
+        assertEquals(link.copy(id = copies[2].itemId, updatedAt = 1_000L), itemsById[copies[2].itemId])
         assertEquals(listOf(pdf.id, recording.id), listOf(copies[1].itemId, copies[3].itemId))
         assertEquals(6, updated.items.size)
         assertTrue(updated.copy(placements = copies).orphanedMediaItems().isEmpty())
@@ -57,7 +63,7 @@ class TopicLibraryTest {
         val placement = TopicPlacement("p", child.id, point.id, 0, important = true, color = "BLUE")
         val library = TopicLibrary(listOf(source, child, destination), listOf(point), listOf(placement))
 
-        val (updated, transfer) = library.transferFolder(source.id, destination.id, copy = false) { error("No new ID expected") }
+        val (updated, transfer) = library.transferFolder(source.id, destination.id, copy = false, editedAt = 1_000L) { error("No new ID expected") }
 
         assertEquals(source.id, transfer.resultFolderId)
         assertEquals(source.copy(parentId = destination.id), updated.groups.first())
@@ -105,5 +111,88 @@ class TopicLibraryTest {
         assertEquals(listOf("astronomy", "zoology"), library.childGroupsByName(null).map { it.id })
         assertEquals(listOf("galaxies", "stars"), library.childGroupsByName("astronomy").map { it.id })
         assertEquals(listOf("elliptical", "spiral"), library.childGroupsByName("galaxies").map { it.id })
+    }
+
+    @Test
+    fun newestEditsSortWithinEachFolderAndFilteredSelection() {
+        val items = listOf(
+            TopicItem("edited", "TEXT", "Edited oldest point", "Text", null, 100L, updatedAt = 600L),
+            TopicItem("recent", "TEXT", "Newer legacy point", "Text", null, 400L),
+            TopicItem("starred", "LINK", "Starred", null, "https://example.com", 200L),
+            TopicItem("child", "TEXT", "Child edit", "Text", null, 300L, updatedAt = 800L)
+        )
+        val points = listOf(
+            TopicPlacement("old-order-first", "root", "recent", 0),
+            TopicPlacement("edited", "root", "edited", 9),
+            TopicPlacement("starred", "root", "starred", 3, important = true, updatedAt = 700L),
+            TopicPlacement("child-old-order-first", "child-folder", "recent", 0),
+            TopicPlacement("child-edited", "child-folder", "child", 1)
+        )
+        val library = TopicLibrary(items = items, placements = points)
+        assertEquals(listOf("starred", "edited", "old-order-first"),
+            library.placementsByLatestEdit(points.filter { it.groupId == "root" }).map { it.id })
+        assertEquals(listOf("child-edited", "child-old-order-first"),
+            library.placementsByLatestEdit(points.filter { it.groupId == "child-folder" }).map { it.id })
+        assertEquals(listOf("child-edited", "starred"),
+            library.placementsByLatestEdit(points.filter { it.itemId in setOf("child", "starred") }).map { it.id })
+        assertEquals(points, library.placements)
+    }
+
+    @Test
+    fun equalEditDatesUseCreatedTimeThenLegacyOrderAndStableIds() {
+        val earlier = TopicItem("early", "TEXT", "Earlier", null, null, 100L, updatedAt = 500L)
+        val later = earlier.copy(id = "later", createdAt = 200L)
+        val points = listOf(
+            TopicPlacement("z", "root", later.id, 0),
+            TopicPlacement("a", "root", later.id, 0),
+            TopicPlacement("order-last", "root", later.id, 1),
+            TopicPlacement("created-first", "root", earlier.id, -1)
+        )
+        val library = TopicLibrary(items = listOf(earlier, later), placements = points)
+        val expected = listOf("a", "z", "order-last", "created-first")
+        assertEquals(expected, library.placementsByLatestEdit().map { it.id })
+        assertEquals(expected, library.placementsByLatestEdit(points.reversed()).map { it.id })
+    }
+
+    @Test
+    fun identicalLocalEditsDoNotAdvanceDatesOrCreateChangedRecords() {
+        val item = TopicItem("text", "TEXT", "Title", "Body", null, 100L, updatedAt = 200L)
+        val placement = TopicPlacement("p", "root", item.id, 0, updatedAt = 250L)
+        assertSame(item, item.withLocalChanges(900L) { it.copy(title = "Title", text = "Body") })
+        assertSame(placement, placement.withLocalChanges(900L) { it.copy(important = false, color = "WHITE") })
+        val edited = item.withLocalChanges(900L) { it.copy(text = "New body") }
+        val highlighted = placement.withLocalChanges(950L) { it.copy(color = "BLUE") }
+        assertEquals(900L, edited.updatedAt)
+        assertEquals(950L, highlighted.updatedAt)
+        assertEquals(100L, edited.createdAt)
+        assertEquals(200L, item.updatedAt)
+        assertEquals(250L, placement.updatedAt)
+    }
+
+    @Test
+    fun libraryRoundTripPreservesRealEditDatesAndOmitsUnknownLegacyDates() {
+        val legacy = TopicItem("legacy", "TEXT", "Legacy", "Old text", null, 100L)
+        val edited = legacy.copy(id = "edited", updatedAt = 800L)
+        val oldPlacement = TopicPlacement("old", "root", legacy.id, 0)
+        val newPlacement = TopicPlacement("new", "root", edited.id, 1, updatedAt = 900L)
+        assertFalse(legacy.toJson().has("updatedAt"))
+        assertFalse(oldPlacement.toJson().has("updatedAt"))
+        val json = JSONObject().put("version", 2)
+            .put("items", JSONArray(listOf(legacy.toJson(), edited.toJson())))
+            .put("placements", JSONArray(listOf(oldPlacement.toJson(), newPlacement.toJson())))
+        val file = File.createTempFile("topic-recency-", ".json")
+        try {
+            file.writeText(json.toString())
+            val loaded = TopicLibraryRepository.readLibrary(file)
+            assertEquals(listOf(legacy, edited), loaded.items)
+            assertEquals(listOf(oldPlacement, newPlacement), loaded.placements)
+            assertEquals(listOf("new", "old"), loaded.placementsByLatestEdit().map { it.id })
+            assertEquals(loaded, TopicLibraryRepository.readLibrary(file))
+            assertFalse(loaded.items.first().toJson().has("updatedAt"))
+            assertEquals(800L, loaded.items.last().toJson().getLong("updatedAt"))
+            assertEquals(900L, loaded.placements.last().toJson().getLong("updatedAt"))
+        } finally {
+            file.delete()
+        }
     }
 }

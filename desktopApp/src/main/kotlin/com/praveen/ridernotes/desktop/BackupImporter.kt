@@ -79,7 +79,8 @@ object BackupImporter {
                     target = it.nullable("target"),
                     createdAt = it.optLong("createdAt"),
                     additionalNotes = it.nullable("additionalNotes"),
-                    richText = it.nullable("richText")
+                    richText = it.nullable("richText"),
+                    updatedAt = it.optLong("updatedAt").coerceAtLeast(0L)
                 )
             },
             placements = library.optJSONArray("placements").objects().map {
@@ -89,7 +90,8 @@ object BackupImporter {
                     itemId = it.getString("itemId"),
                     order = it.optInt("order"),
                     important = it.optBoolean("important"),
-                    color = it.optString("color", "WHITE")
+                    color = it.optString("color", "WHITE"),
+                    updatedAt = it.optLong("updatedAt").coerceAtLeast(0L)
                 )
             },
             colorLegend = library.optJSONObject("colorLegend")?.let { legend ->

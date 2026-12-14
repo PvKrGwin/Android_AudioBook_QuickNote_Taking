@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -106,6 +107,8 @@ fun TopicLibraryScreen(
     onStopPlayback: () -> Unit,
     onRefreshNotes: () -> Unit,
     onGoToOriginalNote: (SavedVoiceNote) -> Unit,
+    onOpenSource: (SavedVoiceNote) -> Unit,
+    onSearchSource: (SavedVoiceNote) -> Unit,
     requestedPointId: String?,
     onPointRequestHandled: (String) -> Unit,
     readOnly: Boolean = false
@@ -145,7 +148,6 @@ fun TopicLibraryScreen(
     var inputBody by remember { mutableStateOf("") }
     var inputNotes by remember { mutableStateOf("") }
     var pendingAttachmentNotes by remember { mutableStateOf<String?>(null) }
-    var insertionIndex by remember { mutableIntStateOf(-1) }
     var actionPlacement by remember { mutableStateOf<TopicPlacement?>(null) }
     var linkItemId by remember { mutableStateOf<String?>(null) }
     var linkPickerGroupId by remember { mutableStateOf<String?>(null) }
@@ -227,7 +229,7 @@ fun TopicLibraryScreen(
     }
 
     fun refresh() { library = TopicLibraryRepository.load(context) }
-    fun resetInput() { inputTitle = ""; inputBody = ""; inputNotes = ""; editBody = TextFieldValue(""); insertionIndex = -1; dialog = null }
+    fun resetInput() { inputTitle = ""; inputBody = ""; inputNotes = ""; editBody = TextFieldValue(""); dialog = null }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val groupId = currentGroupId
         if (uri != null && groupId != null && !PhoneBattery.rejectAttachment(context)) {
@@ -235,15 +237,13 @@ fun TopicLibraryScreen(
                 context,
                 groupId,
                 uri,
-                insertionIndex.takeIf { it >= 0 },
-                pendingAttachmentNotes
+                notes = pendingAttachmentNotes
             ) }.onSuccess { refresh() }.onFailure {
                 PhoneStorageFeedback.report(context, it)
                 mediaMessage = it.message ?: "Could not add this attachment."
             }
         }
         pendingAttachmentNotes = null
-        insertionIndex = -1
     }
     val replacementPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val itemId = editingItemId
@@ -290,15 +290,10 @@ fun TopicLibraryScreen(
     val filtering = filterColor != null || filterStarred || searchQuery.isNotBlank()
     val childGroups = library.childGroupsByName(currentGroup?.id)
         .filter { !filtering || it.id in relevantGroupIds }
-    val allCurrentPlacements = currentGroup?.id?.let { id ->
-        library.placements.filter { it.groupId == id }.sortedBy { it.order }
-    }.orEmpty()
     val placements = if (searchQuery.isNotBlank()) {
-        matchingPlacements.sortedByDescending { placement ->
-            itemById[placement.itemId]?.createdAt ?: 0L
-        }
+        library.placementsByLatestEdit(matchingPlacements)
     } else currentGroup?.id?.let { id ->
-        matchingPlacements.filter { it.groupId == id }.sortedBy { it.order }
+        library.placementsByLatestEdit(matchingPlacements.filter { it.groupId == id })
     }.orEmpty()
 
     LaunchedEffect(requestedPointId) {
@@ -491,7 +486,6 @@ fun TopicLibraryScreen(
                                 groupId = it,
                                 title = inputTitle,
                                 text = editBody.text,
-                                index = insertionIndex.takeIf { value -> value >= 0 },
                                 richText = TopicRichText.encode(editBody)
                             )
                         }
@@ -511,7 +505,7 @@ fun TopicLibraryScreen(
         currentGroupId?.let {
             TopicLibraryRepository.addLink(
                 context, it, inputTitle, inputBody,
-                insertionIndex.takeIf { value -> value >= 0 }, inputNotes
+                notes = inputNotes
             )
         }
         resetInput(); refresh()
@@ -532,8 +526,8 @@ fun TopicLibraryScreen(
         AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Add recording") }, text = {
             LazyColumn { items(savedNotes, key = { it.audioFile.absolutePath }) { note ->
                 TextButton(onClick = {
-                    currentGroupId?.let { TopicLibraryRepository.addRecording(context, it, note.audioFile.name, note.title, insertionIndex.takeIf { value -> value >= 0 }) }
-                    dialog = null; insertionIndex = -1; refresh()
+                    currentGroupId?.let { TopicLibraryRepository.addRecording(context, it, note.audioFile.name, note.title) }
+                    dialog = null; refresh()
                 }) { Text("${note.sourceApp}: ${note.title}") }
             } }
         }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("Close") } })
@@ -617,7 +611,12 @@ fun TopicLibraryScreen(
                 }
             }
         }
-        val pointIndex = allCurrentPlacements.indexOfFirst { it.id == placement.id }
+        fun openPointFolder() {
+            currentGroupId = placement.groupId
+            searchQuery = ""
+        }
+        val sourceNote = actionItem?.takeIf { it.type == TopicLibraryRepository.TYPE_RECORDING }
+            ?.target?.let { target -> savedNotes.firstOrNull { it.audioFile.name == target } }
         val originalNote = actionItem?.target?.let { target ->
             savedNotes.firstOrNull { it.audioFile.name == target && !it.topicOnly }
         }
@@ -628,6 +627,27 @@ fun TopicLibraryScreen(
             Column(
                 modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())
             ) {
+                sourceNote?.let { note ->
+                    if (note.sourceUrlAtPlaybackPosition != null) {
+                        TextButton(onClick = selectOption { onOpenSource(note) }) {
+                            Text("Open video at this time")
+                        }
+                    }
+                    if (note.sourceSearchUrl != null) {
+                        TextButton(onClick = selectOption { onSearchSource(note) }) {
+                            Text(if (note.sourceApp == "YouTube Music") "Search title in YouTube Music"
+                                else "Search title in YouTube")
+                        }
+                    }
+                }
+                if (actionItem?.type == TopicLibraryRepository.TYPE_LINK) {
+                    TextButton(onClick = selectOption {
+                        mediaMessage = runCatching {
+                            val uri = android.net.Uri.parse(TopicLink.parse(actionItem.target).toString())
+                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        }.fold(onSuccess = { null }, onFailure = { TopicLink.unavailable })
+                    }) { Text("Open link") }
+                }
                 TextButton(onClick = selectOption {
                     TopicLibraryRepository.setImportant(context, placement.id, !placement.important)
                     refresh()
@@ -636,39 +656,32 @@ fun TopicLibraryScreen(
                 }
                 TextButton(onClick = selectOption { colorPlacement = placement }) { Text("Set colour") }
                 TextButton(onClick = selectOption {
-                    TopicLibraryRepository.move(context, placement.id, -1)
-                    refresh()
-                }) { Text("Move up") }
-                TextButton(onClick = selectOption {
-                    TopicLibraryRepository.move(context, placement.id, 1)
-                    refresh()
-                }) { Text("Move down") }
-                TextButton(onClick = selectOption {
-                    insertionIndex = pointIndex + 1
+                    openPointFolder()
                     editBody = TextFieldValue("")
                     dialog = "text"
-                }) { Text("Insert text after this point") }
+                }) { Text("Add text in this folder") }
                 TextButton(onClick = selectOption {
-                    insertionIndex = pointIndex + 1
+                    openPointFolder()
                     dialog = "link"
-                }) { Text("Insert web link after this point") }
+                }) { Text("Add web link in this folder") }
                 TextButton(onClick = selectOption {
                     if (!PhoneBattery.rejectAttachment(context)) {
-                        insertionIndex = pointIndex + 1
+                        openPointFolder()
                         inputNotes = ""
                         dialog = "attachmentNote"
                     }
-                }) { Text("Insert file after this point") }
+                }) { Text("Add file in this folder") }
                 TextButton(onClick = selectOption {
-                    insertionIndex = pointIndex + 1
+                    openPointFolder()
                     dialog = "recordings"
-                }) { Text("Insert existing recording after this point") }
+                }) { Text("Add existing recording in this folder") }
                 TextButton(onClick = {
                     if (!selection.isPending && !cloudReadOnly && actionPlacement?.id == placement.id) {
-                        onStartRecording(placement.groupId, pointIndex + 1)
+                        openPointFolder()
+                        onStartRecording(placement.groupId, null)
                         actionPlacement = null
                     }
-                }) { Text("Record after this point") }
+                }) { Text("Record new point in this folder") }
                 TextButton(onClick = selectOption {
                     linkPickerGroupId = null
                     linkItemId = placement.itemId
@@ -908,6 +921,10 @@ fun TopicLibraryScreen(
                 folderSelection.afterFeedback { toolsExpanded = !toolsExpanded }
             })
         }
+        if (currentGroup != null || searchQuery.isNotBlank()) {
+            Text("Points: latest edit first", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (!toolsExpanded && (selectedPlacementIds.isNotEmpty() || filtering || searchQuery.isNotBlank())) {
             Text(
                 listOfNotNull(
@@ -1133,8 +1150,8 @@ fun TopicLibraryScreen(
                     }
                 }
             }
-            items(placements, key = { it.id }) { placement ->
-                val item = itemById[placement.itemId] ?: return@items
+            itemsIndexed(placements, key = { _, placement -> placement.id }) { displayIndex, placement ->
+                val item = itemById[placement.itemId] ?: return@itemsIndexed
                 val note = if (item.type == TopicLibraryRepository.TYPE_RECORDING) savedNotes.firstOrNull { it.audioFile.name == item.target } else null
                 val attachment = if (item.type == TopicLibraryRepository.TYPE_ATTACHMENT) TopicLibraryRepository.attachmentFile(context, item) else null
                 val mediaFile = attachment ?: note?.audioFile
@@ -1211,7 +1228,7 @@ fun TopicLibraryScreen(
                             )
                             SelectionContainer(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "${placement.order + 1}. ${item.title}",
+                                    "${displayIndex + 1}. ${item.title}",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = itemFont,
                                     maxLines = if (expanded) Int.MAX_VALUE else if (mode == ReadingMode.COMPACT) 2 else 4,
@@ -1285,6 +1302,17 @@ fun TopicLibraryScreen(
                                 it.author?.let { value -> Text("Author / creator: $value", fontSize = bodyFont) }
                                 it.playbackPositionLabel?.let { value -> Text("Media time: $value", fontSize = bodyFont) }
                                 Text("Recorded: ${it.recordedAtLabel}", fontSize = bodyFont)
+                                if (it.sourceUrlAtPlaybackPosition != null) {
+                                    OutlinedButton(onClick = { onOpenSource(it) }) {
+                                        Text("Open video at this time")
+                                    }
+                                }
+                                if (it.sourceSearchUrl != null) {
+                                    OutlinedButton(onClick = { onSearchSource(it) }) {
+                                        Text(if (it.sourceApp == "YouTube Music") "Search title in YouTube Music"
+                                            else "Search title in YouTube")
+                                    }
+                                }
                                 PlaybackHighlightedTranscript(
                                     transcript = it.transcript ?: "Transcript not available",
                                     segments = it.transcriptSegments,

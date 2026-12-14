@@ -46,16 +46,40 @@ data class TopicItem(
     val target: String?,
     val createdAt: Long,
     val additionalNotes: String? = null,
-    val richText: String? = null
-)
+    val richText: String? = null,
+    val updatedAt: Long = 0L
+) {
+    internal fun withLocalChanges(editedAt: Long, change: (TopicItem) -> TopicItem): TopicItem {
+        val changed = change(this).copy(updatedAt = updatedAt)
+        return if (changed == this) this else changed.copy(updatedAt = maxOf(editedAt, createdAt, updatedAt))
+    }
+
+    internal fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("type", type).put("title", title)
+        .put("text", text ?: JSONObject.NULL).put("target", target ?: JSONObject.NULL)
+        .put("createdAt", createdAt).put("additionalNotes", additionalNotes ?: JSONObject.NULL)
+        .put("richText", richText ?: JSONObject.NULL)
+        .apply { if (updatedAt > 0L) put("updatedAt", updatedAt) }
+}
 data class TopicPlacement(
     val id: String,
     val groupId: String,
     val itemId: String,
     val order: Int,
     val important: Boolean = false,
-    val color: String = "WHITE"
-)
+    val color: String = "WHITE",
+    val updatedAt: Long = 0L
+) {
+    internal fun withLocalChanges(editedAt: Long, change: (TopicPlacement) -> TopicPlacement): TopicPlacement {
+        val changed = change(this).copy(updatedAt = updatedAt)
+        return if (changed == this) this else changed.copy(updatedAt = maxOf(editedAt, updatedAt))
+    }
+
+    internal fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("groupId", groupId).put("itemId", itemId)
+        .put("order", order).put("important", important).put("color", color)
+        .apply { if (updatedAt > 0L) put("updatedAt", updatedAt) }
+}
 data class TopicLibrary(
     val groups: List<TopicGroup> = emptyList(),
     val items: List<TopicItem> = emptyList(),
@@ -70,6 +94,7 @@ data class TopicLibrary(
         sourceId: String,
         destinationId: String?,
         copy: Boolean,
+        editedAt: Long = 0L,
         newId: () -> String
     ): Pair<TopicLibrary, TopicFolderTransfer> {
         val transfer = TopicFolderTree.transfer(folderNodes(), sourceId, destinationId, copy, newId)
@@ -87,12 +112,13 @@ data class TopicLibrary(
         val copiedItemIds = copiedPlacements.mapTo(hashSetOf(), TopicPlacement::itemId)
         val copiedItems = items.filter {
             it.id in copiedItemIds && (it.type == TopicLibraryRepository.TYPE_TEXT || it.type == TopicLibraryRepository.TYPE_LINK)
-        }.associate { it.id to it.copy(id = newId()) }
+        }.associate { it.id to it.copy(id = newId(), updatedAt = maxOf(it.updatedAt, it.createdAt, editedAt)) }
         val newPlacements = copiedPlacements.map { placement ->
             placement.copy(
                 id = newId(),
                 groupId = transfer.copiedFolderIds.getValue(placement.groupId),
-                itemId = copiedItems[placement.itemId]?.id ?: placement.itemId
+                itemId = copiedItems[placement.itemId]?.id ?: placement.itemId,
+                updatedAt = maxOf(placement.updatedAt, editedAt)
             )
         }
         return this.copy(
@@ -108,6 +134,18 @@ data class TopicLibrary(
                 compareBy<TopicGroup, String>(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
                     .thenBy { it.order }
             )
+
+    internal fun placementsByLatestEdit(candidates: List<TopicPlacement> = placements): List<TopicPlacement> {
+        val itemById = items.associateBy(TopicItem::id)
+        return candidates.sortedWith(
+            compareByDescending<TopicPlacement> { placement ->
+                val item = itemById[placement.itemId]
+                maxOf(item?.createdAt ?: 0L, item?.updatedAt ?: 0L, placement.updatedAt)
+            }.thenByDescending { itemById[it.itemId]?.createdAt ?: 0L }
+                .thenBy { it.order }
+                .thenBy { it.id }
+        )
+    }
 
     internal fun orphanedMediaItems(): List<TopicItem> {
         fun TopicItem.mediaKey(): Pair<String, String>? = target?.let { path ->
@@ -189,7 +227,7 @@ object TopicLibraryRepository {
         destinationId: String?,
         copy: Boolean
     ) {
-        val (updated, transfer) = load(context).transferFolder(sourceId, destinationId, copy, ::id)
+        val (updated, transfer) = load(context).transferFolder(sourceId, destinationId, copy, now(), ::id)
         save(context, updated, folderChangeSummaries = mapOf(transfer.resultFolderId to transfer.summary))
     }
 
@@ -301,12 +339,13 @@ object TopicLibraryRepository {
     @Synchronized fun setAdditionalNotes(context: Context, itemId: String, notes: String) {
         val current = load(context)
         val normalized = notes.trim().takeIf(String::isNotBlank)
-        save(context, current.copy(items = current.items.map { item ->
-            if (item.id == itemId) item.copy(
-                text = if (item.type == TYPE_TEXT) item.text else null,
-                additionalNotes = normalized
-            ) else item
-        }))
+        val editedAt = now()
+        val items = current.items.map { item ->
+            if (item.id == itemId) item.withLocalChanges(editedAt) {
+                it.copy(text = if (it.type == TYPE_TEXT) it.text else null, additionalNotes = normalized)
+            } else item
+        }
+        if (items != current.items) save(context, current.copy(items = items))
     }
 
     @Synchronized fun updateEditablePoint(
@@ -318,8 +357,9 @@ object TopicLibraryRepository {
         richText: String? = null
     ) {
         val current = load(context)
-        save(context, current.copy(items = current.items.map { item ->
-            if (item.id != itemId) item else item.copy(
+        val editedAt = now()
+        val items = current.items.map { item ->
+            if (item.id != itemId) item else item.withLocalChanges(editedAt) { it.copy(
                 title = title.trim().ifBlank { item.title },
                 text = if (item.type == TYPE_TEXT) body else null,
                 additionalNotes = if (item.type == TYPE_TEXT) item.additionalNotes
@@ -327,8 +367,9 @@ object TopicLibraryRepository {
                 target = if (item.type == TYPE_LINK) linkUrl?.trim()?.takeIf(String::isNotBlank)
                     ?: item.target else item.target,
                 richText = richText
-            )
-        }))
+            ) }
+        }
+        if (items != current.items) save(context, current.copy(items = items))
     }
 
     @Synchronized fun replaceAttachment(context: Context, itemId: String, uri: Uri): Boolean {
@@ -344,7 +385,7 @@ object TopicLibraryRepository {
         }?.let { File(folder(context), it) }
         storeAttachment(context, uri, destination, size) {
             save(context, current.copy(items = current.items.map {
-                if (it.id == itemId) it.copy(target = relative) else it
+                if (it.id == itemId) it.withLocalChanges(now()) { value -> value.copy(target = relative) } else it
             }), obsoleteAttachment = oldFile)
         }
         oldFile?.delete()
@@ -392,7 +433,7 @@ object TopicLibraryRepository {
         val from = group.indexOfFirst { it.id == placementId }
         val to = (from + delta).coerceIn(0, group.lastIndex)
         if (from == to) return
-        val moved = group.removeAt(from)
+        val moved = group.removeAt(from).copy(updatedAt = maxOf(now(), placement.updatedAt))
         group.add(to, moved)
         val normalized = group.mapIndexed { index, value -> value.copy(order = index) }
         save(context, current.copy(placements = current.placements.filterNot { it.groupId == placement.groupId } + normalized))
@@ -400,12 +441,20 @@ object TopicLibraryRepository {
 
     @Synchronized fun setImportant(context: Context, placementId: String, important: Boolean) {
         val current = load(context)
-        save(context, current.copy(placements = current.placements.map { if (it.id == placementId) it.copy(important = important) else it }))
+        val editedAt = now()
+        val placements = current.placements.map {
+            if (it.id == placementId) it.withLocalChanges(editedAt) { value -> value.copy(important = important) } else it
+        }
+        if (placements != current.placements) save(context, current.copy(placements = placements))
     }
 
     @Synchronized fun setColor(context: Context, placementId: String, color: String) {
         val current = load(context)
-        save(context, current.copy(placements = current.placements.map { if (it.id == placementId) it.copy(color = color) else it }))
+        val editedAt = now()
+        val placements = current.placements.map {
+            if (it.id == placementId) it.withLocalChanges(editedAt) { value -> value.copy(color = color) } else it
+        }
+        if (placements != current.placements) save(context, current.copy(placements = placements))
     }
 
     @Synchronized fun setLegendMeaning(context: Context, color: String, meaning: String) {
@@ -437,7 +486,7 @@ object TopicLibraryRepository {
     private fun addNewItem(context: Context, groupId: String, item: TopicItem, index: Int?) {
         val current = load(context)
         save(context, current.copy(
-            items = current.items + item,
+            items = current.items + item.copy(updatedAt = maxOf(item.createdAt, item.updatedAt)),
             placements = insertPlacement(current.placements, groupId, item.id, index)
         ))
     }
@@ -445,7 +494,7 @@ object TopicLibraryRepository {
     private fun insertPlacement(existing: List<TopicPlacement>, groupId: String, itemId: String, index: Int?): List<TopicPlacement> {
         val group = existing.filter { it.groupId == groupId }.sortedBy { it.order }.toMutableList()
         val at = (index ?: group.size).coerceIn(0, group.size)
-        group.add(at, TopicPlacement(id(), groupId, itemId, at))
+        group.add(at, TopicPlacement(id(), groupId, itemId, at, updatedAt = now()))
         val normalized = group.mapIndexed { position, value -> value.copy(order = position) }
         return existing.filterNot { it.groupId == groupId } + normalized
     }
@@ -512,8 +561,8 @@ object TopicLibraryRepository {
                     .put("parentId", group.parentId ?: JSONObject.NULL).put("order", group.order)
                     .put("copiedFromPath", group.copiedFromPath)
             }))
-            .put("items", JSONArray(library.items.map { JSONObject().put("id", it.id).put("type", it.type).put("title", it.title).put("text", it.text ?: JSONObject.NULL).put("target", it.target ?: JSONObject.NULL).put("createdAt", it.createdAt).put("additionalNotes", it.additionalNotes ?: JSONObject.NULL).put("richText", it.richText ?: JSONObject.NULL) }))
-            .put("placements", JSONArray(library.placements.map { JSONObject().put("id", it.id).put("groupId", it.groupId).put("itemId", it.itemId).put("order", it.order).put("important", it.important).put("color", it.color) }))
+            .put("items", JSONArray(library.items.map(TopicItem::toJson)))
+            .put("placements", JSONArray(library.placements.map(TopicPlacement::toJson)))
             .put("colorLegend", JSONObject(library.colorLegend))
         val data = root.toString(2).toByteArray(Charsets.UTF_8)
         DeviceStorage.writeAtomically(manifest(context), data.size.toLong(), keepReserve = false) { it.write(data) }
@@ -914,14 +963,14 @@ object TopicLibraryRepository {
         }
     }
 
-    private fun readLibrary(file: File): TopicLibrary {
+    internal fun readLibrary(file: File): TopicLibrary {
         val root = JSONObject(file.readText())
         return TopicLibrary(
             groups = root.optJSONArray("groups").objects().map {
                 TopicGroup(it.getString("id"), it.getString("name"), it.nullable("parentId"), it.optInt("order"), it.nullable("copiedFromPath"))
             },
-            items = root.optJSONArray("items").objects().map { TopicItem(it.getString("id"), it.getString("type"), it.optString("title", "Untitled"), it.nullable("text"), it.nullable("target"), it.optLong("createdAt"), it.nullable("additionalNotes"), it.nullable("richText")) },
-            placements = root.optJSONArray("placements").objects().map { TopicPlacement(it.getString("id"), it.getString("groupId"), it.getString("itemId"), it.optInt("order"), it.optBoolean("important"), it.optString("color", "WHITE")) },
+            items = root.optJSONArray("items").objects().map { TopicItem(it.getString("id"), it.getString("type"), it.optString("title", "Untitled"), it.nullable("text"), it.nullable("target"), it.optLong("createdAt"), it.nullable("additionalNotes"), it.nullable("richText"), it.optLong("updatedAt", 0L)) },
+            placements = root.optJSONArray("placements").objects().map { TopicPlacement(it.getString("id"), it.getString("groupId"), it.getString("itemId"), it.optInt("order"), it.optBoolean("important"), it.optString("color", "WHITE"), it.optLong("updatedAt", 0L)) },
             colorLegend = root.optJSONObject("colorLegend")?.let { legend -> legend.keys().asSequence().associateWith { legend.optString(it) }.filterValues { it.isNotBlank() } }.orEmpty()
         )
     }

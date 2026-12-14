@@ -295,15 +295,7 @@ object DesktopDeltaJournal {
         .put("parentId", value.parentId ?: JSONObject.NULL).put("order", value.order)
         .put("copiedFromPath", value.copiedFromPath).toString()
 
-    private fun itemPayload(value: DesktopTopicItem) = JSONObject()
-        .put("id", value.id).put("type", value.type).put("title", value.title)
-        .put("text", value.text ?: JSONObject.NULL).put("target", value.target ?: JSONObject.NULL)
-        .put("createdAt", value.createdAt)
-        .put("additionalNotes", value.additionalNotes ?: JSONObject.NULL)
-        .put("richText", value.richText ?: JSONObject.NULL).toString()
+    private fun itemPayload(value: DesktopTopicItem) = value.toTopicJson().toString()
 
-    private fun placementPayload(value: DesktopTopicPlacement) = JSONObject()
-        .put("id", value.id).put("groupId", value.groupId).put("itemId", value.itemId)
-        .put("order", value.order).put("important", value.important).put("color", value.color)
-        .toString()
+    private fun placementPayload(value: DesktopTopicPlacement) = value.toTopicJson().toString()
 }

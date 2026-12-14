@@ -3954,6 +3954,8 @@ private fun DetectorScreen(
                         onStopPlayback = onStopNote,
                         onRefreshNotes = onRefreshNotes,
                         onGoToOriginalNote = { note -> showNote(note) },
+                        onOpenSource = onOpenSource,
+                        onSearchSource = onSearchSource,
                         requestedPointId = requestedTopicPointId,
                         onPointRequestHandled = { id ->
                             if (requestedTopicPointId == id) requestedTopicPointId = null

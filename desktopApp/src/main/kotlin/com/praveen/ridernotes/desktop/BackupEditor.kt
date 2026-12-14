@@ -241,14 +241,16 @@ object BackupEditor {
         }
         val copiedPlacements = snapshot.placements.filter { it.groupId in transfer.copiedFolderIds }
         val copiedItemIds = copiedPlacements.mapTo(hashSetOf()) { it.itemId }
+        val copiedAt = now()
         val copiedItems = snapshot.items
             .filter { it.id in copiedItemIds && (it.type == "TEXT" || it.type == "LINK") }
-            .associate { it.id to it.copy(id = id()) }
+            .associate { it.id to it.copy(id = id(), updatedAt = maxOf(copiedAt, it.updatedAt, it.createdAt)) }
         val placements = snapshot.placements + copiedPlacements.map { placement ->
             placement.copy(
                 id = id(),
                 groupId = transfer.copiedFolderIds.getValue(placement.groupId),
-                itemId = copiedItems[placement.itemId]?.id ?: placement.itemId
+                itemId = copiedItems[placement.itemId]?.id ?: placement.itemId,
+                updatedAt = maxOf(copiedAt, placement.updatedAt)
             )
         }
         DesktopUndoStore.capture(snapshot)
@@ -400,7 +402,8 @@ object BackupEditor {
             itemId = source.itemId,
             order = snapshot.placements.count { it.groupId == targetGroupId },
             important = source.important,
-            color = source.color
+            color = source.color,
+            updatedAt = maxOf(now(), source.updatedAt)
         )
         return saveLibrary(snapshot, placements = snapshot.placements + linked)
     }
@@ -423,7 +426,6 @@ object BackupEditor {
 
     fun movePlacement(snapshot: BackupSnapshot, placementId: String, delta: Int): BackupSnapshot {
         DesktopWriteGate.allow(snapshot) ?: return snapshot
-        DesktopUndoStore.capture(snapshot)
         val selected = snapshot.placements.firstOrNull { it.id == placementId } ?: return snapshot
         val siblings = snapshot.placements.filter { it.groupId == selected.groupId }
             .sortedBy { it.order }
@@ -431,9 +433,14 @@ object BackupEditor {
         val from = siblings.indexOfFirst { it.id == placementId }
         val to = (from + delta).coerceIn(0, siblings.lastIndex)
         if (from < 0 || from == to) return snapshot
+        DesktopUndoStore.capture(snapshot)
         siblings.add(to, siblings.removeAt(from))
+        val editedAt = now()
         val updated = snapshot.placements.filterNot { it.groupId == selected.groupId } +
-            siblings.mapIndexed { index, value -> value.copy(order = index) }
+            siblings.mapIndexed { index, value -> value.copy(
+                order = index,
+                updatedAt = if (value.id == selected.id) maxOf(editedAt, value.updatedAt) else value.updatedAt
+            ) }
         return saveLibrary(snapshot, placements = updated)
     }
 
@@ -454,16 +461,20 @@ object BackupEditor {
         color: String? = null
     ): BackupSnapshot {
         DesktopWriteGate.allow(snapshot) ?: return snapshot
-        val existingIds = snapshot.placements.mapTo(mutableSetOf()) { it.id }
-        val targets = placementIds.intersect(existingIds)
+        val targets = snapshot.placements.asSequence().filter { placement ->
+            placement.id in placementIds &&
+                (important != null && important != placement.important || color != null && color != placement.color)
+        }.mapTo(mutableSetOf()) { it.id }
         if (targets.isEmpty()) return snapshot
         DesktopUndoStore.capture(snapshot)
+        val editedAt = now()
         return saveLibrary(
             snapshot,
             placements = snapshot.placements.map { placement ->
                 if (placement.id in targets) placement.copy(
                     important = important ?: placement.important,
-                    color = color ?: placement.color
+                    color = color ?: placement.color,
+                    updatedAt = maxOf(editedAt, placement.updatedAt)
                 ) else placement
             }
         )
@@ -483,17 +494,18 @@ object BackupEditor {
         notes: String
     ): BackupSnapshot {
         DesktopWriteGate.allow(snapshot) ?: return snapshot
-        if (snapshot.items.none { it.id == itemId }) return snapshot
-        DesktopUndoStore.capture(snapshot)
+        val previous = snapshot.items.firstOrNull { it.id == itemId } ?: return snapshot
         val normalized = notes.trim().takeIf(String::isNotBlank)
+        val changed = previous.copy(
+            text = if (previous.type == "TEXT") previous.text else null,
+            additionalNotes = normalized
+        )
+        if (changed == previous) return snapshot
+        DesktopUndoStore.capture(snapshot)
+        val edited = changed.copy(updatedAt = maxOf(now(), previous.updatedAt, previous.createdAt))
         return saveLibrary(
             snapshot,
-            items = snapshot.items.map { item ->
-                if (item.id == itemId) item.copy(
-                    text = if (item.type == "TEXT") item.text else null,
-                    additionalNotes = normalized
-                ) else item
-            }
+            items = snapshot.items.map { item -> if (item.id == itemId) edited else item }
         )
     }
 
@@ -506,18 +518,21 @@ object BackupEditor {
         richText: String? = null
     ): BackupSnapshot {
         DesktopWriteGate.allow(snapshot) ?: return snapshot
-        if (snapshot.items.none { it.id == itemId }) return snapshot
+        val previous = snapshot.items.firstOrNull { it.id == itemId } ?: return snapshot
+        val changed = previous.copy(
+            title = title.trim().ifBlank { previous.title },
+            text = if (previous.type == "TEXT") body else null,
+            additionalNotes = if (previous.type == "TEXT") previous.additionalNotes
+                else body.trim().takeIf(String::isNotBlank),
+            target = if (previous.type == "LINK") linkUrl?.trim()?.takeIf(String::isNotBlank)
+                ?: previous.target else previous.target,
+            richText = richText
+        )
+        if (changed == previous) return snapshot
         DesktopUndoStore.capture(snapshot)
+        val edited = changed.copy(updatedAt = maxOf(now(), previous.updatedAt, previous.createdAt))
         return saveLibrary(snapshot, items = snapshot.items.map { item ->
-            if (item.id != itemId) item else item.copy(
-                title = title.trim().ifBlank { item.title },
-                text = if (item.type == "TEXT") body else null,
-                additionalNotes = if (item.type == "TEXT") item.additionalNotes
-                    else body.trim().takeIf(String::isNotBlank),
-                target = if (item.type == "LINK") linkUrl?.trim()?.takeIf(String::isNotBlank)
-                    ?: item.target else item.target,
-                richText = richText
-            )
+            if (item.id != itemId) item else edited
         })
     }
 
@@ -538,7 +553,7 @@ object BackupEditor {
         DeviceStorage.copy(source, destination)
         val updated = try {
             saveLibrary(snapshot, items = snapshot.items.map {
-                if (it.id == itemId) it.copy(target = relative) else it
+                if (it.id == itemId) it.copy(target = relative, updatedAt = maxOf(now(), it.updatedAt, it.createdAt)) else it
             })
         } catch (error: Exception) {
             if (BackupImporter.reload(snapshot).items.none { it.target == relative }) destination.delete()
@@ -557,10 +572,11 @@ object BackupEditor {
     ): BackupSnapshot {
         require(snapshot.groups.any { it.id == groupId }) { "Topic folder no longer exists" }
         val order = snapshot.placements.count { it.groupId == groupId }
-        val placement = DesktopTopicPlacement(id(), groupId, item.id, order, false, "WHITE")
+        val created = item.copy(updatedAt = maxOf(item.createdAt, item.updatedAt))
+        val placement = DesktopTopicPlacement(id(), groupId, item.id, order, false, "WHITE", updatedAt = now())
         return saveLibrary(
             snapshot,
-            items = snapshot.items + item,
+            items = snapshot.items + created,
             placements = snapshot.placements + placement
         )
     }
@@ -579,18 +595,8 @@ object BackupEditor {
                     .put("parentId", group.parentId ?: JSONObject.NULL).put("order", group.order)
                     .put("copiedFromPath", group.copiedFromPath)
             }))
-            .put("items", JSONArray(items.map { item ->
-                JSONObject().put("id", item.id).put("type", item.type).put("title", item.title)
-                    .put("text", item.text ?: JSONObject.NULL)
-                    .put("target", item.target ?: JSONObject.NULL).put("createdAt", item.createdAt)
-                    .put("additionalNotes", item.additionalNotes ?: JSONObject.NULL)
-                    .put("richText", item.richText ?: JSONObject.NULL)
-            }))
-            .put("placements", JSONArray(placements.map { placement ->
-                JSONObject().put("id", placement.id).put("groupId", placement.groupId)
-                    .put("itemId", placement.itemId).put("order", placement.order)
-                    .put("important", placement.important).put("color", placement.color)
-            }))
+            .put("items", JSONArray(items.map { it.toTopicJson() }))
+            .put("placements", JSONArray(placements.map { it.toTopicJson() }))
             .put("colorLegend", JSONObject(legend))
         val data = root.toString(2).toByteArray(Charsets.UTF_8)
         DeviceStorage.writeAtomically(File(snapshot.libraryRoot, "library.json"), data.size.toLong(), keepReserve = false) {

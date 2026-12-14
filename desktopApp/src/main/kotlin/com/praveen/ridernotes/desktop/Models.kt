@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.desktop
 
 import com.praveen.ridernotes.common.topic.TopicFolderNode
+import org.json.JSONObject
 import java.io.File
 
 data class DesktopTranscriptSegment(
@@ -61,7 +62,8 @@ data class DesktopTopicItem(
     val target: String?,
     val createdAt: Long,
     val additionalNotes: String? = null,
-    val richText: String? = null
+    val richText: String? = null,
+    val updatedAt: Long = 0L
 )
 
 data class DesktopTopicPlacement(
@@ -70,7 +72,8 @@ data class DesktopTopicPlacement(
     val itemId: String,
     val order: Int,
     val important: Boolean,
-    val color: String
+    val color: String,
+    val updatedAt: Long = 0L
 )
 
 data class BackupSnapshot(
@@ -86,3 +89,33 @@ data class BackupSnapshot(
     val sourceZipLastModified: Long,
     val sourceZipLength: Long
 )
+
+/** Editing a shared point updates every placement; placement edits stay local to its folder. */
+internal fun BackupSnapshot.placementsByLatestEdit(
+    candidates: List<DesktopTopicPlacement> = placements
+): List<DesktopTopicPlacement> {
+    val itemById = items.associateBy { it.id }
+    return candidates.sortedWith(
+        compareByDescending<DesktopTopicPlacement> { placement ->
+            val item = itemById[placement.itemId]
+            maxOf(item?.createdAt ?: 0L, item?.updatedAt ?: 0L, placement.updatedAt)
+        }.thenByDescending { itemById[it.itemId]?.createdAt ?: 0L }
+            .thenBy { it.order }
+            .thenBy { it.id }
+    )
+}
+
+// Reuse these payloads for both the local library and cloud deltas. Omitting the
+// legacy zero value avoids turning an unchanged older point into a sync edit.
+internal fun DesktopTopicItem.toTopicJson(): JSONObject = JSONObject()
+    .put("id", id).put("type", type).put("title", title)
+    .put("text", text ?: JSONObject.NULL).put("target", target ?: JSONObject.NULL)
+    .put("createdAt", createdAt)
+    .put("additionalNotes", additionalNotes ?: JSONObject.NULL)
+    .put("richText", richText ?: JSONObject.NULL)
+    .apply { if (updatedAt > 0L) put("updatedAt", updatedAt) }
+
+internal fun DesktopTopicPlacement.toTopicJson(): JSONObject = JSONObject()
+    .put("id", id).put("groupId", groupId).put("itemId", itemId)
+    .put("order", order).put("important", important).put("color", color)
+    .apply { if (updatedAt > 0L) put("updatedAt", updatedAt) }

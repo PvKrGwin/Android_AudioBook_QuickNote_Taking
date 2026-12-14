@@ -3096,9 +3096,9 @@ private fun TopicsScreen(
         if (filtering) expandedGroupIds = expandedGroupIds + relevantGroupIds
     }
 
-    val placements = matchingPlacements
+    val placements = snapshot.placementsByLatestEdit(matchingPlacements
         .filter { searchMode || it.groupId == selectedGroupId }
-        .sortedBy { it.order }
+    )
     val requestedPlacement = requestedPointId?.let { id -> snapshot.placements.firstOrNull { it.id == id } }
     val requestedPointExists = requestedPlacement != null && requestedPlacement.itemId in itemById &&
         snapshot.groups.any { it.id == requestedPlacement.groupId }
@@ -3713,6 +3713,9 @@ private fun TopicsScreen(
                 if (pendingTopicAudio != null) {
                     TextButton(onClick = { saveTopicAudio() }) { Text("Retry saving recording") }
                 }
+            }
+            if (searchMode || selected != null) {
+                Text("Points: latest edit first", fontSize = 12.sp)
             }
             if (showTopicTools) BoxWithConstraints(Modifier.fillMaxWidth()) {
                 DesktopScrollColumn("Topic tools scrollbar", Modifier.heightIn(max = maxHeight * .48f)) {
@@ -4426,8 +4429,6 @@ private fun TopicPointCard(
                     TextButton(onClick = {
                         onChanged(BackupEditor.updatePlacement(snapshot, placement.id, important = !placement.important))
                     }) { Text(if (placement.important) "Unstar" else "Star") }
-                    TextButton(onClick = { onChanged(BackupEditor.movePlacement(snapshot, placement.id, -1)) }) { Text("↑") }
-                    TextButton(onClick = { onChanged(BackupEditor.movePlacement(snapshot, placement.id, 1)) }) { Text("↓") }
                     TextButton(onClick = { showColorDialog = true }) { Text("Color") }
                     TextButton(onClick = {
                         editTitle = item.title
