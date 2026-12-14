@@ -96,6 +96,9 @@ internal object HandsFreeBluetoothCommandRoute {
 
     fun select(inputs: List<Device>, outputs: List<Device>, mediaOutputs: List<Device>?): Selection? {
         if (inputs.isEmpty() || outputs.isEmpty()) return null
+        // Null means the selected route is unknown; an empty filtered list
+        // positively identifies non-Bluetooth media and must stay on the phone.
+        if (mediaOutputs?.isEmpty() == true) return null
         val selectedAddresses = mediaOutputs.orEmpty().map { address(it.address) }
         val knownSelected = selectedAddresses.filterNotNull().distinct()
         if (knownSelected.size > 1 || (selectedAddresses.size > 1 && selectedAddresses.any { it == null })) return null

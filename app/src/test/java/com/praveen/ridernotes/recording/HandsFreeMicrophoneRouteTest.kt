@@ -173,6 +173,16 @@ class HandsFreeMicrophoneRouteTest {
         ))
     }
 
+    @Test fun aKnownNonBluetoothMediaRouteDoesNotSelectAConnectedHeadset() {
+        val address = "AA:BB:CC:DD:EE:01"
+        val inputs = listOf(Device(11, 7, address))
+        val outputs = listOf(Device(21, 7, address))
+        assertNull(HandsFreeBluetoothCommandRoute.select(inputs, outputs, mediaOutputs = emptyList()))
+        // Older Android versions and failed route queries retain one unambiguous fallback.
+        assertEquals(Selection(11, 21),
+            HandsFreeBluetoothCommandRoute.select(inputs, outputs, mediaOutputs = null))
+    }
+
     @Test fun ambiguousOrMismatchedBluetoothDevicesUsePhoneFallback() {
         val first = "AA:BB:CC:DD:EE:01"
         val second = "AA:BB:CC:DD:EE:02"
