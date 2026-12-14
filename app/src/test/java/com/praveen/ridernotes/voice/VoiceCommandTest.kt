@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.voice
 
+import com.praveen.ridernotes.recording.recordingEndCommandFromTranscript
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -53,6 +54,94 @@ class VoiceCommandTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun joinedPluralAndSongVolumeWordsPreserveDirectionAndWakeBoundaries() {
+        val commands = mapOf(
+            "soundup" to VoiceCommand.VolumeUp,
+            "volumeup" to VoiceCommand.VolumeUp,
+            "sounds up" to VoiceCommand.VolumeUp,
+            "volumes up" to VoiceCommand.VolumeUp,
+            "song up" to VoiceCommand.VolumeUp,
+            "songs up" to VoiceCommand.VolumeUp,
+            "sounddown" to VoiceCommand.VolumeDown,
+            "volumedown" to VoiceCommand.VolumeDown,
+            "sounds down" to VoiceCommand.VolumeDown,
+            "volumes down" to VoiceCommand.VolumeDown,
+            "song down" to VoiceCommand.VolumeDown,
+            "songs down" to VoiceCommand.VolumeDown
+        )
+        for ((words, expected) in commands) {
+            assertNull(words, VoiceCommand.parse(words))
+            assertNull(words, VoiceCommand.parseShortBack(words))
+            assertEquals(words, expected, VoiceCommand.parseAfterWake("  ${words.uppercase()}! "))
+            assertNull(words, VoiceCommand.parseRewindDuration(words))
+            for (name in listOf("Chit-Chat", "Tik-Tik", "Panda", "Ponda", "Pan", "Hey")) {
+                assertNull("$name $words", VoiceCommand.parseAfterWake("$name $words"))
+                for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note")) {
+                    val addressed = "$name $note, $words!"
+                    assertEquals(addressed, expected, VoiceCommand.parse(addressed))
+                    assertEquals(addressed, expected, VoiceCommand.parseAfterWake(addressed))
+                    assertNull(addressed, VoiceCommand.parseShortBack(addressed))
+                    assertNull(addressed, VoiceCommand.parseRewindDuration(addressed))
+                }
+            }
+            for (extra in listOf("please $words", "do not $words", "don't $words", "$words please", "$words and play",
+                "$words ten", "back $words", "I said $words")) {
+                assertNull(extra, VoiceCommand.parseAfterWake(extra))
+                assertNull(extra, VoiceCommand.parse("Panda Notes $extra"))
+                assertNull(extra, VoiceCommand.parseRewindDuration(extra))
+            }
+        }
+    }
+
+    @Test
+    fun volumeToleranceNeverGuessesDirectionsOrDistantWords() {
+        for (phrase in listOf("sounds", "volumes", "song", "songs", "soundupdown", "volumedownup",
+            "sounds upper", "volumes downstairs", "sound app", "volume dawn",
+            "sand up", "some down", "volume town", "sound up down", "volume down up")) {
+            assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
+            assertNull(phrase, VoiceCommand.parse("Panda Notes $phrase"))
+            assertNull(phrase, VoiceCommand.parseRewindDuration(phrase))
+        }
+    }
+
+    @Test
+    fun observedDownTranscriptsAreAcceptedOnlyWithinACompleteVolumePhrase() {
+        for (down in listOf("don", "done", "den")) {
+            assertNull(down, VoiceCommand.parseAfterWake(down))
+            assertNull(down, VoiceCommand.parse("Panda Notes $down"))
+            assertNull(down, VoiceCommand.parseRewindDuration(down))
+            assertNull(down, VoiceCommand.parseAfterWake("Back $down"))
+            for (noun in listOf("sound", "volume", "sounds", "volumes", "song", "songs")) {
+                val words = "$noun $down"
+                assertNull(words, VoiceCommand.parse(words))
+                assertEquals(words, VoiceCommand.VolumeDown, VoiceCommand.parseAfterWake(" ${words.uppercase()}! "))
+                assertNull(words, VoiceCommand.parseShortBack(words))
+                assertNull(words, VoiceCommand.parseRewindDuration(words))
+                assertEquals(words, VoiceCommand.VolumeDown,
+                    recordingEndCommandFromTranscript(words, 4L, 4L))
+                assertNull(words, recordingEndCommandFromTranscript(words, null, 4L))
+                assertNull(words, recordingEndCommandFromTranscript(words, 4L, 5L))
+                for (wake in listOf("Chit-Chat Nodes", "Tik-Tik Nuts", "Panda Notes", "Hey Notes")) {
+                    val addressed = "$wake, $words!"
+                    assertEquals(addressed, VoiceCommand.VolumeDown, VoiceCommand.parse(addressed))
+                    assertEquals(addressed, VoiceCommand.VolumeDown, VoiceCommand.parseAfterWake(addressed))
+                    assertNull(addressed, VoiceCommand.parseRewindDuration(addressed))
+                    assertNull(addressed, VoiceCommand.parse("$wake Back $words"))
+                }
+                assertNull(words, VoiceCommand.parseAfterWake("Panda $words"))
+                for (extra in listOf("do not $words", "don't $words", "$words and play",
+                    "$words up", "$words down", "$words ten", "I said $words")) {
+                    assertNull(extra, VoiceCommand.parseAfterWake(extra))
+                    assertNull(extra, VoiceCommand.parse("Panda Notes $extra"))
+                    assertNull(extra, VoiceCommand.parseRewindDuration(extra))
+                }
+            }
+        }
+        assertEquals(VoiceCommand.VolumeUp, VoiceCommand.parseAfterWake("Sound up"))
+        assertEquals(VoiceCommand.VolumeUp, VoiceCommand.parse("Panda Notes Volume up"))
     }
 
     @Test

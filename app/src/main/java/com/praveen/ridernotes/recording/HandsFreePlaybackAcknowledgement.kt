@@ -47,7 +47,7 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         perform(command, lease, target = null, afterRecording = false, onFinished)
     }
 
-    /** Rewind retains the selected item and playing state from before the wake cue took focus. */
+    /** Retains the selected item and playing state from before the wake cue took focus. */
     fun perform(
         command: VoiceCommand,
         lease: ControlLease,
@@ -112,7 +112,7 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
         }
     }
 
-    /** A volume command never pauses or resumes a player just to acknowledge it. */
+    /** Volume restoration finishes before its cue, which never takes the player's audio focus. */
     private fun performVolume(
         increase: Boolean,
         lease: ControlLease,
@@ -140,8 +140,8 @@ internal class HandsFreePlaybackAcknowledgement(private val context: Context, pr
                 else -> VoiceCommandFeedback.Cue.MEDIA_ACTION_UNAVAILABLE
             }
             onFeedback(result.message)
-            // Some players pause on transient focus loss instead of ducking.
-            // Preserve both playing and paused states throughout this command.
+            // The gateway has already restored and confirmed pre-command playing
+            // media. A cue must not pause it again or start originally paused media.
             playCue(hold, cue.resourceId, takeFocus = false) { played ->
                 val reported = if (played) result else result.copy(
                     message = result.message + " · voice feedback unavailable"

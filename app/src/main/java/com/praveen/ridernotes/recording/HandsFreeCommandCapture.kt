@@ -75,6 +75,7 @@ internal class HandsFreeCommandCapture(
     private var windowGeneration = 0L
     private var windowLease: ControlLease? = null
     private var commandPlaybackTarget: Pair<ControlLease, MediaControlGateway.VoicePlaybackTarget>? = null
+    private var commandVolumeTarget: Pair<ControlLease, MediaControlGateway.VoicePlaybackTarget>? = null
     private val commandTurn = HandsFreeCommandTurn()
     private var turnExpiry: Runnable? = null
     private var cooldownObserved = false // Reader-thread-owned.
@@ -169,6 +170,7 @@ internal class HandsFreeCommandCapture(
             // Some players pause as soon as the wake cue takes transient focus.
             // Preserve the original item and play state for this whole wake turn.
             commandPlaybackTarget = lease to MediaControlGateway.voicePlaybackTarget(appContext)
+            commandVolumeTarget = lease to MediaControlGateway.voicePlaybackTarget(appContext, requireIdentifiedPaused = true)
             directBackWindow = directBack
             awaitingRewindDuration = false
             commandAfter = after
@@ -396,6 +398,7 @@ internal class HandsFreeCommandCapture(
             if (releaseLease) {
                 awaitingRewindDuration = false
                 commandPlaybackTarget = null
+                commandVolumeTarget = null
             }
             previous
         }
@@ -547,6 +550,11 @@ internal class HandsFreeCommandCapture(
     fun playbackTargetFor(lease: ControlLease): MediaControlGateway.VoicePlaybackTarget? =
         synchronized(windowLock) {
             commandPlaybackTarget?.takeIf { it.first == lease && ControlOwnership.isCurrent(lease) }?.second
+        }
+
+    fun volumeTargetFor(lease: ControlLease): MediaControlGateway.VoicePlaybackTarget? =
+        synchronized(windowLock) {
+            commandVolumeTarget?.takeIf { it.first == lease && ControlOwnership.isCurrent(lease) }?.second
         }
 
     /** Timeout callbacks retain the input lease; claim a silent default at most once. */

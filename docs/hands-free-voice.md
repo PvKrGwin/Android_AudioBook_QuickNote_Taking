@@ -237,7 +237,7 @@ announcement before any requested media action:
 | Stop or End | Save, announce ended, then keep the existing automatic media-resume behavior | Save and announce ended; no media action |
 | Pause or any accepted Pause alias | Save, announce ended, then leave the linked media paused | Save and announce ended; no media action |
 | Play, Resume, Clay, Pray or Prey | Save, announce ended, then play the original linked media item | Save and announce ended; no media action |
-| Sound up/down or Volume up/down | Save, announce ended, then change the original linked media's volume; leave it paused until Play | Save and announce ended; no volume action |
+| Sound up/down or Volume up/down | Save, announce ended, then change the original linked media's volume; resume if it was playing before the note, otherwise keep it paused | Save and announce ended; no volume action |
 | Back or Rewind without a number | Ask for seconds while recording; use the answer, or 10 seconds if the answer window stays silent, then save, announce ended, rewind and play | Save and announce ended immediately; no duration question or media action |
 | Back 20, or another supported amount | Save, announce ended, rewind the linked item by that amount, then play | Save and announce ended; no media action |
 | Exit during hands-free | Save, announce ended, close hands-free with confirmation, then normal Stop-style media restoration | Save, announce ended, then close hands-free with confirmation; no media action |
@@ -425,10 +425,34 @@ rounded to a supported volume step and limited to the minimum or maximum. This
 is a fixed portion of the range, not 10% of the current level. Coarse volume
 controls move by at least one step, so the exact percentage can vary by device.
 
-Volume works with playing or paused media and keeps that playback state. It
-does not issue Play, Pause or Rewind. Without a usable media item, the app gives
-the **No media** response and leaves volume unchanged. It checks the original
-selected session and item before changing volume or reporting success.
+Keep saying the normal command. The shared parser accepts these bounded
+transcription variations after an accepted wake:
+
+| Intended words | Accepted recognized text |
+| --- | --- |
+| Down after Sound, Song or Volume | `down`, `don`, `done`, `den` |
+| Sound in a complete up/down command | `sound`, `sounds`, `song`, `songs` |
+| Volume in a complete up/down command | `volume`, `volumes` |
+| Joined canonical words | `soundup`, `sounddown`, `volumeup`, `volumedown` |
+
+For example, **Song don**, **Sound den** and **Volume done** all mean volume
+down. Each form must be a complete command in the proper wake/command context.
+A direction on its own, a longer phrase such as **song down the road**, and a
+volume phrase during a Back amount or recording-continuation question do not
+authorize a volume change. The parser does not guess a direction from a noun.
+
+The regular foreground Android listener supplies the four canonical volume
+phrases as optional recognition hints on Android 13 and later, outside a Back
+amount question. The device's recognition service may ignore these hints. The
+hands-free command decoder retains its existing configuration; these recognition
+tolerances are handled by the shared command parser.
+
+Volume works with playing or paused media. After a successful command, media
+that was playing keeps playing or resumes after the confirmation; media that was
+already paused stays paused. Volume does not seek. Without a usable media item,
+the app gives the **No media** response and leaves volume unchanged. It checks
+the original selected session and item before changing volume or reporting
+success, and restores playback only on that same item.
 
 Each accepted request writes the volume once and then waits briefly for readback;
 confirmation never retries the write on another output. Physical route-change
@@ -447,8 +471,9 @@ app instead says **Volume is already at maximum** or **Volume is already at
 minimum** and leaves the level unchanged.
 
 During a hands-free media-linked recording, Volume up/down first saves the note
-and announces ended, then adjusts the original linked media. It leaves that
-media paused until an explicit Play command. During an individual recording,
+and announces ended, then adjusts the original linked media. After success, it
+resumes media that was playing when the note started; media that was already
+paused stays paused. During an individual recording,
 the same command only saves and ends the note. Volume commands do not answer a
 pending Back number question or the recording-continuation Yes/No question.
 
@@ -465,8 +490,10 @@ response rather than Playing.
 
 The temporary cue focus is released before requesting Play. Once playback is
 confirmed, the Playing cue does not request focus again; this avoids immediately
-pausing media apps that do not duck for transient announcements. Volume commands
-also avoid a temporary pause or automatic resume. Other cues keep their existing
+pausing media apps that do not duck for transient announcements. A volume change
+does not deliberately pause playback. After a successful volume command, playback
+that was paused for the recording or its confirmation resumes only if the
+original media was playing. Other cues keep their existing
 temporary pause and same-item restoration behavior, except timed rewind on a
 seek-only player: if its media stayed playing, success and failure cues do not
 take focus and cannot deliberately pause it for the announcement. An explicit
@@ -576,8 +603,9 @@ After saving and the recording-ended cue, a typed ownership transition replaces
 the finishing recording lease with a fresh playback lease for the same voice
 owner. There is no idle gap for another controller or delayed auto-resume to
 enter, and stale recorder callbacks retain the old identity. Explicit Pause,
-Play, Back or Volume up/down supersedes the older automatic resume. Volume only
-changes the original target's volume and leaves it paused. Standalone recordings do not
+Play, Back or Volume up/down supersedes the older automatic resume. After a
+successful volume change, the new playback operation restores the original
+target only if it was playing when the recording started. Standalone recordings do not
 make this media handoff. Ordinary Stop/End preserves the normal resume path.
 Independent Bluetooth/manual ownership protections continue to apply.
 

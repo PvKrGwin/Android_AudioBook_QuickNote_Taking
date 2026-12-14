@@ -57,8 +57,18 @@ internal sealed interface VoiceCommand {
                 "pause", "pause playback", "bus", "bose", "boss", "browse", "puss",
                 "wait", "weight", "way", "eight", "ate", "8" -> Pause
                 "play", "clay", "pray", "prey", "resume", "resume playback" -> Play
-                "sound up", "volume up" -> VolumeUp
-                "sound down", "volume down" -> VolumeDown
+                // Accept complete phrases, including joined/plural words and
+                // the observed Sound-to-Song transcription; never infer direction.
+                "sound up", "volume up", "soundup", "volumeup", "sounds up", "volumes up",
+                "song up", "songs up" -> VolumeUp
+                // These Down spellings were observed in command diagnostics.
+                // Keep them scoped to a complete sound/volume phrase.
+                "sound down", "sounddown", "sounds down",
+                "sound don", "sound done", "sound den", "sounds don", "sounds done", "sounds den",
+                "song down", "songs down", "song don", "song done", "song den",
+                "songs don", "songs done", "songs den",
+                "volume down", "volumedown", "volumes down",
+                "volume don", "volume done", "volume den", "volumes don", "volumes done", "volumes den" -> VolumeDown
                 "record", "record a note", "record note" -> Record
                 "record a standalone note", "record a stand alone note" -> RecordStandalone
                 "stop", "stop recording", "end", "end recording" -> Stop
@@ -151,6 +161,14 @@ internal class VoiceCommandListener(private val context: Context) {
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            .apply {
+                // Supported Android recognizers may use these optional phrase
+                // hints. A pending rewind amount must keep its numeric context.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !durationOnly) {
+                    putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS,
+                        arrayListOf("sound up", "sound down", "volume up", "volume down"))
+                }
+            }
 
         fun finish() {
             if (recognizer === active) cancel()

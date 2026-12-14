@@ -850,7 +850,7 @@ object MediaControlGateway {
         } else setPlaying(context, target, playing = true)
     }
 
-    /** Changes the selected output only; never pauses, resumes, or takes audio focus. */
+    /** Changes the selected output, then restores pre-command playing media without taking focus. */
     internal fun adjustPlaybackVolume(
         context: Context,
         increase: Boolean,
@@ -934,7 +934,15 @@ object MediaControlGateway {
                         )
                     }
                 }
-                if (waiting) resumeHandler.postDelayed(this, VOLUME_CONFIRMATION_POLL_MS) else finish(result)
+                if (waiting) {
+                    resumeHandler.postDelayed(this, VOLUME_CONFIRMATION_POLL_MS)
+                } else if (result.status == VoicePlaybackStatus.SUCCESS &&
+                    target is VoicePlaybackTarget.Available && target.wasPlaying) {
+                    // The wake cue, retry prompt or a preceding recording may
+                    // have paused this exact item before the volume operation.
+                    // Restore once after readback; originally paused media stays paused.
+                    resumeAfterMediaCommand(app, target, owner, result, "volume change", ::finish)
+                } else finish(result)
             }
         }
         confirm.run()
@@ -1342,27 +1350,36 @@ object MediaControlGateway {
         executeTimedRewind(app, request) { result ->
             if (result.status == VoicePlaybackStatus.SUCCESS &&
                 target is VoicePlaybackTarget.Available && target.wasPlaying) {
-                resumeAfterTimedRewind(app, target, owner, result, ::complete)
+                resumeAfterMediaCommand(app, target, owner, result, "rewind", ::complete)
             } else complete(result)
         }
     }
 
-    /** A foreground voice prompt can pause an item before rewind takes its position snapshot. */
-    private fun resumeAfterTimedRewind(
+    /** Restores the same pre-command item after a confirmed volume change or timed seek. */
+    private fun resumeAfterMediaCommand(
         context: Context,
         target: VoicePlaybackTarget.Available,
         lease: ControlLease,
-        rewound: VoicePlaybackResult,
+        completedCommand: VoicePlaybackResult,
+        commandLabel: String,
         onFinished: (VoicePlaybackResult) -> Unit
     ) {
         fun complete(playback: VoicePlaybackResult) {
-            onFinished(rewound.copy(
+            onFinished(completedCommand.copy(
                 status = playback.status,
-                message = "${rewound.message} · ${playback.message}",
-                diagnostic = rewound.diagnostic?.let { "$it; playback=${playback.message}" }
+                message = "${completedCommand.message} · ${playback.message}",
+                diagnostic = completedCommand.diagnostic?.let { "$it; playback=${playback.message}" }
             ))
         }
-        timedRewindGuard(context, lease)?.let { complete(it); return }
+        fun interrupted(): VoicePlaybackResult? = when {
+            !ControlOwnership.allows(lease.owner, ControlAction.PLAYBACK, lease) -> playbackOwnershipFailure()
+            CallControlGateway.hasOngoingCall(context) ->
+                VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Playback restoration interrupted by a call")
+            lease.owner == ControlOwner.HANDS_FREE && HandsFreeSession.batteryTooLow(context) ->
+                VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Hands-free playback restoration interrupted by low battery")
+            else -> null
+        }
+        interrupted()?.let { complete(it); return }
         // This verifies the same session/item and rejects a call, another player,
         // a recording, or an expired command lease before dispatching Play.
         val requested = resumeHandsFreeMedia(context, target, lease)
@@ -1373,7 +1390,7 @@ object MediaControlGateway {
         val confirmation = PlaybackStartConfirmation(SystemClock.elapsedRealtime())
         val check = object : Runnable {
             override fun run() {
-                timedRewindGuard(context, lease)?.let { complete(it); return }
+                interrupted()?.let { complete(it); return }
                 val observed = confirmedHandsFreePlayback(context, target, lease)
                 if (observed != null && observed.status != VoicePlaybackStatus.SUCCESS) {
                     complete(observed)
@@ -1384,7 +1401,7 @@ object MediaControlGateway {
                         resumeHandler.postDelayed(this, TIMED_REWIND_CONFIRMATION_POLL_MS)
                     PlaybackStartConfirmation.Result.CONFIRMED -> complete(checkNotNull(observed))
                     PlaybackStartConfirmation.Result.TIMED_OUT -> complete(VoicePlaybackResult(
-                        VoicePlaybackStatus.FAILED, "The media app did not confirm that playback resumed after rewind."
+                        VoicePlaybackStatus.FAILED, "The media app did not confirm that playback resumed after $commandLabel."
                     ))
                 }
             }

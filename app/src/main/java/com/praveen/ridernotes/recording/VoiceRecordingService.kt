@@ -623,8 +623,12 @@ class VoiceRecordingService : Service() {
                 }
                 ControlOwnership.markActive(lease)
                 try {
-                    val rewindTarget = if (command is VoiceCommand.Rewind) handsFreeCapture?.playbackTargetFor(lease) else null
-                    handsFreePlayback.perform(if (command == VoiceCommand.Stop) VoiceCommand.Pause else command, lease, rewindTarget) { result ->
+                    val commandTarget = when (command) {
+                        is VoiceCommand.Rewind -> handsFreeCapture?.playbackTargetFor(lease)
+                        VoiceCommand.VolumeUp, VoiceCommand.VolumeDown -> handsFreeCapture?.volumeTargetFor(lease)
+                        else -> null
+                    }
+                    handsFreePlayback.perform(if (command == VoiceCommand.Stop) VoiceCommand.Pause else command, lease, commandTarget) { result ->
                         if (handsFreeCommandLease == lease && ControlOwnership.isCurrent(lease)) {
                             HandsFreeSession.updateMessage(result.message)
                         }

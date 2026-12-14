@@ -95,7 +95,9 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("Stop pauses media when no recording is active. During recording, Stop ends and saves the note.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("After the wake beep, say Sound up or Volume up, or Sound down or Volume down. Each changes the media level by 10 percentage points, rounded to a supported volume step. It works while media is playing or paused and keeps that state. With no available media, the app announces No media.",
+                Text("After the wake beep, say Sound up or Volume up, or Sound down or Volume down. Each changes the media level by 10 percentage points, rounded to a supported volume step. After a successful command, media that was playing keeps playing or resumes after the confirmation; media that was already paused stays paused. With no available media, the app announces No media.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Keep saying Sound or Volume normally. The complete phrase also works if Down is recognized as Don, Done or Den, or Sound as Song. For example, Song don and Volume done both mean volume down. A direction on its own, extra words or a volume phrase during the Back number question does not change volume.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("To end hands-free without touching the phone, say any wake phrase, wait for the beep, then say Exit. During hands-free recording, a complete phrase such as “Panda Notes Exit” works too. The note saves and announces ended before the closing confirmation and hands-free exit.",
                     style = MaterialTheme.typography.bodySmall)
@@ -119,7 +121,7 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("Around 5 minutes 30 seconds, after any current command finishes, the app asks whether to continue and beeps. Say Yes to renew the six-minute timer. An unclear answer gets one repeat prompt, then the app listens quietly for Yes, No or Stop until the original deadline. Exit also saves the note and ends hands-free. Silence or another unclear answer never extends the deadline; without a clear Yes, the note saves and ends. Opening Rider Notes shows the red Stop and save control.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. Volume up/down changes the original linked media's volume and leaves it paused until Play. An individual recording simply ends without controlling media.",
+                Text("The note saves and “Recording ended” plays first. In media mode, Stop or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. After Volume up/down succeeds, linked media that was playing before the note resumes; media that was already paused stays paused. An individual recording simply ends without controlling media.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
                     style = MaterialTheme.typography.bodySmall)

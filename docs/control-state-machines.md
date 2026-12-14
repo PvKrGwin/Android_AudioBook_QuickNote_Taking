@@ -268,6 +268,14 @@ session, media item and current lease; it must not start another item or revive 
 cancelled command. This applies to explicit amounts and the silent 10-second
 default alike.
 
+A volume command similarly retains the original target's playing state through
+its adjustment and confirmation. After success, previously playing media keeps
+playing or resumes, while previously paused media stays paused. A command that
+ends a media-linked recording uses the state captured when that recording
+started; its temporary recording pause does not turn a playing item into an
+originally paused target. Standalone recordings make no volume or playback
+request.
+
 Automatic restoration waits while any operation owns control. When ownership
 returns to idle, the pending restoration is retried using the existing player,
 media-item and call checks. A newer explicit playback operation supersedes an
@@ -275,10 +283,11 @@ older pending automatic resume, so that old work cannot undo a new Pause/Back
 command. No unrelated media session is selected solely to satisfy a delayed
 restore.
 
-After an explicit recording-ending Pause, Play or Back, automatic restoration
+After an explicit recording-ending Pause, Play, Back or Volume command, automatic restoration
 is superseded before the typed playback handoff. The playback acknowledgement
 uses the captured original target, and Back requests Play only after rewind
-succeeds. The ordinary Play confirmation still waits for actual playback state.
+succeeds. Volume restores that target after success only when it was originally
+playing. The ordinary Play confirmation still waits for actual playback state.
 
 ## User-visible state
 
