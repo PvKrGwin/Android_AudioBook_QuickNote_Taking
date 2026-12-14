@@ -1157,18 +1157,29 @@ class VoiceRecordingService : Service() {
             }
         }
         if (retryCapture != null && retryPrompt != null) {
+            guardPocketReturnFromPhoneCapture(retryCapture)
             if (!retryCapture.preparePromptAudio(retryPrompt, ::speakCue)) finishHandsFreeCommand(lease)
         } else afterHandsFreeCommandAudioRelease(lease, ::speakCue)
     }
 
     private fun afterHandsFreeCommandAudioRelease(lease: ControlLease, action: () -> Unit) {
         val capture = handsFreeCapture
+        guardPocketReturnFromPhoneCapture(capture)
         val continueIfCurrent = {
             if (handsFreeCommandLease == lease && ControlOwnership.isCurrent(lease) && canHandleHandsFreeCommand()) {
                 action()
             }
         }
         if (capture == null) continueIfCurrent() else capture.releaseCommandAudio(continueIfCurrent)
+    }
+
+    private fun guardPocketReturnFromPhoneCapture(capture: HandsFreeCommandCapture?) {
+        if (isPocketBluetoothListening() && capture?.preferBluetoothWake == false) {
+            // Pocket detection can occur during a command admitted on the old
+            // phone capture. Its temporary SCO release precedes the idle swap.
+            beginPocketBluetoothHandoff(handsFreeAudioState.selectedBluetoothAddress ?:
+                handsFreeBluetoothHandoff.address)
+        }
     }
 
     private fun finishHandsFreeCommand(lease: ControlLease) {
