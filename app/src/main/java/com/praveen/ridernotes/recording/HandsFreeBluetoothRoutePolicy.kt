@@ -10,6 +10,15 @@ internal object HandsFreeBluetoothRoutePolicy {
 
     data class Selection(val route: Route, val address: String?, val status: String)
 
+    /** Positive matches survive incomplete entries; only a complete list can prove absence. */
+    data class Presence(val addresses: Set<String>, val complete: Boolean = true) {
+        fun hasAddress(address: String): Boolean? = when {
+            address in addresses -> true
+            complete -> false
+            else -> null
+        }
+    }
+
     fun select(outputs: List<Output>?): Selection {
         if (outputs.isNullOrEmpty() || outputs.any { !it.known }) {
             return Selection(Route.UNKNOWN, null, "System media route is unavailable; Bluetooth signal is unknown.")
@@ -36,7 +45,7 @@ internal object HandsFreeBluetoothRoutePolicy {
     fun resolve(
         media: Selection,
         communication: Selection,
-        present: Set<String>?,
+        present: Presence?,
         trackedAddress: String?
     ): Selection {
         val selected = when {
@@ -52,38 +61,49 @@ internal object HandsFreeBluetoothRoutePolicy {
             else -> media
         }
         if (selected.route == Route.NON_BLUETOOTH && trackedAddress != null) {
-            if (present == null) {
-                return Selection(Route.UNKNOWN, null, "Bluetooth device presence cannot be verified; signal is unknown.")
-            }
-            if (trackedAddress !in present) {
-                return Selection(Route.UNKNOWN, null, "Bluetooth headset disconnected; signal is unavailable.")
+            when (present?.hasAddress(trackedAddress)) {
+                null -> return Selection(Route.UNKNOWN, null,
+                    "Bluetooth device presence cannot be verified; signal is unknown.")
+                false -> return Selection(Route.UNKNOWN, null,
+                    "Bluetooth headset disconnected; signal is unavailable.")
+                true -> Unit
             }
         }
         if (selected.route == Route.BLUETOOTH && selected.address != null) {
-            if (present == null) {
-                return Selection(Route.BLUETOOTH, null, "Bluetooth device presence cannot be verified; signal is unknown.")
-            }
-            if (selected.address !in present) {
-                return Selection(Route.UNKNOWN, null, "Bluetooth media device disconnected; signal is unavailable.")
+            when (present?.hasAddress(selected.address)) {
+                null -> return Selection(Route.BLUETOOTH, null,
+                    "Bluetooth device presence cannot be verified; signal is unknown.")
+                false -> return Selection(Route.UNKNOWN, null,
+                    "Bluetooth media device disconnected; signal is unavailable.")
+                true -> Unit
             }
         }
         return selected
     }
 
     /** Keep one existing client through route changes without creating another connection attempt. */
-    fun retainProbe(address: String, selectedAddress: String?, present: Set<String>?): Boolean =
-        (present == null || address in present) && (selectedAddress == null || selectedAddress == address)
+    fun retainProbe(address: String, selectedAddress: String?, present: Presence?): Boolean =
+        present?.hasAddress(address) != false && (selectedAddress == null || selectedAddress == address)
 
     fun normalizeAddress(value: String): String? = value.trim().uppercase(Locale.ROOT).takeIf {
         addressPattern.matches(it) && it != "00:00:00:00:00:00" && it != "02:00:00:00:00:00"
     }
 
-    /** Redaction or a failed query must not invent a physical disconnect/reconnect epoch. */
-    fun presentAddresses(outputs: List<Output>?): Set<String>? {
-        if (outputs == null || outputs.any { !it.known }) return null
-        val addresses = outputs.filter { it.bluetooth }.map { normalizeAddress(it.address) }
-        if (addresses.any { it == null }) return null
-        return addresses.filterNotNull().toSet()
+    /** Incomplete unrelated outputs must neither hide a known headset nor invent a disconnect. */
+    fun inspectPresence(outputs: List<Output>?): Presence? {
+        if (outputs == null) return null
+        var complete = true
+        val addresses = buildSet {
+            for (output in outputs) {
+                if (!output.known) {
+                    complete = false
+                } else if (output.bluetooth) {
+                    val address = normalizeAddress(output.address)
+                    if (address == null) complete = false else add(address)
+                }
+            }
+        }
+        return Presence(addresses, complete)
     }
 
     /** LE HCI RSSI is in dBm; 127 means unavailable and must never count as a strong signal. */
@@ -108,9 +128,10 @@ internal class HandsFreeBluetoothProbeBudget {
 
     private val devices = mutableMapOf<String, Device>()
 
-    fun observePresent(addresses: Set<String>) {
+    fun observePresent(presence: HandsFreeBluetoothRoutePolicy.Presence) {
         devices.forEach { (address, state) ->
-            val present = address in addresses
+            // A partial inventory can confirm a return, but cannot create a disappearance.
+            val present = presence.hasAddress(address) ?: return@forEach
             if (!present && state.present && state.attempts > 0) state.absentAfterAttempt = true
             if (present && !state.present && state.absentAfterAttempt) {
                 state.eligible = state.succeeded || state.attempts < MAX_UNSUPPORTED_ATTEMPTS

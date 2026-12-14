@@ -121,6 +121,11 @@ It allows one ten-second GATT attempt per actual device disappearance/reappearan
 one RSSI request in flight, and a three-second read timeout. Devices which never
 provided a valid reading get at most two attempts per session; proven devices can
 retry after real reconnections. Unsupported devices are not reconnected endlessly.
+Presence is checked for the exact selected headset address. A valid matching entry
+remains usable when another output has an unknown type or a redacted Bluetooth
+address. If the selected address is missing from an incomplete device list, its
+presence remains unknown; only a complete list can establish disappearance.
+Incomplete lists therefore cannot manufacture reconnect attempts or signal recovery.
 Proximity debounce holds at most a five-second wake lock.
 
 The audio-activity observer uses public playback and communication-mode callbacks

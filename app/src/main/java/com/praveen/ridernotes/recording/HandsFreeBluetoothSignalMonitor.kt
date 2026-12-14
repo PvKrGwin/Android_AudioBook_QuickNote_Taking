@@ -104,7 +104,7 @@ internal class HandsFreeBluetoothSignalMonitor(
     private fun refresh() {
         if (!running) return
         // Available outputs track physical attachment only. They never nominate the active route.
-        val present = HandsFreeBluetoothRoutePolicy.presentAddresses(runCatching {
+        val present = HandsFreeBluetoothRoutePolicy.inspectPresence(runCatching {
             audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.map(::output)
         }.getOrNull())
         present?.let(budget::observePresent)

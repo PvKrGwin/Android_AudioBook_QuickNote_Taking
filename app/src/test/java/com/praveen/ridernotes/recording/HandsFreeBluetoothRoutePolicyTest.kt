@@ -11,6 +11,9 @@ class HandsFreeBluetoothRoutePolicyTest {
     private val second = "AA:BB:CC:DD:EE:02"
     private fun output(bluetooth: Boolean, address: String = "") =
         HandsFreeBluetoothRoutePolicy.Output(bluetooth, address)
+    private fun presence(vararg addresses: String) =
+        HandsFreeBluetoothRoutePolicy.Presence(addresses.toSet())
+    private val unidentifiedOutput = HandsFreeBluetoothRoutePolicy.Output(false, "", known = false)
     private val phone = HandsFreeBluetoothRoutePolicy.select(listOf(output(false)))
     private val bluetooth = HandsFreeBluetoothRoutePolicy.select(listOf(output(true, address)))
     private val unknown = HandsFreeBluetoothRoutePolicy.select(null)
@@ -52,50 +55,100 @@ class HandsFreeBluetoothRoutePolicyTest {
     }
 
     @Test fun failedOrRedactedPresenceQueriesDoNotInventDisconnects() {
-        assertNull(HandsFreeBluetoothRoutePolicy.presentAddresses(null))
-        assertNull(HandsFreeBluetoothRoutePolicy.presentAddresses(listOf(output(true))))
-        assertNull(HandsFreeBluetoothRoutePolicy.presentAddresses(listOf(output(true, address), output(true))))
-        assertNull(HandsFreeBluetoothRoutePolicy.presentAddresses(
-            listOf(HandsFreeBluetoothRoutePolicy.Output(false, "", known = false))
-        ))
-        assertEquals(emptySet<String>(), HandsFreeBluetoothRoutePolicy.presentAddresses(emptyList()))
-        assertEquals(emptySet<String>(), HandsFreeBluetoothRoutePolicy.presentAddresses(listOf(output(false))))
-        assertEquals(setOf(address), HandsFreeBluetoothRoutePolicy.presentAddresses(
+        assertNull(HandsFreeBluetoothRoutePolicy.inspectPresence(null))
+        for (outputs in listOf(listOf(output(true)), listOf(unidentifiedOutput))) {
+            val partial = checkNotNull(HandsFreeBluetoothRoutePolicy.inspectPresence(outputs))
+            assertFalse(partial.complete)
+            assertNull(partial.hasAddress(address))
+        }
+        assertEquals(presence(), HandsFreeBluetoothRoutePolicy.inspectPresence(emptyList()))
+        assertEquals(presence(), HandsFreeBluetoothRoutePolicy.inspectPresence(listOf(output(false))))
+        assertEquals(presence(address), HandsFreeBluetoothRoutePolicy.inspectPresence(
             listOf(output(true, address), output(true, address.lowercase()), output(false))
         ))
     }
 
+    @Test fun selectedHeadsetCanBeProbedDespiteAnUnrelatedUnidentifiedOutput() {
+        for (unresolved in listOf(unidentifiedOutput, output(true), output(true, "02:00:00:00:00:00"))) {
+            val partial = checkNotNull(HandsFreeBluetoothRoutePolicy.inspectPresence(
+                listOf(output(true, address.lowercase()), unresolved)
+            ))
+            assertFalse(partial.complete)
+            assertEquals(true, partial.hasAddress(address))
+            assertNull(partial.hasAddress(second))
+
+            val selected = HandsFreeBluetoothRoutePolicy.resolve(bluetooth, phone, partial, address)
+            assertEquals(HandsFreeBluetoothRoutePolicy.Route.BLUETOOTH, selected.route)
+            assertEquals(address, selected.address)
+            // A confirmed switch to phone audio still works when the tracked headset is present.
+            assertEquals(HandsFreeBluetoothRoutePolicy.Route.NON_BLUETOOTH,
+                HandsFreeBluetoothRoutePolicy.resolve(phone, phone, partial, address).route)
+        }
+    }
+
+    @Test fun anUnmatchedPartialInventoryCannotProveDisconnectOrPhoneRecovery() {
+        val partial = checkNotNull(HandsFreeBluetoothRoutePolicy.inspectPresence(
+            listOf(output(true, second), unidentifiedOutput)
+        ))
+        val selected = HandsFreeBluetoothRoutePolicy.resolve(bluetooth, phone, partial, address)
+        assertEquals(HandsFreeBluetoothRoutePolicy.Route.BLUETOOTH, selected.route)
+        assertNull(selected.address)
+        assertFalse(selected.status.contains("disconnected"))
+        val phoneRecovery = HandsFreeBluetoothRoutePolicy.resolve(phone, phone, partial, address)
+        assertEquals(HandsFreeBluetoothRoutePolicy.Route.UNKNOWN, phoneRecovery.route)
+        assertNull(phoneRecovery.address)
+        assertFalse(phoneRecovery.status.contains("disconnected"))
+
+        assertTrue(HandsFreeBluetoothRoutePolicy.retainProbe(address, null, partial))
+        assertFalse(HandsFreeBluetoothRoutePolicy.retainProbe(address, null, presence(second)))
+        assertFalse(HandsFreeBluetoothRoutePolicy.retainProbe(address, second, partial))
+    }
+
+    @Test fun positivePresenceCannotResolveAnAmbiguousSelectedRoute() {
+        val partial = checkNotNull(HandsFreeBluetoothRoutePolicy.inspectPresence(
+            listOf(output(true, address), unidentifiedOutput)
+        ))
+        for (outputs in listOf(
+            listOf(output(true, address), unidentifiedOutput),
+            listOf(output(true, address), output(true)),
+            listOf(output(true, address), output(true, second))
+        )) {
+            val selected = HandsFreeBluetoothRoutePolicy.select(outputs)
+            assertNull(HandsFreeBluetoothRoutePolicy.resolve(selected, phone, partial, address).address)
+        }
+    }
+
     @Test fun scoCommunicationRouteOverridesTemporaryPhoneMediaOutput() {
-        val selected = HandsFreeBluetoothRoutePolicy.resolve(phone, bluetooth, setOf(address), address)
+        val selected = HandsFreeBluetoothRoutePolicy.resolve(phone, bluetooth, presence(address), address)
         assertEquals(HandsFreeBluetoothRoutePolicy.Route.BLUETOOTH, selected.route)
         assertEquals(address, selected.address)
         val redactedSco = HandsFreeBluetoothRoutePolicy.select(listOf(output(true)))
-        val unconfirmed = HandsFreeBluetoothRoutePolicy.resolve(phone, redactedSco, setOf(address), address)
+        val unconfirmed = HandsFreeBluetoothRoutePolicy.resolve(phone, redactedSco, presence(address), address)
         assertEquals(HandsFreeBluetoothRoutePolicy.Route.UNKNOWN, unconfirmed.route)
         assertNull(unconfirmed.address)
     }
 
     @Test fun missingCommunicationRouteCannotProvePhoneMode() {
         assertEquals(HandsFreeBluetoothRoutePolicy.Route.UNKNOWN,
-            HandsFreeBluetoothRoutePolicy.resolve(phone, unknown, setOf(address), address).route)
+            HandsFreeBluetoothRoutePolicy.resolve(phone, unknown, presence(address), address).route)
         // The exact selected Bluetooth media route is still usable.
         assertEquals(address,
-            HandsFreeBluetoothRoutePolicy.resolve(bluetooth, unknown, setOf(address), address).address)
+            HandsFreeBluetoothRoutePolicy.resolve(bluetooth, unknown, presence(address), address).address)
     }
 
     @Test fun trackedHeadsetDisconnectDoesNotCountAsConfirmedPhoneRecovery() {
-        val detached = HandsFreeBluetoothRoutePolicy.resolve(phone, phone, emptySet(), address)
+        val detached = HandsFreeBluetoothRoutePolicy.resolve(phone, phone, presence(), address)
         assertEquals(HandsFreeBluetoothRoutePolicy.Route.UNKNOWN, detached.route)
         assertNull(detached.address)
         assertTrue(detached.status.contains("disconnected"))
         assertEquals(HandsFreeBluetoothRoutePolicy.Route.UNKNOWN,
-            HandsFreeBluetoothRoutePolicy.resolve(bluetooth, phone, emptySet(), address).route)
+            HandsFreeBluetoothRoutePolicy.resolve(bluetooth, phone, presence(), address).route)
         assertEquals(HandsFreeBluetoothRoutePolicy.Route.UNKNOWN,
             HandsFreeBluetoothRoutePolicy.resolve(phone, phone, null, address).route)
         assertEquals(HandsFreeBluetoothRoutePolicy.Route.NON_BLUETOOTH,
-            HandsFreeBluetoothRoutePolicy.resolve(phone, phone, setOf(address), address).route)
+            HandsFreeBluetoothRoutePolicy.resolve(phone, phone, presence(address), address).route)
         assertEquals(HandsFreeBluetoothRoutePolicy.Route.NON_BLUETOOTH,
-            HandsFreeBluetoothRoutePolicy.resolve(phone, phone, emptySet(), null).route)
+            HandsFreeBluetoothRoutePolicy.resolve(phone, phone, presence(), null).route)
     }
 
     @Test fun temporaryUnknownAndPhoneRoutesKeepTheExistingProbeWithoutAnotherAttempt() {
@@ -103,21 +156,21 @@ class HandsFreeBluetoothRoutePolicyTest {
         assertTrue(budget.take(address))
         budget.markSuccessful(address)
         for (media in listOf(unknown, phone, bluetooth)) {
-            val selected = HandsFreeBluetoothRoutePolicy.resolve(media, phone, setOf(address), address)
-            assertTrue(HandsFreeBluetoothRoutePolicy.retainProbe(address, selected.address, setOf(address)))
+            val selected = HandsFreeBluetoothRoutePolicy.resolve(media, phone, presence(address), address)
+            assertTrue(HandsFreeBluetoothRoutePolicy.retainProbe(address, selected.address, presence(address)))
             assertFalse(budget.take(address))
         }
         assertTrue(HandsFreeBluetoothRoutePolicy.retainProbe(address, null, null))
-        assertFalse(HandsFreeBluetoothRoutePolicy.retainProbe(address, null, emptySet()))
-        assertFalse(HandsFreeBluetoothRoutePolicy.retainProbe(address, second, setOf(address, second)))
+        assertFalse(HandsFreeBluetoothRoutePolicy.retainProbe(address, null, presence()))
+        assertFalse(HandsFreeBluetoothRoutePolicy.retainProbe(address, second, presence(address, second)))
     }
 
     @Test fun signalSamplingWaitsForAConfirmedPresentDevice() {
         val pending = HandsFreeBluetoothRoutePolicy.resolve(bluetooth, phone, null, address)
         assertNull(pending.address)
-        val ready = HandsFreeBluetoothRoutePolicy.resolve(bluetooth, phone, setOf(address), address)
+        val ready = HandsFreeBluetoothRoutePolicy.resolve(bluetooth, phone, presence(address), address)
         assertEquals(address, ready.address)
-        assertNull(HandsFreeBluetoothRoutePolicy.resolve(unknown, phone, setOf(address), address).address)
+        assertNull(HandsFreeBluetoothRoutePolicy.resolve(unknown, phone, presence(address), address).address)
     }
 
     @Test fun unavailableRssiNeverBecomesAStrongReading() {
@@ -133,24 +186,63 @@ class HandsFreeBluetoothRoutePolicyTest {
         val budget = HandsFreeBluetoothProbeBudget()
         assertTrue(budget.take(address))
         repeat(20) {
-            budget.observePresent(setOf(address, second))
+            budget.observePresent(presence(address, second))
             assertFalse(budget.take(address))
         }
         assertTrue(budget.take(second))
         assertFalse(budget.take(address))
     }
 
+    @Test fun partialInventoriesDoNotCreateReconnectAttemptsForOmittedDevices() {
+        val budget = HandsFreeBluetoothProbeBudget()
+        assertTrue(budget.take(address))
+        budget.markSuccessful(address)
+        assertTrue(budget.take(second))
+        for (outputs in listOf(
+            listOf(output(true, second), unidentifiedOutput),
+            listOf(output(true, address), output(true)),
+            listOf(unidentifiedOutput),
+            listOf(output(true, address), output(true, second), unidentifiedOutput)
+        )) {
+            budget.observePresent(checkNotNull(HandsFreeBluetoothRoutePolicy.inspectPresence(outputs)))
+            assertFalse(budget.take(address))
+            assertFalse(budget.take(second))
+        }
+    }
+
+    @Test fun confirmedReappearanceInAPartialInventoryAllowsOnlyTheBoundedRetry() {
+        val budget = HandsFreeBluetoothProbeBudget()
+        val partialPresent = checkNotNull(HandsFreeBluetoothRoutePolicy.inspectPresence(
+            listOf(output(true, address), unidentifiedOutput)
+        ))
+        val partialUnknown = checkNotNull(HandsFreeBluetoothRoutePolicy.inspectPresence(
+            listOf(unidentifiedOutput)
+        ))
+        assertTrue(budget.take(address))
+        budget.observePresent(presence())
+        budget.observePresent(partialUnknown)
+        assertFalse(budget.take(address))
+
+        // The real disappearance was observed; this exact positive match proves reappearance.
+        budget.observePresent(partialPresent)
+        assertTrue(budget.take(address))
+        assertTrue(budget.exhausted(address))
+        budget.observePresent(presence())
+        budget.observePresent(partialPresent)
+        assertFalse(budget.take(address))
+    }
+
     @Test fun neverSupportedDeviceGetsOnlyTwoRealConnectionAttempts() {
         val budget = HandsFreeBluetoothProbeBudget()
         assertTrue(budget.take(address))
-        budget.observePresent(emptySet())
+        budget.observePresent(presence())
         assertFalse(budget.take(address))
-        budget.observePresent(setOf(address))
+        budget.observePresent(presence(address))
         assertTrue(budget.take(address))
         assertTrue(budget.exhausted(address))
         repeat(5) {
-            budget.observePresent(emptySet())
-            budget.observePresent(setOf(address))
+            budget.observePresent(presence())
+            budget.observePresent(presence(address))
             assertFalse(budget.take(address))
         }
     }
@@ -161,8 +253,8 @@ class HandsFreeBluetoothRoutePolicyTest {
         budget.markSuccessful(address)
         repeat(5) {
             assertFalse(budget.take(address))
-            budget.observePresent(emptySet())
-            budget.observePresent(setOf(address))
+            budget.observePresent(presence())
+            budget.observePresent(presence(address))
             assertTrue(budget.take(address))
             assertFalse(budget.take(address))
             assertFalse(budget.exhausted(address))
