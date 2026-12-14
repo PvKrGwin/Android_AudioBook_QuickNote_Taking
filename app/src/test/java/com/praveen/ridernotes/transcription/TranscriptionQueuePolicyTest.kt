@@ -50,4 +50,47 @@ class TranscriptionQueuePolicyTest {
         assertFalse(TranscriptionQueuePolicy.canRetryConnection(1))
         assertFalse(TranscriptionQueuePolicy.canRetryConnection(2))
     }
+
+    @Test
+    fun batchRetriesFailuresAndApprovedSetupWithoutRestartingPausedOrCompletedNotes() {
+        listOf("PENDING", "QUEUED", "TRANSCRIBING", "FAILED", "TIMED_OUT", "SCRIB_NOT_ENABLED").forEach {
+            assertTrue(it, TranscriptionQueuePolicy.isBatchCandidate(it, manual = false))
+            assertTrue(it, TranscriptionQueuePolicy.isBatchCandidate(it, manual = true))
+        }
+        listOf("PAUSED", "COMPLETED", "NOT_REQUESTED", "NOT_STARTED", "UNKNOWN", null).forEach {
+            assertFalse(TranscriptionQueuePolicy.isBatchCandidate(it, manual = false))
+            assertFalse(TranscriptionQueuePolicy.isBatchCandidate(it, manual = true))
+        }
+    }
+
+    @Test
+    fun missingModelAndNoSpeechRequireAnExplicitBatchRequest() {
+        listOf("MODEL_REQUIRED", "NO_SPEECH").forEach {
+            assertFalse(TranscriptionQueuePolicy.isBatchCandidate(it, manual = false))
+            assertTrue(it, TranscriptionQueuePolicy.isBatchCandidate(it, manual = true))
+        }
+        assertTrue(TranscriptionQueuePolicy.needsSetup("MODEL_REQUIRED"))
+        assertTrue(TranscriptionQueuePolicy.needsSetup("SCRIB_NOT_ENABLED"))
+        assertFalse(TranscriptionQueuePolicy.isFailed("MODEL_REQUIRED"))
+        assertFalse(TranscriptionQueuePolicy.isFailed("NO_SPEECH"))
+        assertTrue(TranscriptionQueuePolicy.isFailed("FAILED"))
+        assertTrue(TranscriptionQueuePolicy.isFailed("TIMED_OUT"))
+    }
+
+    @Test
+    fun disablingAutomaticRetriesStillProcessesLocallyAvailablePendingNotes() {
+        listOf("PENDING", "QUEUED", "TRANSCRIBING", "SCRIB_NOT_ENABLED").forEach {
+            assertTrue(it, TranscriptionQueuePolicy.isAutomaticCandidate(it, false, true))
+            assertFalse(TranscriptionQueuePolicy.isAutomaticCandidate(it, false, false))
+            assertTrue(it, TranscriptionQueuePolicy.isAutomaticCandidate(it, true, false))
+        }
+        listOf("FAILED", "TIMED_OUT").forEach {
+            assertFalse(TranscriptionQueuePolicy.isAutomaticCandidate(it, false, true))
+            assertFalse(TranscriptionQueuePolicy.isAutomaticCandidate(it, false, false))
+            assertTrue(it, TranscriptionQueuePolicy.isAutomaticCandidate(it, true, true))
+        }
+        listOf("PAUSED", "COMPLETED", "MODEL_REQUIRED", "NO_SPEECH", null).forEach {
+            assertFalse(TranscriptionQueuePolicy.isAutomaticCandidate(it, true, true))
+        }
+    }
 }

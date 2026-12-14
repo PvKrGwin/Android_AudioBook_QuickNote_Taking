@@ -194,10 +194,11 @@ Five wake families are enabled together: **Chit-Chat Notes**, **Tik-Tik Notes**,
 `nuts`, `nots`, `note` or `nudes` as the final word. Chit-Chat accepts spaced and joined forms. Tik-Tik
 also accepts spaced, hyphenated and joined combinations of `tik`, `tick` and
 `tic`; Tik-Tok is deliberately not an alias. Panda also accepts **Ponda**,
-**Pound** and **Pan**. Rider also accepts **Writer**, **Write at**, **Right at**,
-**Right or** and **Write or**. Every name variant uses the same six alternatives
+**Pound** and **Pan**. Rider also accepts **Raider**, **Ridar**, **Radar**, **Wider**,
+**Writer**, **Write at**, **Right at**, **Right or** and **Write or**. Every name variant uses the same six alternatives
 for Notes. For example, **Rider Notes**, **Writer Nodes**, **Write at Nudes**
-and **Right or Nuts** belong to the same active Rider wake family.
+and **Right or Nuts** belong to the same active Rider wake family, as do
+**Raider Note**, **Ridar Nots**, **Radar Nodes** and **Wider Notes**.
 
 The same alternatives are generated for the local wake, recording Stop, command
 and rewind keyword grammars. Each word is encoded against the actual model token

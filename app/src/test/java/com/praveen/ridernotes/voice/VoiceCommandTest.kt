@@ -17,6 +17,7 @@ class VoiceCommandTest {
             "sound up" to VoiceCommand.VolumeUp, "volume up" to VoiceCommand.VolumeUp,
             "sound down" to VoiceCommand.VolumeDown, "volume down" to VoiceCommand.VolumeDown,
             "stop" to VoiceCommand.Stop, "stop recording" to VoiceCommand.Stop,
+            "top" to VoiceCommand.Stop, "top recording" to VoiceCommand.Stop,
             "end" to VoiceCommand.Stop, "end recording" to VoiceCommand.Stop,
             "exit" to VoiceCommand.ExitHandsFree,
             "bag" to VoiceCommand.RequestRewindDuration, "pack" to VoiceCommand.RequestRewindDuration,
@@ -24,7 +25,7 @@ class VoiceCommandTest {
             "back 20" to VoiceCommand.Rewind(20), "rewind forty seconds" to VoiceCommand.Rewind(40)
         )
         for (name in listOf("Chit-Chat", "ChitChat", "Tik-Tik", "TikTik", "Panda", "Ponda", "Pound", "Pan", "Hey",
-            "Rider", "Writer", "Write at", "Right at", "Right or", "Write or")) {
+            "Rider", "Writer", "Write at", "Right at", "Right or", "Write or", "Raider", "Ridar", "Radar", "Wider")) {
             for (note in listOf("Notes", "Nodes", "Nuts", "Nots", "Note", "Nudes")) {
                 for ((words, command) in commands) {
                     val phrase = "$name $note, $words!"
@@ -68,7 +69,8 @@ class VoiceCommandTest {
 
     @Test
     fun riderShortFormsRemainBackOnlyAndNewRecordAliasesRequireWholeWords() {
-        for (name in listOf("Rider", "Writer", "Write at", "Right at", "Right or", "Write or")) {
+        for (name in listOf("Rider", "Writer", "Write at", "Right at", "Right or", "Write or",
+            "Raider", "Ridar", "Radar", "Wider")) {
             for (verb in listOf("Back", "Bag", "Pack")) {
                 assertEquals(VoiceCommand.RequestRewindDuration, VoiceCommand.parseShortBack("$name $verb"))
                 assertEquals(VoiceCommand.Rewind(20), VoiceCommand.parse("$name $verb twenty"))
@@ -90,7 +92,8 @@ class VoiceCommandTest {
         }
         for (phrase in listOf("Riderly Notes Take Notes", "WriterNotes Record", "Write Notes Record",
             "Right Notes Record", "Write at Notesbook Record", "Please Rider Notes Take Notes",
-            "I said Right or Nudes Record", "Rider NudesRecord", "Take Notes Rider Notes")) {
+            "I said Right or Nudes Record", "Rider NudesRecord", "Take Notes Rider Notes",
+            "Raiders Notes Record", "WiderNotes Top", "Radar Notesbook Exit", "Please Ridar Notes Play")) {
             assertNull(phrase, VoiceCommand.parseAfterWake(phrase))
             assertNull(phrase, VoiceCommand.parse(phrase))
         }

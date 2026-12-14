@@ -41,7 +41,7 @@ internal fun VoiceCommandSettings(
                 Text("With the phone unlocked, say “Hey Google, open Rider Notes” to start listening.")
                 Text("For spoken opening and closing prompts, you can also say “Hey Google, open Rider Notes Voice.”")
                 Text("Wake phrases: ${VoiceWakeAddress.entries.joinToString(" · ") { it.displayName }}. Say one before Pause, Play, Record, Stop, End or Exit.")
-                Text("Notes, Nodes, Nuts, Nots, Note and Nudes work with every wake family. Panda also accepts Ponda, Pound and Pan. Rider also accepts Writer, Write at, Right at, Right or and Write or.")
+                Text("Notes, Nodes, Nuts, Nots, Note and Nudes work with every wake family. Panda also accepts Ponda, Pound and Pan. Rider also accepts Raider, Ridar, Radar, Wider, Writer, Write at, Right at, Right or and Write or.")
                 Text("To record in this voice-command screen, say “Rider Notes Take notes”. In hands-free mode, say “Rider Notes”, wait for the beep, then “Take notes”. Take, Talk, Cake, Bake, Make, Wake, Lake or Rate followed by any of the six Notes words means Record. These phrases do not wake idle listening on their own or end an active recording.")
                 Text("Play also accepts Start, Star, Resume, Presume, Continue, Clay, Pray or Prey after a wake phrase.")
                 Text("Play and its alternatives resume available paused media from where the player paused it. They do not restart the item or change its playback position.")

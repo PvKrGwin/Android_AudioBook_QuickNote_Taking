@@ -89,7 +89,7 @@ internal fun HandsFreeListeningSettings(
                         "Say any wake phrase below, wait for the beep to finish, then promptly say “Record” or “Take notes”. Finish the command within the 15-second listening window."
                 )
                 Text(VoiceWakeAddress.entries.joinToString(" · ") { it.displayName }, fontWeight = FontWeight.SemiBold)
-                Text("Notes, Nodes, Nuts, Nots, Note and Nudes work with each phrase. Panda also accepts Ponda, Pound and Pan; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings. Rider also accepts Writer, Write at, Right at, Right or and Write or.",
+                Text("Notes, Nodes, Nuts, Nots, Note and Nudes work with each phrase. Panda also accepts Ponda, Pound and Pan; Tik-Tik also accepts Tick-Tick and Tic-Tic spellings. Rider also accepts Raider, Ridar, Radar, Wider, Writer, Write at, Right at, Right or and Write or.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("For example, say “Rider Notes”, wait for the beep, then “Take notes”. Take, Talk, Cake, Bake, Make, Wake, Lake or Rate followed by any of the six Notes words means Record. These phrases work after an accepted wake or in a full addressed command; on their own they do not wake idle listening or end a recording.",
                     style = MaterialTheme.typography.bodySmall)

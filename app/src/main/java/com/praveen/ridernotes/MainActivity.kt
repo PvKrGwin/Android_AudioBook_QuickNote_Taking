@@ -161,7 +161,8 @@ import com.praveen.ridernotes.recording.RiderRecordTileService
 import com.praveen.ridernotes.recording.PlaybackHighlightedTranscript
 import com.praveen.ridernotes.recording.VoiceRecordingService
 import com.praveen.ridernotes.transcription.ScribTranscriber
-import com.praveen.ridernotes.transcription.TranscriptionQueuePolicy
+import com.praveen.ridernotes.transcription.TranscriptionBacklog
+import com.praveen.ridernotes.transcription.TranscriptionQueueSummary
 import com.praveen.ridernotes.topics.TopicLibraryRepository
 import com.praveen.ridernotes.topics.TopicLibraryScreen
 import com.praveen.ridernotes.topics.TopicLibrary
@@ -219,6 +220,25 @@ class MainActivity : ComponentActivity() {
     private val scribStatus = mutableStateOf("")
     private val transcriptionLanguage =
         mutableStateOf(ScribTranscriber.LANGUAGE_ENGLISH)
+    private val autoTranscriptionRetry = mutableStateOf(true)
+    private val transcriptionQueueSummary = mutableStateOf(TranscriptionQueueSummary.from(emptyList()))
+    private val transcriptionBacklogMessage = mutableStateOf("")
+    private val transcriptionBacklogBusy = mutableStateOf(false)
+    private var transcriptionCloudChecksInFlight = 0
+    private var transcriptionSnapshotChange = false
+    private var transcriptionForeground = false
+    private var transcriptionDownloadMessageActive = false
+    private val transcriptionBacklog by lazy {
+        TranscriptionBacklog(this, ::transcriptionResumeLocked) {
+            if (!isDestroyed) {
+                transcriptionBacklogMessage.value = transcriptionBacklog.statusMessage()
+                transcriptionBacklogBusy.value = transcriptionBacklog.isBusy()
+                if (cloudResolutionProgress.value == null && !transcriptionSnapshotChange && !importingNotesBackup) {
+                    refreshSavedNoteDisplay()
+                }
+            }
+        }
+    }
     private val backupStatus = mutableStateOf("")
     private val cloudSyncStatus = mutableStateOf(
         CloudSyncManager.Status(null, CloudSyncManager.Mode.OFF, "")
@@ -239,7 +259,7 @@ class MainActivity : ComponentActivity() {
         cloudSyncStatus.value = CloudSyncManager.status(this)
     }
     private val scribStatusListener: () -> Unit = {
-        if (!isDestroyed && cloudResolutionProgress.value == null) {
+        if (!isDestroyed && cloudResolutionProgress.value == null && !transcriptionSnapshotChange && !importingNotesBackup) {
             refreshSavedNoteDisplay()
         }
     }
@@ -247,7 +267,9 @@ class MainActivity : ComponentActivity() {
         SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             runOnUiThread {
                 val status = CloudSyncManager.status(this)
+                val previousState = cloudSyncStatus.value.syncState
                 cloudSyncStatus.value = status
+                if (status.pendingRemote != null) ScribTranscriber.suspendQueue(this)
                 val reviewed = cloudConflict.value
                 if (reviewed != null && cloudResolutionProgress.value == null) {
                     val synced = SyncRevisionStore.lastSyncedRevision(this)
@@ -266,6 +288,7 @@ class MainActivity : ComponentActivity() {
                         cloudSyncStatus.value = CloudSyncManager.status(this)
                     }
                 }
+                if (previousState != status.syncState) transcriptionBacklog.requestScan()
             }
         }
     private val cloudNetworkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -455,6 +478,12 @@ class MainActivity : ComponentActivity() {
                     onEnableScrib = ::enableScrib,
                     transcriptionLanguage = transcriptionLanguage,
                     onSelectTranscriptionLanguage = ::selectTranscriptionLanguage,
+                    autoTranscriptionRetry = autoTranscriptionRetry,
+                    onAutoTranscriptionRetryChange = ::setAutoTranscriptionRetry,
+                    transcriptionQueueSummary = transcriptionQueueSummary,
+                    transcriptionBacklogMessage = transcriptionBacklogMessage,
+                    transcriptionBacklogBusy = transcriptionBacklogBusy,
+                    onProcessTranscriptionBacklog = ::processTranscriptionBacklog,
                     savedNotes = savedNotes,
                     topicNotes = topicNotes,
                     playingFileName = playingFileName,
@@ -664,6 +693,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        transcriptionForeground = true
         recordingBusy.value = recordingBlocksCloudReview()
         voiceRecordingActive.value = RecordingController.isVoiceRecordingActive
         PendingDeviceSignals.configure(this)
@@ -681,13 +711,14 @@ class MainActivity : ComponentActivity() {
         microphoneEnabled.value = hasMicrophonePermission()
         scribStatus.value = ScribTranscriber.status(this)
         transcriptionLanguage.value = ScribTranscriber.languageMode(this)
+        autoTranscriptionRetry.value = ScribTranscriber.autoRetryEnabled(this)
         cloudSyncStatus.value = CloudSyncManager.status(this)
         checkCloudRevision()
         MediaControlGateway.observeActivePlayback(this)
         refreshSharedLinkStatus()
         refreshGestureActions()
         refreshSavedNotes()
-        resumeTranscriptionQueue(savedNotes.value, pcOnly = false)
+        transcriptionBacklog.start()
         diagnosticMediaSession.isActive = true
         voiceCommandsAvailable.value = VoiceCommandListener.isAvailable(this)
     }
@@ -709,16 +740,30 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (manual) backupStatus.value = "Checking cloud revision…"
+        transcriptionCloudChecksInFlight++
         Thread {
-            val remote = CloudSyncManager.remoteRevision(this)
-            val conflict = CloudSyncManager.inspectRemote(this)
-            val local = SyncRevisionStore.localRevisionForDisplay(this)
+            val checked = runCatching {
+                Triple(CloudSyncManager.remoteRevision(this), CloudSyncManager.inspectRemote(this),
+                    SyncRevisionStore.localRevisionForDisplay(this))
+            }
             val formatter = SimpleDateFormat("dd MMM yyyy, h:mm a", Locale.getDefault())
             runOnUiThread {
+                transcriptionCloudChecksInFlight = (transcriptionCloudChecksInFlight - 1).coerceAtLeast(0)
+                if (isDestroyed) return@runOnUiThread
                 if (cloudResolutionProgress.value != null ||
                     CloudSyncManager.destinationUri(this) != primaryUri
-                ) return@runOnUiThread
+                ) {
+                    transcriptionBacklog.requestScan()
+                    return@runOnUiThread
+                }
+                val values = checked.getOrElse {
+                    if (manual) backupStatus.value = it.message ?: "Cloud check could not finish. Please retry."
+                    transcriptionBacklog.requestScan()
+                    return@runOnUiThread
+                }
+                val (remote, conflict, local) = values
                 cloudConflict.value = conflict?.takeUnless { it.revisionId == SyncRevisionStore.lastSyncedRevision(this) }
+                if (cloudConflict.value != null) ScribTranscriber.suspendQueue(this)
                 if (manual) {
                     backupStatus.value = when {
                         remote == null ->
@@ -740,6 +785,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 cloudSyncStatus.value = CloudSyncManager.status(this)
+                transcriptionBacklog.requestScan()
             }
         }.start()
     }
@@ -797,7 +843,7 @@ class MainActivity : ComponentActivity() {
         initialProgress: String,
         resolve: ((String) -> Unit) -> String
     ) {
-        if (cloudResolutionProgress.value != null) return
+        if (cloudResolutionProgress.value != null || transcriptionSnapshotChange || importingNotesBackup) return
         if (recordingBlocksCloudReview()) {
             recordingBusy.value = true
             return
@@ -805,9 +851,14 @@ class MainActivity : ComponentActivity() {
         cloudResolutionError.value = null
         cloudResolutionProgress.value = initialProgress
         backupStatus.value = initialProgress
+        beginTranscriptionSnapshotChange()
         Thread {
-            val result = runCatching { resolve { text -> runOnUiThread { cloudResolutionProgress.value = text } } }
+            val result = runCatching {
+                transcriptionBacklog.awaitIdleIo()
+                resolve { text -> runOnUiThread { cloudResolutionProgress.value = text } }
+            }
             runOnUiThread {
+                endTranscriptionSnapshotChange()
                 cloudResolutionProgress.value = null
                 result.onSuccess {
                     downloadedRecordings.clear()
@@ -828,11 +879,19 @@ class MainActivity : ComponentActivity() {
                     backupStatus.value = message
                 }
                 cloudSyncStatus.value = CloudSyncManager.status(this)
+                if (transcriptionForeground) transcriptionBacklog.start()
+                transcriptionBacklog.requestScan()
             }
         }.start()
     }
 
     override fun onPause() {
+        transcriptionForeground = false
+        transcriptionBacklog.stop()
+        if (transcriptionDownloadMessageActive) {
+            transcriptionDownloadMessageActive = false
+            mediaPlaybackMessage.value = null
+        }
         voiceLaunchPending = null
         assistantRecordingSessionId = null
         cancelVoiceCommand()
@@ -847,6 +906,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        transcriptionForeground = false
+        transcriptionBacklog.stop()
         cancelVoiceCommand()
         pendingTopicRecordingRequest?.lease?.let { lease ->
             if (!RecordingController.hasAcceptedRecording(lease)) ControlOwnership.release(lease)
@@ -1276,37 +1337,41 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun transcriptionResumeLocked(): Boolean =
-        cloudResolutionProgress.value != null || cloudConflict.value != null ||
-            SyncRevisionStore.pendingRemote(this) != null
+        transcriptionCloudChecksInFlight > 0 || transcriptionSnapshotChange || importingNotesBackup ||
+            cloudResolutionProgress.value != null || cloudConflict.value != null ||
+            ScribTranscriber.isWriteLocked(this)
 
-    private fun resumeTranscriptionQueue(notes: List<SavedVoiceNote>, pcOnly: Boolean) {
-        if (transcriptionResumeLocked()) return
-        notes.filter { note ->
-            TranscriptionQueuePolicy.canResume(
-                status = note.transcriptionStatus,
-                textOnly = note.textOnly,
-                localAudioBytes = if (note.audioFile.isFile) note.audioFile.length() else 0L,
-                originDeviceType = note.originDeviceType,
-                pcOnly = pcOnly,
-                cloudWriteLocked = false
-            )
-        }.forEach { note ->
-            if (!transcriptionResumeLocked()) ScribTranscriber.enqueue(this, note.audioFile)
+    private fun beginTranscriptionSnapshotChange() {
+        transcriptionSnapshotChange = true
+        transcriptionBacklog.stop()
+        if (transcriptionDownloadMessageActive) {
+            transcriptionDownloadMessageActive = false
+            mediaPlaybackMessage.value = null
         }
+        ScribTranscriber.beginSnapshotChange(this)
+    }
+
+    private fun endTranscriptionSnapshotChange() {
+        ScribTranscriber.endSnapshotChange(this)
+        transcriptionSnapshotChange = false
     }
 
     private fun refreshSavedNotes() {
-        if (SyncRevisionStore.pendingRemote(this) == null) {
+        if (transcriptionSnapshotChange || importingNotesBackup || cloudResolutionProgress.value != null) return
+        if (!transcriptionResumeLocked()) {
             SavedVoiceNoteRepository.synchronizeYouTubeLinks(this)
-            resumeTranscriptionQueue(SavedVoiceNoteRepository.load(this), pcOnly = true)
         }
         refreshSavedNoteDisplay()
+        transcriptionBacklog.requestScan()
     }
 
     /** Display transcription progress without rescanning or modifying the queue. */
     private fun refreshSavedNoteDisplay() {
-        savedNotes.value = SavedVoiceNoteRepository.load(this)
-        topicNotes.value = SavedVoiceNoteRepository.load(this, includeTopicOnly = true)
+        if (transcriptionSnapshotChange || importingNotesBackup || cloudResolutionProgress.value != null) return
+        val allNotes = SavedVoiceNoteRepository.load(this, includeTopicOnly = true)
+        savedNotes.value = allNotes.filterNot { it.topicOnly }
+        topicNotes.value = allNotes
+        transcriptionQueueSummary.value = TranscriptionQueueSummary.from(allNotes)
         cloudSyncStatus.value = CloudSyncManager.status(this)
     }
 
@@ -1514,49 +1579,66 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun replaceLocalFromCloud(cloud: CloudSyncManager.Destination) {
+        if (transcriptionSnapshotChange || cloudResolutionProgress.value != null || importingNotesBackup ||
+            recordingBlocksCloudReview()) return
         backupStatus.value = "Downloading complete backup from ${cloud.label}…"
+        beginTranscriptionSnapshotChange()
         Thread {
-            val download = runCatching { CloudSyncManager.downloadRemoteFullBackup(this, cloud) }
-            val remote = download.getOrNull()
-            val revision = remote?.let(SyncRevisionStore::revisionInside)
-            val incoming = if (remote != null && cloud == CloudSyncManager.Destination.PRIMARY &&
-                revision != null && revision.deviceId != SyncRevisionStore.deviceId(this)
-            ) {
-                runCatching { PendingChangeSummaryBuilder.stagedChanges(this, remote, merge = false) }.getOrDefault(emptyList())
-            } else emptyList()
-            val result = if (download.isFailure) {
-                val error = requireNotNull(download.exceptionOrNull())
-                if (DeviceStorage.isFull(error)) {
-                    PhoneStorageFeedback.report(this, error)
-                    DeviceStorage.retry
-                } else error.message ?: "The cloud backup could not be downloaded. Please retry."
-            } else if (remote == null) {
-                "Restore failed: RiderNotes_Full_Backup.zip was not found in ${cloud.label}"
-            } else {
-                remote.inputStream().use { TopicLibraryRepository.replaceFromFullBackup(this, it) }
-            }
-            val succeeded = result.startsWith("Cloud snapshot restored")
-            if (succeeded) {
-                if (cloud == CloudSyncManager.Destination.PRIMARY && revision != null) {
-                    SyncRevisionStore.acceptRemote(this, revision)
-                    runCatching { PendingChangeSummaryBuilder.rememberApplied(this, incoming) }
+            try {
+                transcriptionBacklog.awaitIdleIo()
+                val download = runCatching { CloudSyncManager.downloadRemoteFullBackup(this, cloud) }
+                val remote = download.getOrNull()
+                val revision = remote?.let(SyncRevisionStore::revisionInside)
+                val incoming = if (remote != null && cloud == CloudSyncManager.Destination.PRIMARY &&
+                    revision != null && revision.deviceId != SyncRevisionStore.deviceId(this)
+                ) {
+                    runCatching { PendingChangeSummaryBuilder.stagedChanges(this, remote, merge = false) }.getOrDefault(emptyList())
+                } else emptyList()
+                val result = if (download.isFailure) {
+                    val error = requireNotNull(download.exceptionOrNull())
+                    if (DeviceStorage.isFull(error)) {
+                        PhoneStorageFeedback.report(this, error)
+                        DeviceStorage.retry
+                    } else error.message ?: "The cloud backup could not be downloaded. Please retry."
+                } else if (remote == null) {
+                    "Restore failed: RiderNotes_Full_Backup.zip was not found in ${cloud.label}"
                 } else {
-                    // A secondary recovery becomes a new local base. Cloud 1 remains the
-                    // only authority for ordinary update checks and must be updated explicitly.
-                    SyncRevisionStore.markLocalModified(this)
-                    TopicLibraryRepository.createFreshBackup(this)
+                    remote.inputStream().use { TopicLibraryRepository.replaceFromFullBackup(this, it) }
                 }
-            }
-            remote?.delete()
-            runOnUiThread {
-                backupStatus.value = if (succeeded && cloud == CloudSyncManager.Destination.SECONDARY) {
-                    "$result from Cloud 2; upload local changes to update Cloud 1"
-                } else result
+                val succeeded = result.startsWith("Cloud snapshot restored")
                 if (succeeded) {
-                    cloudConflict.value = null
-                    refreshSavedNotes()
+                    if (cloud == CloudSyncManager.Destination.PRIMARY && revision != null) {
+                        SyncRevisionStore.acceptRemote(this, revision)
+                        runCatching { PendingChangeSummaryBuilder.rememberApplied(this, incoming) }
+                    } else {
+                        // A secondary recovery becomes a new local base. Cloud 1 remains the
+                        // only authority for ordinary update checks and must be updated explicitly.
+                        SyncRevisionStore.markLocalModified(this)
+                        TopicLibraryRepository.createFreshBackup(this)
+                    }
                 }
-                cloudSyncStatus.value = CloudSyncManager.status(this)
+                remote?.delete()
+                runOnUiThread {
+                    backupStatus.value = if (succeeded && cloud == CloudSyncManager.Destination.SECONDARY) {
+                        "$result from Cloud 2; upload local changes to update Cloud 1"
+                    } else result
+                    if (succeeded) {
+                        cloudConflict.value = null
+                        refreshSavedNotes()
+                    }
+                    cloudSyncStatus.value = CloudSyncManager.status(this)
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    backupStatus.value = error.message ?: "The cloud backup could not be restored. Please retry."
+                }
+            } finally {
+                runOnUiThread {
+                    endTranscriptionSnapshotChange()
+                    refreshSavedNoteDisplay()
+                    if (transcriptionForeground) transcriptionBacklog.start()
+                    transcriptionBacklog.requestScan()
+                }
             }
         }.start()
     }
@@ -1724,18 +1806,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun retryTranscription(note: SavedVoiceNote) {
+        if (transcriptionSnapshotChange || importingNotesBackup || cloudResolutionProgress.value != null) {
+            backupStatus.value = "Transcription will be available after the current restore finishes."
+            return
+        }
         if (blockWriteForPendingCloud("retrying transcription")) return
         if (PhoneMediaStorage.isCloudOnly(this, note.audioFile)) {
             mediaPlaybackMessage.value = "Downloading ${note.title} for transcription…"
-            Thread {
-                val result = runCatching { PhoneMediaStorage.restore(this, note.audioFile) }
-                runOnUiThread {
-                    result.onSuccess {
-                        mediaPlaybackMessage.value = null
-                        retryTranscription(note)
-                    }.onFailure { mediaPlaybackMessage.value = it.message ?: "Tap Retry transcription to try again." }
-                }
-            }.start()
+            transcriptionDownloadMessageActive = true
+            transcriptionBacklog.restoreForManualRetry(note.audioFile) { result ->
+                transcriptionDownloadMessageActive = false
+                if (!isDestroyed) result.onSuccess {
+                    mediaPlaybackMessage.value = null
+                    retryTranscription(note)
+                }.onFailure { mediaPlaybackMessage.value = it.message ?: "Tap Retry transcription to try again." }
+            }
             return
         }
         backupStatus.value = ScribTranscriber.retry(this, note.audioFile)
@@ -1976,11 +2061,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun importBackup(source: android.net.Uri) {
-        if (importingNotesBackup || blockWriteForPendingCloud("importing a backup")) return
+        if (importingNotesBackup || transcriptionSnapshotChange || blockWriteForPendingCloud("importing a backup")) return
         importingNotesBackup = true
         backupStatus.value = "Restoring Notes backup…"
+        beginTranscriptionSnapshotChange()
         Thread {
             val result = runCatching {
+                transcriptionBacklog.awaitIdleIo()
                 val staged = Files.createTempDirectory(filesDir.toPath(), "rider-note-import-").toFile()
                 try {
                     contentResolver.openInputStream(source)?.use { NoteBackupRestore.stageZip(it, staged) }
@@ -1999,6 +2086,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             runOnUiThread {
+                endTranscriptionSnapshotChange()
                 importingNotesBackup = false
                 result.onSuccess { restored ->
                     if (restored == null) {
@@ -2015,6 +2103,8 @@ class MainActivity : ComponentActivity() {
                     PhoneStorageFeedback.report(this, error)
                     backupStatus.value = "Import failed: ${error.javaClass.simpleName}"
                 }
+                if (transcriptionForeground) transcriptionBacklog.start()
+                transcriptionBacklog.requestScan()
             }
         }.start()
     }
@@ -2175,6 +2265,18 @@ class MainActivity : ComponentActivity() {
 
     private fun enableScrib() {
         scribStatus.value = ScribTranscriber.enableScrib(this)
+        transcriptionBacklog.requestScan(manual = true)
+    }
+
+    private fun setAutoTranscriptionRetry(enabled: Boolean) {
+        ScribTranscriber.setAutoRetryEnabled(this, enabled)
+        autoTranscriptionRetry.value = enabled
+        transcriptionBacklog.requestScan()
+    }
+
+    private fun processTranscriptionBacklog() {
+        if (blockWriteForPendingCloud("processing transcriptions")) return
+        transcriptionBacklog.requestScan(manual = true)
     }
 
     private fun selectTranscriptionLanguage(mode: String) {
@@ -2253,6 +2355,12 @@ private fun DetectorScreen(
     onEnableScrib: () -> Unit,
     transcriptionLanguage: State<String>,
     onSelectTranscriptionLanguage: (String) -> Unit,
+    autoTranscriptionRetry: State<Boolean>,
+    onAutoTranscriptionRetryChange: (Boolean) -> Unit,
+    transcriptionQueueSummary: State<TranscriptionQueueSummary>,
+    transcriptionBacklogMessage: State<String>,
+    transcriptionBacklogBusy: State<Boolean>,
+    onProcessTranscriptionBacklog: () -> Unit,
     savedNotes: State<List<SavedVoiceNote>>,
     topicNotes: State<List<SavedVoiceNote>>,
     playingFileName: State<String?>,
@@ -3285,6 +3393,33 @@ private fun DetectorScreen(
                                         Button(onClick = onEnableScrib) {
                                             Text("Enable Scrib transcription")
                                         }
+                                    }
+                                    val queue = transcriptionQueueSummary.value
+                                    Text("Transcription backlog", fontWeight = FontWeight.SemiBold)
+                                    Text("Failed: ${queue.failed} · Pending from PC: ${queue.pendingPc}")
+                                    Text("Other pending: ${queue.otherPending} · Queued: ${queue.queued} · Transcribing: ${queue.transcribing}",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    if (queue.missingLocal > 0) {
+                                        Text("Waiting for audio download: ${queue.missingLocal}",
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (queue.setupRequired > 0 || queue.noSpeech > 0) {
+                                        Text("Scrib setup needed: ${queue.setupRequired} · No speech detected: ${queue.noSpeech}",
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    ToggleChoice("Automatically retry failed transcriptions", autoTranscriptionRetry.value,
+                                        onAutoTranscriptionRetryChange)
+                                    Text("Collects failed or timed-out jobs and pending recordings into one queue. Checks when this app opens and after sync; retries wait 1, 5 and 30 minutes while the app stays open. Jobs you stopped remain stopped.",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    Text("Pending counts include queued and transcribing recordings. Audio kept only in the cloud is downloaded when needed. After fixing Scrib setup or a no-speech result, use Process now.",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    TactileOutlinedButton(onClick = onProcessTranscriptionBacklog,
+                                        enabled = !cloudWriteLocked && !transcriptionBacklogBusy.value) {
+                                        Text(if (transcriptionBacklogBusy.value) "Collecting transcriptions…" else "Process failed and pending now")
+                                    }
+                                    if (transcriptionBacklogMessage.value.isNotBlank()) {
+                                        Text(transcriptionBacklogMessage.value, style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }

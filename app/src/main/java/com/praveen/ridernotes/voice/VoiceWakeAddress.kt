@@ -14,7 +14,8 @@ internal enum class VoiceWakeAddress(
     }),
     PANDA("panda", "Panda", listOf("panda", "ponda", "pound", "pan")),
     HEY("hey", "Hey", listOf("hey")),
-    RIDER("rider", "Rider", listOf("rider", "writer", "write at", "right at", "right or", "write or"));
+    RIDER("rider", "Rider", listOf("rider", "writer", "write at", "right at", "right or", "write or",
+        "raider", "ridar", "radar", "wider"));
 
     val wakeKeyword: String get() = "${keywordStem}_wake"
     val backKeyword: String get() = "${keywordStem}_back"

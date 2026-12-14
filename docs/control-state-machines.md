@@ -249,8 +249,9 @@ The keyword detector, local command decoder, Scrib fallback and recorder failure
 callback also check the captured recording identity.
 
 The five active wake families are Chit-Chat, Tik-Tik, Panda, Hey and Rider. Every
-family accepts Notes, Nodes, Nuts, Nots, Note or Nudes. Rider includes Writer,
-Write at, Right at, Right or and Write or; Pan remains a Panda pronunciation.
+family accepts Notes, Nodes, Nuts, Nots, Note or Nudes. Rider includes Raider,
+Ridar, Radar, Wider, Writer, Write at, Right at, Right or and Write or; Pan remains
+a Panda pronunciation.
 The family-derived keyword labels share the same ownership and wake gates.
 
 Take, Talk, Cake, Bake, Make, Wake, Lake or Rate followed by one of the six Notes
