@@ -1,7 +1,7 @@
 package com.praveen.ridernotes.recording
 
 internal enum class HandsFreePocketStatus(val diagnostic: String) {
-    DISABLED("Pocket exit is off."),
+    DISABLED("Pocket handling is off."),
     UNAVAILABLE("Pocket detection is unavailable."),
     WAITING("Waiting for fresh proximity and light readings."),
     CLEAR("No sustained pocket or covered-phone condition detected."),

@@ -35,7 +35,10 @@ internal class HandsFreeCommandCapture(
     private val onDiagnostics: (String) -> Unit = {},
     private val onWakeStatus: (String) -> Unit = {},
     private val onWakeDetected: (String) -> Unit = {},
-    private val onCommandDecoded: (String, String, Long) -> Unit = { _, _, _ -> }
+    private val onCommandDecoded: (String, String, Long) -> Unit = { _, _, _ -> },
+    val preferBluetoothWake: Boolean = false,
+    private val onInternalAudioChanged: (Boolean) -> Unit = {},
+    private val onMusicTone: (Long) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -65,6 +68,8 @@ internal class HandsFreeCommandCapture(
     private val wakePrompt = RecordingAnnouncement(context, commandCue = true, audioUsage = ::wakeAudioUsage)
     private val wakeCueGate = WakeCueGate()
     private var wakeCueWatchdog: Runnable? = null
+    private val wakeAudioActivity = HandsFreeCueAudioActivity(onInternalAudioChanged)
+    private var wakeAudioEnd: Runnable? = null
     @Volatile private var wakeCueStatus = "Not triggered yet"
     @Volatile private var commandUntil = 0L
     @Volatile private var commandAfter = 0L
@@ -316,6 +321,11 @@ internal class HandsFreeCommandCapture(
         wakeCueStatus = "Playing wake cue · ${wakeOutputDescription()}"
         onWakeStatus("Wake detected · playing acknowledgement")
         wakeCueGate.begin(generation)
+        if (!wakeAudioActivity.begin(generation)) return
+        if (!isCurrentWindow(generation)) {
+            cancelWakeCueAudio()
+            return
+        }
         wakeCueWatchdog = Runnable {
             finishWakeCue(generation, played = false, details = "Wake cue timed out")
         }.also { main.postDelayed(it, WAKE_CUE_WATCHDOG_MS) }
@@ -331,17 +341,43 @@ internal class HandsFreeCommandCapture(
         wakeCueWatchdog?.let(main::removeCallbacks)
         wakeCueWatchdog = null
         if (played) {
+            finishWakeAudioAfter(generation, 80L)
             openCommandWindow(generation, "$details · ${wakeOutputDescription()}", 80L)
             return
         }
         wakePrompt.cancel()
         val started = runCatching {
-            tone = ToneGenerator(wakeAudioStream(), 100)
-            tone?.startTone(ToneGenerator.TONE_PROP_ACK, 300) == true
+            val stream = wakeAudioStream()
+            tone = ToneGenerator(stream, 100)
+            if (stream == AudioManager.STREAM_MUSIC) onMusicTone(350L)
+            // The monitor can synchronously close this capture for external media or a call.
+            isCurrentWindow(generation) && tone?.startTone(ToneGenerator.TONE_PROP_ACK, 300) == true
         }.getOrDefault(false)
+        finishWakeAudioAfter(generation, if (started) 350L else 0L)
         openCommandWindow(generation,
             "$details · ${if (started) "fallback tone started" else "fallback unavailable"} · ${wakeOutputDescription()}",
             if (started) 350L else 0L)
+    }
+
+    private fun finishWakeAudioAfter(generation: Long, delayMs: Long) {
+        wakeAudioEnd?.let(main::removeCallbacks)
+        wakeAudioEnd = null
+        if (delayMs == 0L) wakeAudioActivity.complete(generation)
+        else wakeAudioEnd = Runnable { wakeAudioActivity.complete(generation) }
+            .also { main.postDelayed(it, delayMs) }
+    }
+
+    /** Main-thread cleanup balances the monitor lease on completion, cancellation and close. */
+    private fun cancelWakeCueAudio() {
+        wakeCueGate.cancel()
+        wakeCueWatchdog?.let(main::removeCallbacks)
+        wakeCueWatchdog = null
+        wakeAudioEnd?.let(main::removeCallbacks)
+        wakeAudioEnd = null
+        wakePrompt.cancel()
+        runCatching { tone?.release() }
+        tone = null
+        wakeAudioActivity.cancel()
     }
 
     private fun hasBluetoothCommunicationRoute(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -417,17 +453,12 @@ internal class HandsFreeCommandCapture(
             }
             previous
         }
-        wakeCueGate.cancel()
-        wakeCueWatchdog?.let(main::removeCallbacks)
-        wakeCueWatchdog = null
-        wakePrompt.cancel()
+        cancelWakeCueAudio()
         scribProbe?.close()
         scribProbe = null
         resetRequested.set(true)
         expiry?.let(main::removeCallbacks)
         expiry = null
-        runCatching { tone?.release() }
-        tone = null
         val releaseFocus = focusHeld
         focusHeld = false
         microphone.releaseCommandInput(if (releaseFocus) ({
@@ -489,6 +520,7 @@ internal class HandsFreeCommandCapture(
         context,
         onPcm = ::accept,
         echoCancelled = wakeOptions.echoCancelled,
+        preferBluetoothWake = preferBluetoothWake,
         onRoute = { label ->
             microphoneLabel = label
             resetRequested.set(true)
@@ -586,7 +618,7 @@ internal class HandsFreeCommandCapture(
         }
     }
 
-    /** Service acknowledgements and playback wait until the temporary headset route is gone. */
+    /** Wait for this capture's idle input. Pocket Bluetooth remains active until close(). */
     fun releaseCommandAudio(onReleased: () -> Unit) {
         synchronized(windowLock) { audioPreparationGeneration++ }
         microphone.releaseCommandInput { main.post(onReleased) }
@@ -603,8 +635,8 @@ internal class HandsFreeCommandCapture(
                 canPreparePrompt(prompt.lease) &&
                 SystemClock.elapsedRealtime() < (commandTurn.current()?.deadlineMs ?: 0L)
         }
-        // endWindow(false) requested phone input. Observe that release before
-        // acquiring again so an old release cannot clear this prompt's route.
+        // endWindow(false) requested the idle input. Observe that return before
+        // acquiring again so an old callback cannot complete a newer prompt.
         microphone.releaseCommandInput {
             postIfOpen {
                 if (!current()) return@postIfOpen
@@ -720,6 +752,8 @@ internal class HandsFreeCommandCapture(
         if (closed.compareAndSet(false, true)) {
             commandTurn.current()?.let { commandTurn.cancel(it.lease) }
             cancelTurnExpiry()
+            if (Looper.myLooper() == Looper.getMainLooper()) cancelWakeCueAudio()
+            else main.post(::cancelWakeCueAudio)
             microphone.close()
         }
     }
@@ -811,6 +845,30 @@ internal class HandsFreeCommandCapture(
     private companion object {
         const val WAKE_CUE_WATCHDOG_MS = 1_200L
     }
+}
+
+/** A stale cue completion cannot release a newer internal-audio lease. Used only on main. */
+internal class HandsFreeCueAudioActivity(private val onChanged: (Boolean) -> Unit) {
+    private var latestGeneration = Long.MIN_VALUE
+    private var activeGeneration: Long? = null
+
+    fun begin(generation: Long): Boolean {
+        if (generation <= latestGeneration) return false
+        cancel()
+        latestGeneration = generation
+        activeGeneration = generation
+        onChanged(true)
+        return true
+    }
+
+    fun complete(generation: Long): Boolean {
+        if (activeGeneration != generation) return false
+        activeGeneration = null
+        onChanged(false)
+        return true
+    }
+
+    fun cancel() { activeGeneration?.let(::complete) }
 }
 
 /** Probe status/errors must not overwrite the last words the recognizer actually returned. */

@@ -14,7 +14,10 @@ import com.praveen.ridernotes.media.MediaControlGateway
 import java.util.Locale
 
 /** Local, bounded spoken status. It never requests a Bluetooth communication route. */
-internal class HandsFreeGuardAnnouncement(context: Context) : AutoCloseable {
+internal class HandsFreeGuardAnnouncement(
+    context: Context,
+    private val onInternalAudioChanged: (Boolean) -> Unit = {}
+) : AutoCloseable {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val manager = app.getSystemService(AudioManager::class.java)
@@ -88,6 +91,9 @@ internal class HandsFreeGuardAnnouncement(context: Context) : AutoCloseable {
                 val wasPlaying = (hold?.target as? MediaControlGateway.VoicePlaybackTarget.Available)?.wasPlaying
                 if (hold?.pauseRequested == true || wasPlaying == false) acquireFocus()
                 val result = runCatching {
+                    speech.internalAudioActive = true
+                    runCatching { onInternalAudioChanged(true) }
+                    if (!owns(speech)) return@runCatching null
                     engine?.speak(speech.text, TextToSpeech.QUEUE_FLUSH, Bundle().apply {
                         putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
                     }, speech.id)
@@ -122,6 +128,10 @@ internal class HandsFreeGuardAnnouncement(context: Context) : AutoCloseable {
         runCatching { engine?.stop() }
         focus?.let { runCatching { manager.abandonAudioFocusRequest(it) } }
         focus = null
+        if (speech.internalAudioActive) {
+            speech.internalAudioActive = false
+            runCatching { onInternalAudioChanged(false) }
+        }
         if (ControlOwnership.isCurrent(speech.lease)) {
             speech.hold?.let { runCatching { MediaControlGateway.restoreHandsFreeMedia(app, it) } }
         }
@@ -142,6 +152,7 @@ internal class HandsFreeGuardAnnouncement(context: Context) : AutoCloseable {
 
     private inner class Speech(val id: String, val text: String, val lease: ControlLease, val done: (Boolean) -> Unit) {
         var started = false
+        var internalAudioActive = false
         var hold: MediaControlGateway.HandsFreeMediaHold? = null
         val timeout = Runnable { finish(this, false) }
     }

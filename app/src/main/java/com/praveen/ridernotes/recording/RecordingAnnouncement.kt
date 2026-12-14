@@ -13,7 +13,8 @@ import com.praveen.ridernotes.R
 internal class RecordingAnnouncement(
     context: Context,
     private val commandCue: Boolean = false,
-    private val audioUsage: () -> Int = { AudioAttributes.USAGE_MEDIA }
+    private val audioUsage: () -> Int = { AudioAttributes.USAGE_MEDIA },
+    private val onInternalAudioChanged: (Boolean) -> Unit = {}
 ) {
     enum class Cue(@RawRes val resourceId: Int) {
         INDIVIDUAL(R.raw.cue_start_individual),
@@ -88,6 +89,10 @@ internal class RecordingAnnouncement(
                         (it.duration.toLong() + if (commandCue) 1500L else OUTPUT_GRACE_MS)
                             .coerceIn(OUTPUT_GRACE_MS, if (commandCue) 8000L else MAX_CUE_PLAYBACK_MS)
                     }
+                    playback.internalAudioActive = true
+                    runCatching { onInternalAudioChanged(true) }
+                    // A monitor callback may end the session and cancel this cue.
+                    if (active !== playback) return@setOnPreparedListener
                     it.start()
                     playback.standalonePlaybackStarted = standaloneStart
                     main.removeCallbacks(playback.timeout)
@@ -122,6 +127,12 @@ internal class RecordingAnnouncement(
         active = null
         main.removeCallbacks(playback.timeout)
         runCatching { playback.player.release() }
+        if (playback.internalAudioActive) {
+            playback.internalAudioActive = false
+            // End before a completion can synchronously start another cue. The
+            // activity monitor owns the bounded post-release drain allowance.
+            runCatching { onInternalAudioChanged(false) }
+        }
         notify?.invoke()
     }
 
@@ -131,6 +142,7 @@ internal class RecordingAnnouncement(
         val onFailure: () -> Unit
     ) {
         var standalonePlaybackStarted = false
+        var internalAudioActive = false
         val timeout = Runnable {
             // After a successful standalone start, allow the full clip and output
             // grace even if Android never delivers the completion event.

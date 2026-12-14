@@ -3,13 +3,21 @@ package com.praveen.ridernotes.recording
 import java.util.Locale
 
 /** Serializes requested inputs and bounds confirmation of the actual routed PCM. */
-internal class HandsFreeMicrophoneRoute(private val timeoutMs: Long) {
+internal class HandsFreeMicrophoneRoute(
+    private val timeoutMs: Long,
+    private val preferBluetoothWake: Boolean = false
+) {
     enum class Input { PHONE, BLUETOOTH }
     enum class Action { WAIT, READY, FALLBACK_PHONE, FAIL, STALE }
-    data class Request internal constructor(val id: Long, val bluetoothAllowed: Boolean)
+    data class Request internal constructor(
+        val id: Long,
+        val commandInput: Boolean,
+        val bluetoothAllowed: Boolean,
+        val allowPhoneFallback: Boolean
+    )
 
     private var nextId = 0L
-    private var requested: Request? = Request(nextId, bluetoothAllowed = false)
+    private var requested: Request? = newRequest(commandInput = false)
     private var selected: Request? = null
     private var selectedInput = Input.PHONE
     private var deadlineMs = 0L
@@ -19,6 +27,13 @@ internal class HandsFreeMicrophoneRoute(private val timeoutMs: Long) {
 
     init { require(timeoutMs > 0L) }
 
+    private fun newRequest(commandInput: Boolean) = Request(
+        id = nextId,
+        commandInput = commandInput,
+        bluetoothAllowed = preferBluetoothWake || commandInput,
+        allowPhoneFallback = !preferBluetoothWake
+    )
+
     @Synchronized
     fun current(): Request? = requested
 
@@ -27,10 +42,11 @@ internal class HandsFreeMicrophoneRoute(private val timeoutMs: Long) {
 
     /** Repeated releases share one deadline; a new request invalidates stale completions. */
     @Synchronized
-    fun request(bluetoothAllowed: Boolean, onReady: (() -> Unit)? = null): Request? {
+    fun request(commandInput: Boolean, onReady: (() -> Unit)? = null): Request? {
         val current = requested ?: return null
-        if (current.bluetoothAllowed != bluetoothAllowed) {
-            requested = Request(++nextId, bluetoothAllowed)
+        if (current.commandInput != commandInput) {
+            nextId++
+            requested = newRequest(commandInput)
             callbacks.clear()
         }
         onReady?.let(callbacks::add)
@@ -45,19 +61,20 @@ internal class HandsFreeMicrophoneRoute(private val timeoutMs: Long) {
         deadlineMs = nowMs + timeoutMs
         confirmed = false
         usableRead = false
-        return true
+        return input != Input.PHONE || request.allowPhoneFallback
     }
 
     @Synchronized
     fun observe(request: Request, nowMs: Long, matchesInput: Boolean, sampleCount: Int): Action {
         if (!isCurrent(request) || selected !== request) return Action.STALE
+        if (selectedInput == Input.PHONE && !request.allowPhoneFallback) return Action.FAIL
         usableRead = matchesInput && sampleCount > 0
         if (usableRead) {
             confirmed = true
             return Action.READY
         }
         if (confirmed || nowMs < deadlineMs) return Action.WAIT
-        if (selectedInput == Input.BLUETOOTH) {
+        if (selectedInput == Input.BLUETOOTH && request.allowPhoneFallback) {
             selectedInput = Input.PHONE
             deadlineMs = nowMs + timeoutMs
             return Action.FALLBACK_PHONE
@@ -74,7 +91,7 @@ internal class HandsFreeMicrophoneRoute(private val timeoutMs: Long) {
     /** Called after native input and this capture's communication request are released. */
     @Synchronized
     fun finish(): List<() -> Unit> {
-        val released = if (requested?.bluetoothAllowed == false) callbacks.toList() else emptyList()
+        val released = if (requested?.commandInput == false) callbacks.toList() else emptyList()
         requested = null
         selected = null
         callbacks.clear()

@@ -20,10 +20,18 @@ import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.VoiceCommandFeedback
 
 /** Makes an offline voice cue audible without losing the selected media session. */
-internal class HandsFreePlaybackAcknowledgement(private val context: Context, private val onFeedback: (String) -> Unit = {}) {
+internal class HandsFreePlaybackAcknowledgement(
+    private val context: Context,
+    onInternalAudioChanged: (Boolean) -> Unit = {},
+    private val onFeedback: (String) -> Unit = {}
+) {
+    /** Preserve callers that supplied the feedback function as a positional argument. */
+    constructor(context: Context, onFeedback: (String) -> Unit) : this(context, {}, onFeedback)
+
     private val handler = Handler(Looper.getMainLooper())
     private val cueRoute = VoiceCueAudioRoute(context)
-    private val prompt = RecordingAnnouncement(context, commandCue = true, audioUsage = cueRoute::usage)
+    private val prompt = RecordingAnnouncement(context, commandCue = true, audioUsage = cueRoute::usage,
+        onInternalAudioChanged = onInternalAudioChanged)
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private var focus: AudioFocusRequest? = null
     private var activeHold: HandsFreeMediaHold? = null

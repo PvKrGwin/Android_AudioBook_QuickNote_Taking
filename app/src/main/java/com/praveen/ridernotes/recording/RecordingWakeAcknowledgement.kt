@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.recording
 
 import android.content.Context
+import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
@@ -8,13 +9,21 @@ import androidx.annotation.RawRes
 import com.praveen.ridernotes.R
 
 /** Main-thread wake cue; recording continues on its existing microphone. */
-internal class RecordingWakeAcknowledgement(context: Context) {
+internal class RecordingWakeAcknowledgement(
+    context: Context,
+    private val onInternalAudioChanged: (Boolean) -> Unit = {},
+    private val onMusicTone: (Long) -> Unit = {}
+) {
     private val main = Handler(Looper.getMainLooper())
     private val route = VoiceCueAudioRoute(context)
-    private val prompt = RecordingAnnouncement(context, commandCue = true, audioUsage = route::usage)
+    private val prompt = RecordingAnnouncement(context, commandCue = true, audioUsage = route::usage,
+        onInternalAudioChanged = onInternalAudioChanged)
     private val completion = WakeCueGate()
     private var watchdog: Runnable? = null
     private var tone: ToneGenerator? = null
+    private var toneAudioActive = false
+    private var toneCompletion: Runnable? = null
+    private var cueSequence = 0L
 
     fun play(
         generation: Long,
@@ -79,9 +88,10 @@ internal class RecordingWakeAcknowledgement(context: Context) {
     ) {
         cancel()
         if (!isCurrent()) return
+        val sequence = cueSequence
         completion.begin(generation)
         fun finish(played: Boolean, reason: String) {
-            if (!completion.complete(generation)) return
+            if (cueSequence != sequence || !completion.complete(generation)) return
             watchdog?.let(main::removeCallbacks)
             watchdog = null
             if (!isCurrent()) {
@@ -94,15 +104,35 @@ internal class RecordingWakeAcknowledgement(context: Context) {
             }
             prompt.cancel()
             val started = runCatching {
-                tone = ToneGenerator(route.stream(), 100)
-                tone?.startTone(fallbackTone, 300) == true
+                val stream = route.stream()
+                val fallback = ToneGenerator(stream, 100)
+                tone = fallback
+                toneAudioActive = true
+                runCatching { onInternalAudioChanged(true) }
+                if (cueSequence != sequence || tone !== fallback || !isCurrent()) return@runCatching false
+                if (stream == AudioManager.STREAM_MUSIC) runCatching { onMusicTone(350L) }
+                if (cueSequence != sequence || tone !== fallback || !isCurrent()) return@runCatching false
+                fallback.startTone(fallbackTone, 300)
             }.getOrDefault(false)
+            if (cueSequence != sequence) return
+            if (!started || !isCurrent()) {
+                releaseTone()
+                if (cueSequence == sequence && isCurrent()) {
+                    onReady(0L, "$reason · fallback unavailable · ${route.description()}")
+                }
+                return
+            }
             val activeTone = tone
-            if (activeTone != null) main.postDelayed({
-                if (tone === activeTone) releaseTone()
-            }, 350L)
-            onReady(if (started) 350L else 0L,
-                "$reason · ${if (started) "fallback tone started" else "fallback unavailable"} · ${route.description()}")
+            toneCompletion = Runnable {
+                if (cueSequence != sequence || tone !== activeTone) return@Runnable
+                toneCompletion = null
+                releaseTone()
+                // The original 350 ms tone/tail interval has already elapsed.
+                // Balance audio activity before a continuation starts its cue.
+                if (cueSequence == sequence && isCurrent()) {
+                    onReady(0L, "$reason · fallback tone played · ${route.description()}")
+                }
+            }.also { main.postDelayed(it, 350L) }
         }
         watchdog = Runnable { finish(false, "$label timed out") }
             .also { main.postDelayed(it, timeoutMs) }
@@ -114,15 +144,22 @@ internal class RecordingWakeAcknowledgement(context: Context) {
     }
 
     fun cancel() {
+        cueSequence++
         completion.cancel()
         watchdog?.let(main::removeCallbacks)
         watchdog = null
+        toneCompletion?.let(main::removeCallbacks)
+        toneCompletion = null
         prompt.cancel()
         releaseTone()
     }
 
     private fun releaseTone() {
-        runCatching { tone?.release() }
+        val released = tone
         tone = null
+        val reported = toneAudioActive
+        toneAudioActive = false
+        runCatching { released?.release() }
+        if (reported) runCatching { onInternalAudioChanged(false) }
     }
 }

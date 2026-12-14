@@ -21,7 +21,8 @@ internal class HandsFreeMicrophone(
     private val onFailure: (String) -> Unit,
     private val onClosed: () -> Unit,
     private val onRoute: (String) -> Unit = {},
-    private val echoCancelled: Boolean = true
+    private val echoCancelled: Boolean = true,
+    private val preferBluetoothWake: Boolean = false
 ) : AutoCloseable {
     private val lock = Any()
 
@@ -30,7 +31,7 @@ internal class HandsFreeMicrophone(
     private var started = false
     private var input: AudioRecord? = null
     private var communicationRouteRequested = false
-    private val routing = HandsFreeMicrophoneRoute(ROUTE_TIMEOUT_MS)
+    private val routing = HandsFreeMicrophoneRoute(ROUTE_TIMEOUT_MS, preferBluetoothWake)
     private var captureFinished = false
     private var readyAnnounced = false // Reader-thread-owned across source changes.
 
@@ -42,17 +43,17 @@ internal class HandsFreeMicrophone(
         }
     }
 
-    /** A wake owns the temporary headset route; idle listening never requests it. */
+    /** A command may use the headset; pocket listening also retains it between commands. */
     fun requestCommandInput(onReady: () -> Unit): Boolean = synchronized(lock) {
         if (closing || captureFinished) false
-        else routing.request(bluetoothAllowed = true, onReady = onReady) != null
+        else routing.request(commandInput = true, onReady = onReady) != null
     }
 
-    /** Completion runs after verified phone PCM, or after capture has fully closed. */
+    /** Completion follows verified PCM on this capture's idle input, or full native cleanup. */
     fun releaseCommandInput(onReleased: (() -> Unit)? = null) {
         val finished = synchronized(lock) {
             if (captureFinished) true else {
-                routing.request(bluetoothAllowed = false, onReady = onReleased)
+                routing.request(commandInput = false, onReady = onReleased)
                 false
             }
         }
@@ -64,7 +65,7 @@ internal class HandsFreeMicrophone(
         val active = synchronized(lock) {
             if (closing) return
             closing = true
-            routing.request(bluetoothAllowed = false)
+            routing.request(commandInput = false)
             input
         } ?: return
         Thread({
@@ -80,11 +81,11 @@ internal class HandsFreeMicrophone(
             if (closing) return
             val phoneMic = manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
                 .firstOrNull { it.isSource && it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-                ?: error("No built-in phone microphone is available.")
+            check(preferBluetoothWake || phoneMic != null) { "No built-in phone microphone is available." }
             val minimumBuffer = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             )
-            check(minimumBuffer > 0) { "The phone microphone does not support hands-free audio." }
+            check(minimumBuffer > 0) { "The microphone does not support hands-free audio." }
             while (!closing) {
                 // A headset connection can change while the six-hour session is
                 // active. Rebuild only the native input when its source changes.
@@ -105,8 +106,10 @@ internal class HandsFreeMicrophone(
                         .setBufferSizeInBytes(maxOf(minimumBuffer, CHUNK_SAMPLES * Short.SIZE_BYTES * 4))
                         .build()
                     recorder = audio
-                    check(audio.state == AudioRecord.STATE_INITIALIZED) { "The phone microphone could not initialize." }
-                    preferPhone(manager, audio, phoneMic)
+                    check(audio.state == AudioRecord.STATE_INITIALIZED) { "The microphone could not initialize." }
+                    val initialInput = if (preferBluetoothWake) {
+                        preferBluetooth(manager, audio) ?: error(BLUETOOTH_WAKE_UNAVAILABLE)
+                    } else preferPhone(manager, audio, phoneMic)
                     if (communicationSource) {
                         echoCanceler = runCatching {
                             if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(audio.audioSessionId) else null
@@ -123,9 +126,9 @@ internal class HandsFreeMicrophone(
                     }
                     audio.startRecording()
                     check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        "The phone microphone could not start."
+                        "The microphone could not start."
                     }
-                    readMicrophone(manager, audio, phoneMic, effects, communicationSource)
+                    readMicrophone(manager, audio, phoneMic, initialInput, effects, communicationSource)
                 } finally {
                     synchronized(lock) { input = null }
                     recorder?.let { audio ->
@@ -179,9 +182,11 @@ internal class HandsFreeMicrophone(
         communicationRouteRequested = false
     }
 
-    private fun preferPhone(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo) {
+    private fun preferPhone(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo?): AudioDeviceInfo {
         releaseRoute(manager)
-        check(audio.setPreferredDevice(phoneMic)) { "The phone microphone could not be selected." }
+        val device = checkNotNull(phoneMic) { "No built-in phone microphone is available." }
+        check(audio.setPreferredDevice(device)) { "The phone microphone could not be selected." }
+        return device
     }
 
     private fun preferBluetooth(manager: AudioManager, audio: AudioRecord): AudioDeviceInfo? {
@@ -219,6 +224,7 @@ internal class HandsFreeMicrophone(
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && device.type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
 
     private fun useCommunicationSource(manager: AudioManager): Boolean {
+        if (preferBluetoothWake) return false
         val outputs = selectedMediaOutputs(manager) ?: manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
         val externalOutput = outputs.any { device ->
             isBluetoothMedia(device) ||
@@ -232,22 +238,31 @@ internal class HandsFreeMicrophone(
         return useHandsFreeCommunicationSource(echoCancelled, externalOutput, bluetoothCommand)
     }
 
-    private fun readMicrophone(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo,
-                               effects: String, communicationSource: Boolean) {
+    private fun readMicrophone(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo?,
+                               initialInput: AudioDeviceInfo, effects: String, communicationSource: Boolean) {
         val samples = ShortArray(CHUNK_SAMPLES)
         var applied: HandsFreeMicrophoneRoute.Request? = null
-        var preferred = phoneMic
+        var preferred = initialInput
         var recheckAt = 0L
         var lastRouteId: Int? = null
-        val recovery = HandsFreeMicrophoneRecovery(ROUTE_TIMEOUT_MS)
+        val recovery = HandsFreeMicrophoneRecovery(ROUTE_TIMEOUT_MS, allowPhoneFallback = !preferBluetoothWake)
         while (!closing) {
             val request = routing.current() ?: return
             if (applied !== request) {
                 if (useCommunicationSource(manager) != communicationSource) return
                 val selected = synchronized(lock) {
                     if (closing || !routing.isCurrent(request)) return@synchronized null
-                    (if (request.bluetoothAllowed) preferBluetooth(manager, audio) else null)
-                        ?: phoneMic.also { preferPhone(manager, audio, it) }
+                    if (preferBluetoothWake && communicationRouteRequested && isBluetooth(preferred)) {
+                        // Idle and command stages share this strict headset input.
+                        // Renew their callback token without tearing down SCO.
+                        preferred
+                    } else {
+                        (if (request.bluetoothAllowed) preferBluetooth(manager, audio) else null)
+                            ?: run {
+                                check(request.allowPhoneFallback) { BLUETOOTH_WAKE_UNAVAILABLE }
+                                preferPhone(manager, audio, phoneMic)
+                            }
+                    }
                 } ?: continue
                 preferred = selected
                 applied = request
@@ -273,13 +288,14 @@ internal class HandsFreeMicrophone(
             when (routing.observe(request, now, matchesInput, count)) {
                 HandsFreeMicrophoneRoute.Action.STALE -> continue
                 HandsFreeMicrophoneRoute.Action.FALLBACK_PHONE -> {
-                    preferPhone(manager, audio, phoneMic)
-                    preferred = phoneMic
+                    check(request.allowPhoneFallback) { BLUETOOTH_WAKE_UNAVAILABLE }
+                    preferred = preferPhone(manager, audio, phoneMic)
                     lastRouteId = null
                     onRoute("Bluetooth command mic unavailable · trying phone mic$effects")
                     continue
                 }
-                HandsFreeMicrophoneRoute.Action.FAIL -> error("Hands-free phone microphone route unavailable.")
+                HandsFreeMicrophoneRoute.Action.FAIL -> error(if (preferBluetoothWake)
+                    BLUETOOTH_WAKE_UNAVAILABLE else "Hands-free phone microphone route unavailable.")
                 HandsFreeMicrophoneRoute.Action.WAIT -> Unit
                 HandsFreeMicrophoneRoute.Action.READY -> Unit
             }
@@ -291,15 +307,15 @@ internal class HandsFreeMicrophone(
                     HandsFreeMicrophoneRecovery.Action.CONTINUE -> Unit
                     HandsFreeMicrophoneRecovery.Action.RETRY_PHONE -> {
                         if (closing) return
-                        preferPhone(manager, audio, phoneMic)
-                        preferred = phoneMic
+                        preferred = preferPhone(manager, audio, phoneMic)
                         routing.selected(request, HandsFreeMicrophoneRoute.Input.PHONE, now)
                         lastRouteId = null
                         onRoute("Microphone audio interrupted · trying phone mic$effects")
                         continue
                     }
                     HandsFreeMicrophoneRecovery.Action.FAIL ->
-                        error("Hands-free microphone audio did not recover. Start hands-free listening again.")
+                        error(if (preferBluetoothWake) BLUETOOTH_WAKE_UNAVAILABLE
+                            else "Hands-free microphone audio did not recover. Start hands-free listening again.")
                 }
             }
             if (!matchesInput || route == null || count <= 0 || !routing.isCurrent(request)) continue
@@ -329,11 +345,15 @@ internal class HandsFreeMicrophone(
         const val CHUNK_SAMPLES = 640
         const val ROUTE_TIMEOUT_MS = 3_000L
         const val ROUTE_RECHECK_MS = 500L
+        const val BLUETOOTH_WAKE_UNAVAILABLE = "Bluetooth microphone unavailable for pocket listening. Start hands-free listening again."
     }
 }
 
-/** One phone-mic retry per audio gap; only usable routed PCM restores the budget. */
-internal class HandsFreeMicrophoneRecovery(private val timeoutMs: Long) {
+/** One phone retry when allowed; strict Bluetooth capture fails at the first audio-gap bound. */
+internal class HandsFreeMicrophoneRecovery(
+    private val timeoutMs: Long,
+    private val allowPhoneFallback: Boolean = true
+) {
     enum class Action { CONTINUE, RETRY_PHONE, FAIL }
 
     private var gapStartedAt: Long? = null
@@ -354,7 +374,7 @@ internal class HandsFreeMicrophoneRecovery(private val timeoutMs: Long) {
             return Action.CONTINUE
         }
         if (nowMs - since < timeoutMs) return Action.CONTINUE
-        if (phoneRetried) return Action.FAIL
+        if (!allowPhoneFallback || phoneRetried) return Action.FAIL
         phoneRetried = true
         gapStartedAt = nowMs
         return Action.RETRY_PHONE

@@ -99,7 +99,7 @@ internal fun HandsFreeListeningSettings(
                     Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(
-                    "Start before locking the phone. The phone microphone listens for the wake phrase, preserving Bluetooth music quality. After waking, a connected Bluetooth microphone is used for the command when available; otherwise the phone microphone continues. " +
+                    "Start before locking the phone. Ordinary wake listening uses the phone microphone, preserving Bluetooth music quality. Optional pocket handling can switch to the headset microphone for standalone notes while media is quiet. After waking outside that mode, a connected Bluetooth microphone is used for the command when available; otherwise the phone microphone continues. " +
                         "Say any wake phrase below, wait for the beep to finish, then promptly say “Record” or “Take notes”. Finish the command within the 15-second listening window."
                 )
                 Text(VoiceWakeAddress.entries.joinToString(" · ") { it.displayName }, fontWeight = FontWeight.SemiBold)
@@ -137,7 +137,7 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("Around 5 minutes 30 seconds, after any current command finishes, the app asks whether to continue and beeps. Say Yes to renew the six-minute timer. An unclear answer gets one repeat prompt, then the app listens quietly for Yes, No or Stop until the original deadline. Exit also saves the note and ends hands-free. Silence or another unclear answer never extends the deadline; without a clear Yes, the note saves and ends. Opening Rider Notes shows the red Stop and save control.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("The note saves and “Recording ended” plays first. In media mode, Stop, Top or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. After Volume up/down succeeds, linked media that was playing before the note resumes; media that was already paused stays paused. An individual recording simply ends without controlling media.",
+                Text("The note saves and “Recording ended” plays first. In media mode, Stop, Top or End keeps normal media resume, Pause leaves it paused, Play plays the linked item, and Back rewinds it then plays. After Volume up/down succeeds, linked media that was playing before the note resumes; media that was already paused stays paused. Individual recordings normally end without controlling media. A standalone note started in Bluetooth pocket mode also permits Play to resume available media; if Play was requested in pocket mode, hands-free ends alongside it.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("Bluetooth buttons and voice keep separate control. Voice listening pauses during a button recording and resumes when it finishes. Stop and save remains available on screen.",
                     style = MaterialTheme.typography.bodySmall)
@@ -166,15 +166,15 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 bluetoothPermissionMessage?.let { Text(it, color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall) }
-                ToggleChoice("End hands-free when the phone appears to be in a pocket", options.exitInPocket) { enabled ->
+                ToggleChoice("Handle hands-free when the phone is in a pocket", options.exitInPocket) { enabled ->
                     options = options.copy(exitInPocket = enabled)
                     WakeListeningPreferences.write(context, options)
                 }
                 Text("Uses the proximity and light sensors while the screen is off. A covered phone can also look like a pocket. Darkness alone does not end hands-free. Missing sensors are shown as unavailable.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("Pocket detection announces the reason and ends hands-free completely. Taking the phone out does not cancel a pending exit or restart listening; tap Start listening to begin a new session.",
+                Text("With a selected Bluetooth headset and no media for more than 3 seconds, pocket mode listens through the headset microphone for standalone notes. Taking the phone out switches wake listening back to the phone microphone. Both use the same 6-hour session.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("An accepted command or recording finishes before a weak-signal pause or pocket exit. Spoken status uses an installed offline English voice; the notification always shows the status.",
+                Text("In Bluetooth pocket mode, Play/Resume/Continue resumes available media and ends hands-free. Media starting also ends this mode. Calls end hands-free in every mode; start listening again manually afterward. With recent media or no usable Bluetooth microphone, pocket detection announces and ends the session.",
                     style = MaterialTheme.typography.bodySmall)
                 ToggleChoice("Echo-cancelled microphone (speaker playback)", options.echoCancelled) {
                     options = options.copy(echoCancelled = it)
@@ -281,7 +281,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                 )
                 Text("Wake and recording Stop: local keywords · commands: local speech, then Scrib fallback")
                 Text("Status: " + (state.message ?: "Starting"))
-                Text("Auto-exit after 6 hours, when you reopen Rider Notes, below 15% battery while unplugged, or on pocket detection when enabled.",
+                Text("Auto-exit after 6 hours, when you reopen Rider Notes, below 15% battery while unplugged, or for a call. Pocket handling, when enabled, allows Bluetooth standalone notes only while media remains quiet.",
                     style = MaterialTheme.typography.bodySmall)
             }
         }

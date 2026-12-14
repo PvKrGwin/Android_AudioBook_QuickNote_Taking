@@ -1,0 +1,304 @@
+package com.praveen.ridernotes.recording
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import com.praveen.ridernotes.call.CallControlGateway
+import com.praveen.ridernotes.media.MediaControlGateway
+import java.util.concurrent.Executor
+
+/** Observes audio activity and headset availability without opening a microphone or radio link. */
+internal class HandsFreeAudioActivityMonitor(
+    context: Context,
+    private val observePocketAudio: Boolean = true,
+    private val onChanged: (State) -> Unit
+) {
+    data class State(
+        val selectedBluetoothAddress: String? = null,
+        val bluetoothRouteKnown: Boolean = false,
+        val mediaActive: Boolean? = null,
+        val mediaQuietSinceMs: Long? = null,
+        val quietForBluetooth: Boolean = false,
+        val callActive: Boolean? = null,
+        val availableBluetoothAddresses: Set<String> = emptySet(),
+        val selectedBluetoothRouteAddress: String? = null
+    )
+
+    private val appContext = context.applicationContext
+    private val audio = appContext.getSystemService(AudioManager::class.java)
+    private val handler = Handler(Looper.getMainLooper())
+    private val executor = Executor { handler.post(it) }
+    private val mediaAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
+    private val quiet = HandsFreeMediaQuietPeriod()
+    private val internalAudio = HandsFreeInternalAudioWindows()
+    private var running = false
+    private var generation = 0L
+    private var revision = 0L
+    private var deviceCallback: AudioDeviceCallback? = null
+    private var playbackCallback: AudioManager.AudioPlaybackCallback? = null
+    private var modeListener: AudioManager.OnModeChangedListener? = null
+    private var communicationListener: AudioManager.OnCommunicationDeviceChangedListener? = null
+    private var deadline: Runnable? = null
+    private var deadlineAtMs: Long? = null
+
+    var state = State()
+        private set
+
+    private val poll = object : Runnable {
+        override fun run() {
+            if (!running) return
+            refresh()
+            if (running) handler.postDelayed(this, POLL_MS)
+        }
+    }
+
+    fun start() {
+        checkMainThread()
+        if (running) return
+        running = true
+        quiet.clear()
+        internalAudio.clear()
+        state = State()
+        val owner = ++generation
+        val devices = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (running && generation == owner) refresh()
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                if (running && generation == owner) refresh()
+            }
+        }
+        if (observePocketAudio &&
+            runCatching { audio?.registerAudioDeviceCallback(devices, handler); audio != null }.getOrDefault(false)) {
+            deviceCallback = devices
+        }
+        val playback = object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                if (!running || generation != owner) return
+                // Consume each callback's active snapshot so even brief playback
+                // between fallback polls interrupts the continuous quiet interval.
+                update(playbackSnapshot = configs, usePlaybackSnapshot = true)
+            }
+        }
+        if (runCatching { audio?.registerAudioPlaybackCallback(playback, handler); audio != null }.getOrDefault(false)) {
+            playbackCallback = playback
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val mode = AudioManager.OnModeChangedListener { changedMode ->
+                if (running && generation == owner) update(callEvent = callMode(changedMode))
+            }
+            if (runCatching { audio?.addOnModeChangedListener(executor, mode); audio != null }.getOrDefault(false)) {
+                modeListener = mode
+            }
+            val communication = AudioManager.OnCommunicationDeviceChangedListener {
+                if (running && generation == owner) refresh()
+            }
+            if (observePocketAudio && runCatching {
+                    audio?.addOnCommunicationDeviceChangedListener(executor, communication)
+                    audio != null
+                }.getOrDefault(false)) communicationListener = communication
+        }
+        poll.run()
+    }
+
+    fun stop() {
+        checkMainThread()
+        if (!running) return
+        running = false
+        generation++
+        handler.removeCallbacks(poll)
+        cancelDeadline()
+        deviceCallback?.let { runCatching { audio?.unregisterAudioDeviceCallback(it) } }
+        playbackCallback?.let { runCatching { audio?.unregisterAudioPlaybackCallback(it) } }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            modeListener?.let { runCatching { audio?.removeOnModeChangedListener(it) } }
+            communicationListener?.let { runCatching { audio?.removeOnCommunicationDeviceChangedListener(it) } }
+        }
+        deviceCallback = null
+        playbackCallback = null
+        modeListener = null
+        communicationListener = null
+        internalAudio.clear()
+        quiet.clear()
+        state = State()
+    }
+
+    /** Bracket actual wake/feedback audio, not an entire command or recording. */
+    fun beginInternalAudio(timeoutMs: Long = HandsFreeInternalAudioWindows.MAX_CUE_MS): Long {
+        checkMainThread()
+        if (!running) return NO_AUDIO_TOKEN
+        val token = internalAudio.begin(SystemClock.elapsedRealtime(), timeoutMs)
+        refresh()
+        return token
+    }
+
+    /** Only for an own STREAM_MUSIC beep; its allowance can never reach one second. */
+    fun beginMusicTone(maxMs: Long): Long {
+        checkMainThread()
+        if (!running) return NO_AUDIO_TOKEN
+        val token = internalAudio.beginMusicTone(SystemClock.elapsedRealtime(), maxMs)
+        refresh()
+        return token
+    }
+
+    fun endInternalAudio(token: Long) {
+        checkMainThread()
+        if (!running || token == NO_AUDIO_TOKEN) return
+        internalAudio.end(token, SystemClock.elapsedRealtime())
+        refresh()
+    }
+
+    fun refresh() {
+        checkMainThread()
+        update()
+    }
+
+    private fun update(
+        playbackSnapshot: List<AudioPlaybackConfiguration>? = null,
+        usePlaybackSnapshot: Boolean = false,
+        callEvent: Boolean? = null
+    ) {
+        if (!running) return
+        val owner = generation
+        val updateRevision = ++revision
+        val now = SystemClock.elapsedRealtime()
+        val own = internalAudio.active(now)
+        val configurations = if (usePlaybackSnapshot) playbackSnapshot else
+            runCatching { audio?.activePlaybackConfigurations }.getOrNull()
+        val playback = runCatching { configurations?.map { playbackKind(it.audioAttributes.usage) } }.getOrNull()
+        val mode = runCatching { audio?.mode?.let(::callMode) }.getOrNull()
+        val gatewayCall = runCatching { CallControlGateway.hasOngoingCall(appContext) }.getOrNull()
+        val call = when {
+            callEvent == true || mode == true || gatewayCall == true -> true
+            mode == false && gatewayCall == false -> false
+            else -> null
+        }
+        val activity = HandsFreeAudioPlaybackPolicy.observe(
+            musicActive = if (observePocketAudio) runCatching { audio?.isMusicActive }.getOrNull() else null,
+            playback = playback,
+            // Notification access is optional. Only a positive external media
+            // session is evidence; absence or an access failure cannot prove quiet.
+            externalMediaSession = observePocketAudio && MediaControlGateway.snapshotVoiceCommandMedia(appContext) != null,
+            callModeOrNotification = call,
+            internalCueCount = own.cueCount,
+            internalMusicTone = own.musicTone
+        )
+        val headset = if (observePocketAudio) selectedHeadset() else HandsFreeAudioHeadsetPolicy.Selection()
+        val since = if (observePocketAudio) quiet.observe(activity.mediaActive, now) else null
+        val ready = since != null && now - since > HandsFreeMediaQuietPeriod.QUIET_MS &&
+            headset.address != null && activity.callActive == false
+        val next = State(
+            selectedBluetoothAddress = headset.address,
+            bluetoothRouteKnown = headset.routeKnown,
+            mediaActive = activity.mediaActive.takeIf { observePocketAudio },
+            mediaQuietSinceMs = since,
+            quietForBluetooth = ready,
+            callActive = activity.callActive,
+            availableBluetoothAddresses = headset.availableAddresses,
+            selectedBluetoothRouteAddress = headset.selectedAddress
+        )
+        if (next != state) {
+            state = next
+            onChanged(next)
+        }
+        // A state callback may stop listening or begin/end an own-audio window.
+        // Do not replace the deadline scheduled by that newer observation.
+        if (!running || generation != owner || revision != updateRevision) return
+        val quietDeadline = since?.plus(HandsFreeMediaQuietPeriod.QUIET_MS + 1L)?.takeIf { it > now }
+        scheduleDeadline(listOfNotNull(quietDeadline, own.nextExpiryMs).minOrNull())
+    }
+
+    private fun selectedHeadset(): HandsFreeAudioHeadsetPolicy.Selection {
+        // AudioManager routing does not require the optional RSSI/GATT permission.
+        // Older Android versions cannot identify a media route with this public API;
+        // they may still confirm an already selected communication headset.
+        val media = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) runCatching {
+            audio?.getAudioDevicesForAttributes(mediaAttributes)?.map(::device)
+        }.getOrNull() else null
+        var communicationKnown = false
+        val communication = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) runCatching {
+            val manager = audio ?: return@runCatching null
+            manager.communicationDevice.also { communicationKnown = true }?.let(::device)
+        }.getOrNull() else null
+        val inputs = runCatching {
+            audio?.getDevices(AudioManager.GET_DEVICES_INPUTS)?.filter { it.isSource }?.map(::device)
+        }.getOrNull()
+        val outputs = runCatching {
+            audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.filter { it.isSink }?.map(::device)
+        }.getOrNull()
+        val available = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) runCatching {
+            audio?.availableCommunicationDevices?.map(::device)
+        }.getOrNull() else null
+        return HandsFreeAudioHeadsetPolicy.select(media, communication, communicationKnown, inputs, outputs, available)
+    }
+
+    private fun device(info: AudioDeviceInfo): HandsFreeAudioHeadsetPolicy.Device {
+        val communication = info.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+        val bluetooth = communication || info.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            info.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.type == AudioDeviceInfo.TYPE_BLE_SPEAKER) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && info.type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
+        return HandsFreeAudioHeadsetPolicy.Device(info.type, info.address, bluetooth, communication,
+            known = info.type != AudioDeviceInfo.TYPE_UNKNOWN)
+    }
+
+    private fun scheduleDeadline(atMs: Long?) {
+        if (atMs == deadlineAtMs) return
+        cancelDeadline()
+        if (atMs == null) return
+        val owner = generation
+        deadlineAtMs = atMs
+        deadline = Runnable {
+            deadline = null
+            deadlineAtMs = null
+            if (running && generation == owner) refresh()
+        }.also { handler.postDelayed(it, (atMs - SystemClock.elapsedRealtime()).coerceAtLeast(1L)) }
+    }
+
+    private fun cancelDeadline() {
+        deadline?.let(handler::removeCallbacks)
+        deadline = null
+        deadlineAtMs = null
+    }
+
+    private fun checkMainThread() = check(Looper.myLooper() == handler.looper) {
+        "Hands-free audio activity monitoring must run on the main thread."
+    }
+
+    private fun callMode(mode: Int): Boolean? = when {
+        mode == AudioManager.MODE_NORMAL -> false
+        mode == AudioManager.MODE_RINGTONE || mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION -> true
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mode == AudioManager.MODE_CALL_SCREENING -> true
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            (mode == AudioManager.MODE_CALL_REDIRECT || mode == AudioManager.MODE_COMMUNICATION_REDIRECT) -> true
+        else -> null
+    }
+
+    private fun playbackKind(usage: Int): HandsFreePlaybackKind = when (usage) {
+        AudioAttributes.USAGE_MEDIA -> HandsFreePlaybackKind.MEDIA
+        AudioAttributes.USAGE_GAME -> HandsFreePlaybackKind.GAME
+        AudioAttributes.USAGE_UNKNOWN -> HandsFreePlaybackKind.UNKNOWN
+        AudioAttributes.USAGE_VOICE_COMMUNICATION,
+        AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING -> HandsFreePlaybackKind.VOICE
+        AudioAttributes.USAGE_NOTIFICATION_RINGTONE -> HandsFreePlaybackKind.RINGTONE
+        AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
+        AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
+        AudioAttributes.USAGE_ASSISTANT -> HandsFreePlaybackKind.CUE
+        else -> HandsFreePlaybackKind.OTHER
+    }
+
+    private companion object {
+        const val POLL_MS = 500L
+        const val NO_AUDIO_TOKEN = 0L
+    }
+}

@@ -53,7 +53,11 @@ class VoiceRecordingService : Service() {
     private var voiceRecorder: VoicePcmRecorder? = null
     private var voiceStopDetector: VoiceStopDetector? = null
     private var handsFreeStopFallback: RecordingStopFallback? = null
-    private val recordingWakeCue by lazy { RecordingWakeAcknowledgement(this) }
+    private val recordingWakeCue by lazy {
+        RecordingWakeAcknowledgement(this,
+            onInternalAudioChanged = internalAudioObserver(),
+            onMusicTone = { duration -> handsFreeAudioMonitor?.beginMusicTone(duration) })
+    }
     private val recordingCueRoute by lazy { VoiceCueAudioRoute(this) }
     private var outputFile: File? = null
     private var recordingStarted = false
@@ -85,6 +89,9 @@ class VoiceRecordingService : Service() {
     private var recordingEndCommand: VoiceCommand? = null
     private val recordingExitRequest = RecordingExitRequest()
     private var recordingEndCommandCanControlMedia = false
+    private var recordingEndCommandFromPocketBluetooth = false
+    private var handsFreePocketBluetoothRecording = false
+    private var handsFreePocketBluetoothAddress: String? = null
     private var recordedNotePlaybackLease: ControlLease? = null
     private val startCancellation = RecordingStartCancellation()
     private var handsFreeCommandLease: ControlLease? = null
@@ -92,7 +99,7 @@ class VoiceRecordingService : Service() {
     private var serviceDestroyed = false
     private var handsFreeSuspendedForOwner = false
     private val handsFreePlayback by lazy {
-        HandsFreePlaybackAcknowledgement(this) { message ->
+        HandsFreePlaybackAcknowledgement(this, onInternalAudioChanged = internalAudioObserver()) { message ->
             HandsFreeSession.updateMessage(message)
             if (handsFreeStartedAt != 0L) updateNotification(message)
         }
@@ -109,8 +116,17 @@ class VoiceRecordingService : Service() {
     private var handsFreeOptions = WakeListeningPreferences.Options()
     private var handsFreePocketMonitor: HandsFreePocketMonitor? = null
     private var handsFreeSignalMonitor: HandsFreeBluetoothSignalMonitor? = null
+    private var handsFreeAudioMonitor: HandsFreeAudioActivityMonitor? = null
+    private var handsFreeAudioState = HandsFreeAudioActivityMonitor.State()
+    private var handsFreePocketDetected: Boolean? = null
+    private var handsFreeSourcesReadyAt = 0L
+    private var handsFreeSourcesReadyCheck: Runnable? = null
+    private var handsFreePocketPlayExitLease: ControlLease? = null
     private val handsFreeSignalPolicy = HandsFreeBluetoothSignalPolicy()
-    private val handsFreePocketExit = HandsFreePocketExitPolicy()
+    private val handsFreePocketListening = HandsFreePocketListeningPolicy()
+    private val handsFreeBluetoothHandoff = HandsFreeBluetoothHandoffPolicy()
+    private var handsFreeBluetoothHandoffCheck: Runnable? = null
+    private val handsFreePocketExitPending: Boolean get() = handsFreePocketListening.state.shouldEnd
     private var handsFreePocketExitWakeLock: PowerManager.WakeLock? = null
     private var handsFreeSignalBlocked = false
     private var handsFreeSignalWaiting = false
@@ -152,8 +168,8 @@ class VoiceRecordingService : Service() {
                         endHandsFreeListening(HANDS_FREE_BATTERY_MESSAGE, lowBattery = true)
                     }
                 }
-                !handsFreeRecording && CallControlGateway.hasOngoingCall(this@VoiceRecordingService) ->
-                    endHandsFreeListening("Hands-free listening stopped for a call.")
+                CallControlGateway.hasOngoingCall(this@VoiceRecordingService) ->
+                    interruptHandsFreeForAudio("Hands-free listening stopped for a call. Start listening again manually when ready.", forCall = true)
                 else -> {
                     checkHandsFreeReminder()
                     handler.postDelayed(this, HANDS_FREE_SAFETY_CHECK_MS)
@@ -211,11 +227,10 @@ class VoiceRecordingService : Service() {
                     stopAndSave("low device storage", expectedLease = lease)
                     return
                 }
-                val audio = getSystemService(AudioManager::class.java)
-                if (audio.mode == AudioManager.MODE_IN_CALL ||
-                    audio.mode == AudioManager.MODE_RINGTONE
-                ) {
-                    stopAndSave("incoming cellular call", deferMediaResume = true, expectedLease = lease)
+                if (CallControlGateway.hasOngoingCall(this@VoiceRecordingService)) {
+                    if (handsFreeStartedAt != 0L) {
+                        interruptHandsFreeForAudio("Hands-free listening stopped for a call. Start listening again manually when ready.", forCall = true)
+                    } else stopAndSave("incoming call", deferMediaResume = true, expectedLease = lease)
                 } else if (stopAtHandsFreeRecordingLimit()) {
                     // The single deadline callback is primary; this existing
                     // safety check also catches a delayed handler dispatch.
@@ -229,7 +244,12 @@ class VoiceRecordingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        announcement = RecordingAnnouncement(this, audioUsage = recordingCueRoute::mediaUsage)
+        announcement = RecordingAnnouncement(this,
+            audioUsage = {
+                if (handsFreeStartedAt != 0L || handsFreeRecording) recordingCueRoute.usage()
+                else recordingCueRoute.mediaUsage()
+            },
+            onInternalAudioChanged = internalAudioObserver())
         createNotificationChannel()
         removeOwnershipListener = ControlOwnership.addListener {
             handler.post { if (!serviceDestroyed) reconcileControlOwnership() }
@@ -262,12 +282,16 @@ class VoiceRecordingService : Service() {
             }
             ACTION_STOP_FOR_CALL -> {
                 val lease = recordingLease ?: run {
+                    if (handsFreeStartedAt != 0L && CallControlGateway.hasOngoingCall(this)) {
+                        interruptHandsFreeForAudio("Hands-free listening stopped for a call. Start listening again manually when ready.", forCall = true)
+                    }
                     retainStopBeforeStart(intent, forCall = true)
                     return START_NOT_STICKY
                 }
                 if (!validRecordingIntent(intent, lease, ControlAction.STOP)) return START_NOT_STICKY
-                if (handsFreeRecording) endHandsFreeListening("Hands-free listening stopped for a call.")
-                stopAndSave("incoming app call", deferMediaResume = true, expectedLease = lease)
+                if (handsFreeStartedAt != 0L) {
+                    interruptHandsFreeForAudio("Hands-free listening stopped for a call. Start listening again manually when ready.", forCall = true)
+                } else stopAndSave("incoming app call", deferMediaResume = true, expectedLease = lease)
             }
             ACTION_START -> {
                 val lease = leaseFromIntent(intent) ?: return START_NOT_STICKY
@@ -308,6 +332,7 @@ class VoiceRecordingService : Service() {
                 if (!handsFreeRecording && (handsFreeStartedAt != 0L || handsFreeCapture != null)) {
                     handsFreeSuspendedForOwner = true
                     HandsFreeSession.updateMessage("Hands-free suspended · ${ownerLabel(lease.owner)} recording owns control.")
+                    beginPocketBluetoothHandoff()
                     closeHandsFreeCapture(start)
                 } else {
                     start()
@@ -450,22 +475,100 @@ class VoiceRecordingService : Service() {
         }
     }
 
+    /** Each player owns its own finite cue token; stale completion cannot clear a newer cue. */
+    private fun internalAudioObserver(timeoutMs: Long = 10_000L): (Boolean) -> Unit {
+        var owner: HandsFreeAudioActivityMonitor? = null
+        var token: Long? = null
+        var generation = 0L
+        return { playing ->
+            val expected = ++generation
+            val previousOwner = owner
+            val previousToken = token
+            token = null
+            owner = null
+            previousToken?.let { previousOwner?.endInternalAudio(it) }
+            if (playing && generation == expected) {
+                val monitor = handsFreeAudioMonitor
+                val nextToken = monitor?.beginInternalAudio(timeoutMs)
+                if (generation == expected && handsFreeAudioMonitor === monitor) {
+                    owner = monitor
+                    token = nextToken
+                } else nextToken?.let { monitor?.endInternalAudio(it) }
+            }
+        }
+    }
+
+    private fun isPocketBluetoothListening(): Boolean = handsFreeStartedAt != 0L &&
+        handsFreePocketListening.state.wakeMode == HandsFreePocketListeningPolicy.WakeMode.BLUETOOTH
+
+    private fun beginPocketBluetoothHandoff(address: String? = handsFreeAudioState.selectedBluetoothAddress) {
+        if (!isPocketBluetoothListening()) return
+        handsFreeBluetoothHandoffCheck?.let(handler::removeCallbacks)
+        handsFreeBluetoothHandoffCheck = null
+        handsFreeBluetoothHandoff.begin(address, SystemClock.elapsedRealtime())
+        val deadline = handsFreeBluetoothHandoff.deadlineMs ?: return
+        val expectedStartedAt = handsFreeStartedAt
+        handsFreeBluetoothHandoffCheck = object : Runnable {
+            override fun run() {
+                if (handsFreeBluetoothHandoffCheck !== this) return
+                clearPocketBluetoothHandoff()
+                if (HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) {
+                    updateHandsFreeAvailability()
+                }
+            }
+        }.also { handler.postDelayed(it, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) }
+    }
+
+    private fun clearPocketBluetoothHandoff() {
+        handsFreeBluetoothHandoffCheck?.let(handler::removeCallbacks)
+        handsFreeBluetoothHandoffCheck = null
+        handsFreeBluetoothHandoff.clear()
+    }
+
     private fun startHandsFreeAvailability(expectedStartedAt: Long) {
         handsFreeOptions = WakeListeningPreferences.read(this)
         handsFreeAvailabilityStarting = true
         handsFreeSignalPolicy.reset()
-        handsFreePocketExit.reset()
+        handsFreePocketListening.reset()
+        clearPocketBluetoothHandoff()
+        handsFreePocketDetected = null
+        handsFreeAudioState = HandsFreeAudioActivityMonitor.State()
+        handsFreeSourcesReadyAt = SystemClock.elapsedRealtime() +
+            HandsFreePocketListeningPolicy.MEDIA_QUIET_MS + 100L
+        handsFreePocketPlayExitLease = null
         handsFreeSignalBlocked = false
         handsFreeSignalWaiting = false
         handsFreeEnvironmentSuspended = false
         handsFreeAnnouncedReasons = null
         handsFreeGuardSpeechUnavailable = false
         if (handsFreeOptions.exitInPocket || handsFreeOptions.pauseForWeakBluetooth) {
-            handsFreeGuardAnnouncement = HandsFreeGuardAnnouncement(this)
+            handsFreeGuardAnnouncement = HandsFreeGuardAnnouncement(this, onInternalAudioChanged = internalAudioObserver(12_000L))
+        }
+        handsFreeAudioMonitor = HandsFreeAudioActivityMonitor(this,
+            observePocketAudio = handsFreeOptions.exitInPocket) { state ->
+            if (!HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) return@HandsFreeAudioActivityMonitor
+            handsFreeAudioState = state
+            updateHandsFreeAvailability()
+        }
+        handsFreeAudioMonitor?.start()
+        if (handsFreeOptions.exitInPocket) {
+            // Sensor debounce is 2.5 seconds; give the first quiet interval its
+            // full >3 seconds before deciding a phone started inside a pocket.
+            handsFreeSourcesReadyCheck = Runnable {
+                if (HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) {
+                    handsFreeAudioMonitor?.refresh()
+                    updateHandsFreeAvailability()
+                }
+            }.also { handler.postDelayed(it,
+                (handsFreeSourcesReadyAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) }
         }
         handsFreePocketMonitor = HandsFreePocketMonitor(this) { state ->
             if (!HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) return@HandsFreePocketMonitor
-            handsFreePocketExit.observe(state.shouldSuspend)
+            handsFreePocketDetected = when (state.status) {
+                HandsFreePocketStatus.POCKET -> true
+                HandsFreePocketStatus.CLEAR, HandsFreePocketStatus.DISABLED -> false
+                HandsFreePocketStatus.WAITING, HandsFreePocketStatus.UNAVAILABLE -> null
+            }
             handsFreePocketDetail = state.diagnostic
             updateHandsFreeAvailability()
         }.also { it.start(handsFreeOptions.exitInPocket) }
@@ -491,10 +594,44 @@ class VoiceRecordingService : Service() {
 
     private fun updateHandsFreeAvailability() {
         val previousReasons = handsFreeGuardReasons
-        handsFreeGuardReasons = handsFreeSuspensionReasons(handsFreeSignalBlocked, handsFreePocketExit.pending)
+        val previousMode = handsFreePocketListening.state.wakeMode
+        val now = SystemClock.elapsedRealtime()
+        val intentionalPlay = handsFreePocketPlayExitLease?.let(ControlOwnership::isCurrent) == true
+        val expectedBluetoothHandoff = handsFreeBluetoothHandoff.allowsRouteGap(
+            handsFreeAudioState.availableBluetoothAddresses,
+            handsFreeAudioState.selectedBluetoothRouteAddress,
+            now)
+        // A pocket Play owns its close/acknowledge/resume transition. Let its
+        // bounded playback result finish; a call still interrupts immediately.
+        if (!intentionalPlay || handsFreeAudioState.callActive == true) {
+            handsFreePocketListening.observe(
+                enabled = handsFreeOptions.exitInPocket,
+                pocket = handsFreePocketDetected,
+                bluetoothAvailable = if (expectedBluetoothHandoff) true else if (handsFreeAudioState.bluetoothRouteKnown)
+                    handsFreeAudioState.selectedBluetoothAddress != null else null,
+                mediaQuietSinceMs = handsFreeAudioState.mediaQuietSinceMs,
+                mediaActive = handsFreeAudioState.mediaActive,
+                callActive = handsFreeAudioState.callActive == true,
+                nowMs = now,
+                sourcesReady = now >= handsFreeSourcesReadyAt || handsFreeAudioState.mediaActive == true ||
+                    handsFreeAudioState.callActive == true
+            )
+        }
+        val pocketState = handsFreePocketListening.state
+        handsFreeGuardReasons = handsFreeSuspensionReasons(handsFreeSignalBlocked, pocketState.shouldEnd)
         publishHandsFreeAvailability()
+        if (handsFreeAvailabilityStarting || handsFreeStartedAt == 0L) return
+        if (pocketState.exitReason == HandsFreePocketListeningPolicy.ExitReason.CALL) {
+            interruptHandsFreeForAudio("Hands-free listening stopped for a call. Start listening again manually when ready.", forCall = true)
+            return
+        }
+        if (pocketState.shouldEnd && pocketState.wakeMode == HandsFreePocketListeningPolicy.WakeMode.BLUETOOTH) {
+            interruptHandsFreeForAudio(pocketExitMessage())
+            return
+        }
         if (!handsFreeAvailabilityStarting && handsFreeStartedAt != 0L &&
-            (previousReasons != handsFreeGuardReasons || handsFreeEnvironmentSuspended || handsFreeCapture == null)) {
+            (previousMode != pocketState.wakeMode || previousReasons != handsFreeGuardReasons ||
+                handsFreeEnvironmentSuspended || handsFreeCapture == null)) {
             resumeHandsFreeCommands()
         }
     }
@@ -509,7 +646,9 @@ class VoiceRecordingService : Service() {
             }
             if (handsFreeOptions.exitInPocket) {
                 add(handsFreePocketDetail)
-                if (handsFreePocketExit.pending) add("Pocket detected · hands-free will end after the current operation and announcement. Start listening again manually when ready.")
+                if (handsFreePocketExitPending) add(pocketExitMessage())
+                else if (isPocketBluetoothListening()) add("Bluetooth wake listening in pocket · standalone notes only. Play resumes media and ends hands-free. The original 6-hour deadline still applies.")
+                else add("Wake listening uses the phone microphone. Pocket Bluetooth listening needs more than 3 seconds without media.")
             }
             if (handsFreeGuardSpeechUnavailable) add("Spoken status unavailable · check this status or the notification.")
         }.joinToString("\n").takeIf { it.isNotBlank() }
@@ -517,12 +656,42 @@ class VoiceRecordingService : Service() {
     }
 
     private fun handsFreeEnvironmentMessage(): String {
-        if (handsFreePocketExit.pending) return "Phone appeared to be in a pocket · ending hands-free mode. Start listening again manually when ready."
+        if (handsFreePocketExitPending) return pocketExitMessage()
         if (handsFreeSignalBlocked && handsFreeSignalWaiting) {
             return "Hands-free temporarily suspended · waiting to verify Bluetooth signal recovery. " +
                 "The original 6-hour session deadline still applies."
         }
         return handsFreeSuspensionMessage(handsFreeGuardReasons)
+    }
+
+    private fun pocketExitMessage(): String = when (handsFreePocketListening.state.exitReason) {
+        HandsFreePocketListeningPolicy.ExitReason.CALL -> "Hands-free stopped for a call. Start listening again manually when ready."
+        HandsFreePocketListeningPolicy.ExitReason.PLAY_FROM_POCKET -> "Media resumed · hands-free ended. Start listening again manually when ready."
+        HandsFreePocketListeningPolicy.ExitReason.MEDIA_NOT_QUIET -> "Media is active, recent, or cannot be verified while the phone is in a pocket · hands-free ended. Start listening again manually when ready."
+        else -> "Phone is in a pocket and a Bluetooth microphone is unavailable · hands-free ended. Start listening again manually when ready."
+    }
+
+    private fun interruptHandsFreeForAudio(message: String, forCall: Boolean = false) {
+        if (handsFreeStartedAt == 0L) return
+        val lease = recordingLease?.takeIf(::isCurrentRecording)
+        if (lease != null) {
+            if (forCall) deferResumeUntilCallEnds = true
+            recordingEndCommand = null
+            recordingEndCommandCanControlMedia = false
+            recordingEndCommandFromPocketBluetooth = false
+        }
+        endHandsFreeListening(message, cancelAcceptedPlayback = true)
+        // Release an active note's input promptly and preserve whatever has been
+        // recorded. Stopping the idle session alone must not leave its mic live.
+        if (lease != null && !stopping) {
+            stopAndSave(if (forCall) "incoming call" else "media started during pocket Bluetooth listening",
+                deferMediaResume = forCall, expectedLease = lease)
+        } else if (lease != null && forCall) {
+            announcement.cancel()
+            stopHandler.removeCallbacksAndMessages(null)
+            releaseStopTone()
+            finishRecordedNote(lease)
+        }
     }
 
     /** Called only when no command/recording owns control. Those operations finish normally. */
@@ -538,6 +707,7 @@ class VoiceRecordingService : Service() {
             HandsFreeSession.updateMessage(message)
             updateNotification(message)
             if (handsFreeCapture != null) {
+                if (!handsFreePocketExitPending) beginPocketBluetoothHandoff()
                 closeHandsFreeCapture { if (hasLiveHandsFreeSession()) resumeHandsFreeCommands() }
             } else if (handsFreeAnnouncedReasons != handsFreeGuardReasons) {
                 announceHandsFreeAvailability(handsFreeGuardReasons)
@@ -570,7 +740,9 @@ class VoiceRecordingService : Service() {
             acquireHandsFreePocketExitWakeLock()
         }
         handsFreeAnnouncedReasons = reasons.toSet()
-        val words = if (!endsForPocket && HandsFreeSuspensionReason.WEAK_BLUETOOTH in reasons && handsFreeSignalWaiting) {
+        val words = if (endsForPocket) {
+            "Phone appears to be in a pocket. Bluetooth listening is unavailable while media is active or its microphone cannot be verified. Hands-free listening is ending."
+        } else if (HandsFreeSuspensionReason.WEAK_BLUETOOTH in reasons && handsFreeSignalWaiting) {
             "Bluetooth signal recovery cannot be checked yet. Hands-free listening remains paused."
         } else handsFreeSuspensionSpeech(reasons)
         val speaker = handsFreeGuardAnnouncement
@@ -581,7 +753,7 @@ class VoiceRecordingService : Service() {
                 // or an old cue callback cannot reopen this ended session.
                 if (ControlOwnership.isCurrent(lease) &&
                     HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt) && hasLiveHandsFreeSession()) {
-                    endHandsFreeListening("Hands-free ended because the phone appeared to be in a pocket. Tap Start listening to begin again." +
+                    endHandsFreeListening(pocketExitMessage() +
                         if (spoken) "" else " Spoken status was unavailable.")
                 }
                 return
@@ -614,7 +786,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun acquireHandsFreePocketExitWakeLock() {
-        if (!handsFreePocketExit.pending || handsFreePocketExitWakeLock?.isHeld == true) return
+        if (!handsFreePocketExitPending || handsFreePocketExitWakeLock?.isHeld == true) return
         // Only the idle close-and-announce transition needs this lock. The fixed
         // bound covers microphone handoff and bounded local speech, never a note.
         handsFreePocketExitWakeLock = runCatching {
@@ -633,6 +805,14 @@ class VoiceRecordingService : Service() {
     }
 
     private fun stopHandsFreeAvailability() {
+        clearPocketBluetoothHandoff()
+        handsFreeSourcesReadyCheck?.let(handler::removeCallbacks)
+        handsFreeSourcesReadyCheck = null
+        handsFreeAudioMonitor?.stop()
+        handsFreeAudioMonitor = null
+        handsFreeAudioState = HandsFreeAudioActivityMonitor.State()
+        handsFreePocketDetected = null
+        handsFreePocketPlayExitLease = null
         handsFreePocketMonitor?.stop()
         handsFreePocketMonitor = null
         handsFreeSignalMonitor?.stop()
@@ -642,7 +822,7 @@ class VoiceRecordingService : Service() {
         handsFreeGuardLease?.let(ControlOwnership::release)
         handsFreeGuardLease = null
         handsFreeGuardReasons = emptySet()
-        handsFreePocketExit.reset()
+        handsFreePocketListening.reset()
         releaseHandsFreePocketExitWakeLock()
         handsFreeEnvironmentSuspended = false
         handsFreeAnnouncedReasons = null
@@ -692,9 +872,14 @@ class VoiceRecordingService : Service() {
                 captureClosing = afterHandsFreeCaptureClosed != null,
                 environmentSuspended = handsFreeGuardReasons.isNotEmpty() || handsFreeEnvironmentSuspended
             )) return
+        if (isPocketBluetoothListening()) beginPocketBluetoothHandoff(
+            handsFreeAudioState.selectedBluetoothAddress ?: handsFreeBluetoothHandoff.address)
         lateinit var capture: HandsFreeCommandCapture
         capture = HandsFreeCommandCapture(
             this,
+            preferBluetoothWake = isPocketBluetoothListening(),
+            onInternalAudioChanged = internalAudioObserver(),
+            onMusicTone = { duration -> handsFreeAudioMonitor?.beginMusicTone(duration) },
             onResult = { result, lease ->
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L &&
                     ControlOwnership.isCurrent(lease) && canHandleHandsFreeCommand()) {
@@ -731,11 +916,13 @@ class VoiceRecordingService : Service() {
             },
             onReady = {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
+                    if (capture.preferBluetoothWake) clearPocketBluetoothHandoff()
                     if (handsFreeGuardReasons.isNotEmpty() || handsFreeEnvironmentSuspended) {
                         resumeHandsFreeCommands()
                     } else if (ControlOwnership.snapshot.lease == null) {
                         HandsFreeSession.updateMessage("Say Chit-Chat Notes, Tik-Tik Notes, Panda Notes, Hey Notes or Rider Notes.")
-                        updateNotification("Hands-free · say your wake phrase")
+                        updateNotification(if (capture.preferBluetoothWake)
+                            "Bluetooth wake listening · standalone notes" else "Hands-free · say your wake phrase")
                         if (handsFreeReminderPending && capture.pauseForAnnouncement()) announceHandsFreeReminder(capture)
                     } else reconcileControlOwnership()
                 }
@@ -795,13 +982,14 @@ class VoiceRecordingService : Service() {
             return false
         }
         if (CallControlGateway.hasOngoingCall(this)) {
-            endHandsFreeListening("Hands-free listening stopped for a call.")
+            interruptHandsFreeForAudio("Hands-free listening stopped for a call. Start listening again manually when ready.", forCall = true)
             return false
         }
         return true
     }
 
     private fun handleHandsFreeCommand(command: VoiceCommand, lease: ControlLease) {
+        val fromPocketBluetooth = handsFreeCapture?.preferBluetoothWake == true || isPocketBluetoothListening()
         if (handsFreeCommandLease != lease || !ControlOwnership.isCurrent(lease)) return
         when (command) {
             VoiceCommand.ExitHandsFree -> {
@@ -812,7 +1000,7 @@ class VoiceRecordingService : Service() {
             VoiceCommand.Record, VoiceCommand.RecordStandalone -> {
                 val refusal = runCatching {
                     RecordingController.prepareHandsFreeRecording(this,
-                        standalone = command == VoiceCommand.RecordStandalone, lease = lease)
+                        standalone = fromPocketBluetooth || command == VoiceCommand.RecordStandalone, lease = lease)
                 }.getOrElse { "Hands-free recording could not start." }
                 if (refusal != null) {
                     HandsFreeSession.updateMessage(refusal)
@@ -828,7 +1016,10 @@ class VoiceRecordingService : Service() {
                 recordingLease = lease
                 handsFreeCommandLease = null
                 handsFreeRecording = true
+                handsFreePocketBluetoothRecording = fromPocketBluetooth
+                handsFreePocketBluetoothAddress = handsFreeAudioState.selectedBluetoothAddress.takeIf { fromPocketBluetooth }
                 HandsFreeSession.updateMessage("Preparing a voice note…")
+                if (fromPocketBluetooth) beginPocketBluetoothHandoff(handsFreePocketBluetoothAddress)
                 closeHandsFreeCapture {
                     if (isCurrentRecording(lease)) startRecordingFlow(
                         lease = lease, topic = false, useVoiceControl = true, assistantSessionId = null)
@@ -851,25 +1042,59 @@ class VoiceRecordingService : Service() {
                     return
                 }
                 ControlOwnership.markActive(lease)
-                afterHandsFreeCommandAudioRelease(lease) {
+                val playAndExit = fromPocketBluetooth && command == VoiceCommand.Play
+                val commandTarget = when (command) {
+                    is VoiceCommand.Rewind -> handsFreeCapture?.playbackTargetFor(lease)
+                    VoiceCommand.VolumeUp, VoiceCommand.VolumeDown -> handsFreeCapture?.volumeTargetFor(lease)
+                    else -> null
+                }
+                val perform = {
                   try {
-                    val commandTarget = when (command) {
-                        is VoiceCommand.Rewind -> handsFreeCapture?.playbackTargetFor(lease)
-                        VoiceCommand.VolumeUp, VoiceCommand.VolumeDown -> handsFreeCapture?.volumeTargetFor(lease)
-                        else -> null
-                    }
                     handsFreePlayback.perform(if (command == VoiceCommand.Stop) VoiceCommand.Pause else command, lease, commandTarget) { result ->
                         if (handsFreeCommandLease == lease && ControlOwnership.isCurrent(lease)) {
                             HandsFreeSession.updateMessage(result.message)
+                            finishPocketPlayIfNeeded(lease, playAndExit, result)
                         }
                         finishHandsFreeCommand(lease)
                     }
                   } catch (_: RuntimeException) {
                     handsFreePlayback.cancel()
+                    if (handsFreePocketPlayExitLease == lease) {
+                        handsFreePocketPlayExitLease = null
+                        handsFreeAudioMonitor?.refresh()
+                        updateHandsFreeAvailability()
+                    }
                     finishHandsFreeCommand(lease)
                   }
                 }
+                if (playAndExit) {
+                    handsFreePocketPlayExitLease = lease
+                    beginPocketBluetoothHandoff()
+                    // Idle Bluetooth mode deliberately retains SCO for commands.
+                    // Playback needs a full native close before the media route.
+                    closeHandsFreeCapture {
+                        if (handsFreeCommandLease == lease && ControlOwnership.isCurrent(lease) &&
+                            canHandleHandsFreeCommand()) perform()
+                    }
+                } else afterHandsFreeCommandAudioRelease(lease, perform)
             }
+        }
+    }
+
+    private fun finishPocketPlayIfNeeded(
+        lease: ControlLease,
+        fromPocketBluetooth: Boolean,
+        result: MediaControlGateway.VoicePlaybackResult
+    ) {
+        if (!fromPocketBluetooth || handsFreePocketPlayExitLease != lease) return
+        handsFreePocketPlayExitLease = null
+        if (result.status == MediaControlGateway.VoicePlaybackStatus.SUCCESS || handsFreeAudioState.mediaActive == true) {
+            handsFreePocketListening.requestPlayExit(fromPocketBluetooth = true)
+            endHandsFreeListening("${result.message} · hands-free ended. Start listening again manually when ready.")
+        } else {
+            // No media/failed playback must not end an otherwise eligible session.
+            handsFreeAudioMonitor?.refresh()
+            updateHandsFreeAvailability()
         }
     }
 
@@ -973,6 +1198,14 @@ class VoiceRecordingService : Service() {
             openHandsFreeCapture()
             return
         }
+        if (capture.preferBluetoothWake != isPocketBluetoothListening()) {
+            if (!capture.pauseForEnvironmentIfIdle()) return
+            if (isPocketBluetoothListening()) beginPocketBluetoothHandoff()
+            updateNotification(if (isPocketBluetoothListening())
+                "Switching to Bluetooth wake listening · standalone notes" else "Switching to phone wake listening")
+            closeHandsFreeCapture { if (hasLiveHandsFreeSession()) resumeHandsFreeCommands() }
+            return
+        }
         if (handsFreeReminderPending) announceHandsFreeReminder(capture) else capture.continueListening()
     }
 
@@ -1008,7 +1241,7 @@ class VoiceRecordingService : Service() {
         }
     }
 
-    private fun finishHandsFreeSession(message: String?) {
+    private fun finishHandsFreeSession(message: String?, cancelAcceptedPlayback: Boolean = false) {
         val startedAt = handsFreeStartedAt
         if (startedAt == 0L) return
         handsFreeStartedAt = 0L
@@ -1022,11 +1255,12 @@ class VoiceRecordingService : Service() {
         // An accepted recording-end command belongs to the recording, even when
         // app entry or the six-hour limit ends the idle listening session.
         val commandLease = handsFreeCommandLease
-        val preserveRecordedCommand = !serviceDestroyed && commandLease != null &&
+        val preserveRecordedCommand = !cancelAcceptedPlayback && !serviceDestroyed && commandLease != null &&
             recordedNotePlaybackLease == commandLease
         if (!preserveRecordedCommand) handsFreePlayback.cancel()
         if (recordingFlowRequestedAtElapsedMs == 0L) announcement.cancel()
         if (!preserveRecordedCommand) {
+            if (recordedNotePlaybackLease != null) releaseRecordingWakeLock()
             handsFreeCommandLease = null
             recordedNotePlaybackLease = null
             if (commandLease != null) ControlOwnership.release(commandLease)
@@ -1034,9 +1268,9 @@ class VoiceRecordingService : Service() {
         HandsFreeSession.finish(message, startedAt)
     }
 
-    private fun endHandsFreeListening(message: String, lowBattery: Boolean = false) {
+    private fun endHandsFreeListening(message: String, lowBattery: Boolean = false, cancelAcceptedPlayback: Boolean = false) {
         if (handsFreeStartedAt == 0L) return
-        finishHandsFreeSession(message)
+        finishHandsFreeSession(message, cancelAcceptedPlayback)
         if (recordedNotePlaybackLease != null) {
             updateNotification("Recording ended · completing media command…")
             return
@@ -1077,6 +1311,7 @@ class VoiceRecordingService : Service() {
         voiceControlled = useVoiceControl && !topic
         recordingEndCommand = null
         recordingEndCommandCanControlMedia = false
+        recordingEndCommandFromPocketBluetooth = false
         assistantVoiceSessionId = assistantSessionId?.takeIf { voiceControlled && it.isNotBlank() }
         recordingFlowRequestedAtElapsedMs = SystemClock.elapsedRealtime()
         acquireRecordingWakeLock()
@@ -1206,7 +1441,7 @@ class VoiceRecordingService : Service() {
     private fun canStartHandsFreeNote(): Boolean {
         if (!handsFreeRecording) return true
         if (CallControlGateway.hasOngoingCall(this)) {
-            stopAndSave("incoming app call", deferMediaResume = true)
+            interruptHandsFreeForAudio("Hands-free listening stopped for a call. Start listening again manually when ready.", forCall = true)
             return false
         }
         if (handsFreeBatteryStopPending || HandsFreeSession.batteryTooLow(this)) {
@@ -1297,6 +1532,7 @@ class VoiceRecordingService : Service() {
                         HandsFreeSession.updateDiagnostics("Recording-end command recognized by $source · $words")
                     }
                     recordingEndCommand = command
+                    recordingEndCommandFromPocketBluetooth = command == VoiceCommand.Play && isPocketBluetoothListening()
                     ButtonEventStore.record(ButtonEvent.recordingResult("Recording-end command recognized by $source · $words", true))
                     stopAndSave("voice command", expectedLease = lease)
                 }
@@ -1329,10 +1565,17 @@ class VoiceRecordingService : Service() {
         handsFreeStopFallback = fallback
         if (fallback != null) HandsFreeSession.updateDiagnostics(localStatus.get() + "\n" + fallbackStatus.get())
         lateinit var pcmRecorder: VoicePcmRecorder
+        val awaitingPocketPcm = AtomicBoolean(handsFreePocketBluetoothRecording)
         pcmRecorder = VoicePcmRecorder(
             file = file,
             preferredDevice = preferredInput,
             onPcm = { samples, count ->
+                if (count > 0 && awaitingPocketPcm.compareAndSet(true, false)) handler.post {
+                    if (isCurrentRecording(lease) && voiceRecorder === pcmRecorder && recordingStarted && !stopping) {
+                        clearPocketBluetoothHandoff()
+                        handsFreeAudioMonitor?.refresh()
+                    }
+                }
                 if (!stopRequested.get() && !detectorFinished.get()) {
                     runCatching { detector.accept(samples, count) }
                         .onSuccess { event ->
@@ -1619,7 +1862,8 @@ class VoiceRecordingService : Service() {
                     }
                 }
             },
-            requireBuiltInMic = false
+            requireBuiltInMic = false,
+            requirePreferredDevice = handsFreePocketBluetoothRecording
         )
         voiceRecorder = pcmRecorder
         recorderStage = "start voice PCM capture"
@@ -1634,6 +1878,25 @@ class VoiceRecordingService : Service() {
     }
 
     private fun prepareBluetoothInput(): AudioDeviceInfo? {
+        if (handsFreePocketBluetoothRecording) {
+            check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) { "Bluetooth pocket recording requires Android 12 or later." }
+            val address = checkNotNull(handsFreePocketBluetoothAddress) { "The selected Bluetooth microphone is unavailable." }
+            val manager = getSystemService(AudioManager::class.java)
+            val inputs = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter {
+                (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) &&
+                    HandsFreeBluetoothRoutePolicy.normalizeAddress(it.address) == address
+            }
+            val output = manager.availableCommunicationDevices.firstOrNull { candidate ->
+                HandsFreeBluetoothRoutePolicy.normalizeAddress(candidate.address) == address &&
+                    inputs.any { it.type == candidate.type }
+            }
+            checkNotNull(output) { "The selected Bluetooth microphone is unavailable." }
+            val input = checkNotNull(inputs.firstOrNull { it.type == output.type })
+            recorderStage = "set pocket Bluetooth recording route"
+            communicationRouteRequested = manager.setCommunicationDevice(output)
+            check(communicationRouteRequested) { "The Bluetooth microphone could not be selected." }
+            return input
+        }
         val input = findBluetoothMicrophone()
         recorderStage = "setCommunicationDevice"
         if (input == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
@@ -1724,7 +1987,10 @@ class VoiceRecordingService : Service() {
         val lease = expectedLease?.takeIf(::isCurrentRecording) ?: return
         if (stopping) return
         stopping = true
-        if (reason != "voice command") recordingEndCommand = null
+        if (reason != "voice command") {
+            recordingEndCommand = null
+            recordingEndCommandFromPocketBluetooth = false
+        }
         recordingEndCommandCanControlMedia = false
         RecordingController.markFinishing(this, lease)
         if (afterHandsFreeCaptureClosed != null) afterHandsFreeCaptureClosed = { resumeHandsFreeCommands() }
@@ -1809,7 +2075,12 @@ class VoiceRecordingService : Service() {
         // Release the microphone route first, but resume media only after the
         // spoken completion announcement.
         releaseBluetoothRoute()
-        if (detailsBlockedByStorage) {
+        if (deferMediaResume) {
+            // Calls have priority over completion beeps/speech. The note has
+            // already been finalized; finish ownership without taking call audio.
+            if (detailsBlockedByStorage) DeviceStorageAlerts.show(RecordingFeedback.audioSavedStorageWarning)
+            finishRecordedNote(lease)
+        } else if (detailsBlockedByStorage) {
             playStorageWarning(
                 RecordingFeedback.audioSavedStorageWarning,
                 RecordingAnnouncement.Cue.METADATA_STORAGE,
@@ -1867,6 +2138,11 @@ class VoiceRecordingService : Service() {
     private fun playStartBeepAndSchedule(lease: ControlLease) {
         if (!isCurrentRecording(lease) || stopping || recorder != null || voiceRecorder != null || recordingStarted) return
         val tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }.getOrNull()
+        if (tone != null) handsFreeAudioMonitor?.beginMusicTone(START_BEEP_MS + START_BEEP_TAIL_MS)
+        if (!isCurrentRecording(lease) || stopping) {
+            tone?.release()
+            return
+        }
         val started = tone != null && runCatching {
             tone.startTone(ToneGenerator.TONE_PROP_BEEP, START_BEEP_MS)
         }.getOrDefault(false)
@@ -1976,6 +2252,13 @@ class VoiceRecordingService : Service() {
         val tone = runCatching { ToneGenerator(recordingCueRoute.stream(), 100) }.getOrNull()
         if (tone != null) {
             voiceWarningTone = tone
+            if (recordingCueRoute.stream() == AudioManager.STREAM_MUSIC) {
+                handsFreeAudioMonitor?.beginMusicTone(WARNING_BEEP_MS + 50L)
+            } else handsFreeAudioMonitor?.beginInternalAudio(WARNING_BEEP_MS + 50L)
+            if (!recordingStarted || stopping) {
+                releaseVoiceWarningTone()
+                return
+            }
             runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP, WARNING_BEEP_MS) }
             handler.postDelayed(releaseVoiceWarning, WARNING_BEEP_MS + 50L)
         }
@@ -2007,6 +2290,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun playNextWarningBeep() {
+        val lease = recordingLease?.takeIf(::isCurrentRecording) ?: return
         if (!RecordingController.isExtensionWindowOpen ||
             !recordingStarted ||
             stopping ||
@@ -2015,6 +2299,13 @@ class VoiceRecordingService : Service() {
 
         warningBeepCount += 1
         ToneGenerator(recordingCueRoute.stream(), 100).apply {
+            if (recordingCueRoute.stream() == AudioManager.STREAM_MUSIC) {
+                handsFreeAudioMonitor?.beginMusicTone(WARNING_BEEP_MS + 50L)
+            } else handsFreeAudioMonitor?.beginInternalAudio(WARNING_BEEP_MS + 50L)
+            if (!isCurrentRecording(lease) || !recordingStarted || stopping) {
+                release()
+                return
+            }
             startTone(ToneGenerator.TONE_PROP_BEEP, WARNING_BEEP_MS)
             handler.postDelayed({ release() }, WARNING_BEEP_MS + 50L)
         }
@@ -2070,6 +2361,8 @@ class VoiceRecordingService : Service() {
             repeat(count) { index ->
                 stopHandler.postDelayed(beep@{
                     if (!isCurrentRecording(lease)) return@beep
+                    handsFreeAudioMonitor?.beginMusicTone(END_BEEP_MS + 100L)
+                    if (!isCurrentRecording(lease) || deferResumeUntilCallEnds) return@beep
                     val started = runCatching {
                         tone.startTone(ToneGenerator.TONE_PROP_BEEP, END_BEEP_MS)
                     }.getOrDefault(false)
@@ -2143,7 +2436,10 @@ class VoiceRecordingService : Service() {
             // Explicit media choices replace the recording's delayed automatic
             // resume. Consume that context even for standalone notes or a failed
             // save, so Pause can never be undone by an older resume callback.
-            val target = MediaControlGateway.finishVoiceNoteForCommand(lease)
+            val playFromPocket = command == VoiceCommand.Play && recordingEndCommandFromPocketBluetooth
+            val resumeStandaloneMedia = command == VoiceCommand.Play && handsFreePocketBluetoothRecording
+            val target = MediaControlGateway.finishVoiceNoteForCommand(lease) ?:
+                if (playFromPocket || resumeStandaloneMedia) MediaControlGateway.voicePlaybackTarget(this, requireIdentifiedPaused = true) else null
             val mayControlMedia = recordingEndCommandCanControlMedia &&
                 !deferResumeUntilCallEnds && !handsFreeBatteryStopPending &&
                 !HandsFreeSession.batteryTooLow(this) && !CallControlGateway.hasOngoingCall(this)
@@ -2155,6 +2451,7 @@ class VoiceRecordingService : Service() {
                     clearRecordingFlowState(releaseWakeLock = false)
                     recordedNotePlaybackLease = playbackLease
                     handsFreeCommandLease = playbackLease
+                    if (playFromPocket) handsFreePocketPlayExitLease = playbackLease
                     ControlOwnership.markActive(playbackLease)
                     publishCompletedAssistantSession()
                     updateNotification("Recording ended · completing media command…")
@@ -2162,11 +2459,17 @@ class VoiceRecordingService : Service() {
                         handsFreePlayback.performForRecordedNote(command, playbackLease, target) { result ->
                             if (handsFreeCommandLease == playbackLease && ControlOwnership.isCurrent(playbackLease)) {
                                 HandsFreeSession.updateMessage(result.message)
+                                finishPocketPlayIfNeeded(playbackLease, playFromPocket, result)
                             }
                             finishHandsFreeCommand(playbackLease)
                         }
                     } catch (_: RuntimeException) {
                         handsFreePlayback.cancel()
+                        if (handsFreePocketPlayExitLease == playbackLease) {
+                            handsFreePocketPlayExitLease = null
+                            handsFreeAudioMonitor?.refresh()
+                            updateHandsFreeAvailability()
+                        }
                         HandsFreeSession.updateMessage("Recording ended. The media command could not complete.")
                         finishHandsFreeCommand(playbackLease)
                     }
@@ -2227,6 +2530,9 @@ class VoiceRecordingService : Service() {
         recordingLease = null
         recordingEndCommand = null
         recordingEndCommandCanControlMedia = false
+        recordingEndCommandFromPocketBluetooth = false
+        handsFreePocketBluetoothRecording = false
+        handsFreePocketBluetoothAddress = null
         handsFreeRecording = false
         recordingFlowRequestedAtElapsedMs = 0L
         pauseRetryDeadlineElapsedMs = 0L
@@ -2349,6 +2655,8 @@ class VoiceRecordingService : Service() {
 
     private fun releaseBluetoothRoute() {
         if (communicationRouteRequested && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!serviceDestroyed) beginPocketBluetoothHandoff(
+                handsFreePocketBluetoothAddress ?: handsFreeAudioState.selectedBluetoothAddress)
             getSystemService(AudioManager::class.java).clearCommunicationDevice()
         }
         communicationRouteRequested = false

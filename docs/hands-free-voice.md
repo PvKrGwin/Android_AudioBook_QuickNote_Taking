@@ -4,9 +4,9 @@ Bluetooth, voice and manual commands use independent input state and one exclusi
 operation owner. See [Independent control state machines](control-state-machines.md)
 for the ownership, suspend/resume and manual Stop behavior.
 
-## Phone wake microphone, pocket exit and signal suspension
+## Phone wake microphone, Bluetooth pocket listening and signal suspension
 
-Idle wake detection requests and verifies the **built-in phone microphone**.
+Ordinary idle wake detection requests and verifies the **built-in phone microphone**.
 It does not retain a Bluetooth communication request while waiting. After an
 accepted wake, command capture can request the headset microphone before its beep.
 Bluetooth connection is bounded to three seconds, then phone fallback gets its
@@ -36,18 +36,35 @@ off. Existing enabled or disabled choices are retained across an upgrade:
   is retained through temporary route changes, with readings withheld until its
   route is confirmed again.
   Unsupported headsets show **signal unavailable** instead of an invented value.
-- **End hands-free when the phone appears to be in a pocket.** Requires proximity and
+- **Handle hands-free when the phone is in a pocket.** Requires proximity and
   light sensors. Screen off, proximity near and light at or below 5 lux for
-  2.5 seconds establish the estimate. Pocket detection announces the reason and
-  **ends the hands-free session completely**. Taking the phone out does not
-  restart listening; tap **Start listening** to begin a new session. A covered
+  2.5 seconds establish the estimate. If the selected Bluetooth audio headset has
+  a matching communication microphone and media has been quiet for **more than
+  three seconds**, wake listening switches to that Bluetooth microphone.
+  Taking the phone out switches idle wake listening back to the phone microphone;
+  pocketing it again can switch back while quiet eligibility still holds. A covered
   phone can resemble a pocket; darkness alone never ends hands-free.
   Missing/failed sensors are unavailable.
 
-An accepted command or recording finishes before a weak-signal pause or pocket
-exit. If both conditions apply, pocket detection ends the session rather than
-leaving it waiting for signal recovery. Once pocket exit is pending, uncovering
-the phone does not cancel it; the accepted operation still finishes first.
+In **Bluetooth pocket mode**, Record/Take notes always creates a standalone note,
+including when a paused media item is available. The selected headset microphone
+must actually supply routed audio; there is no silent fallback to the pocketed
+phone microphone. **Play/Resume/Continue closes that microphone, resumes available
+media, and ends hands-free**. The same choice during a standalone pocket recording
+saves the note before resuming the selected available media. No-media feedback or
+an unsuccessful Play with no playback leaves an otherwise eligible session active.
+
+External media starting during Bluetooth pocket mode also ends the session and
+releases the microphone; any note in progress is saved. Out-of-pocket phone wake
+listening continues to allow media-linked note taking. Calls end hands-free in
+every mode, release capture and save an active note without playing completion
+cues over the call. A call ending never restarts hands-free automatically.
+
+If the phone enters a pocket with active/recent/unverifiable media or no confirmed
+Bluetooth microphone, the previous announce-and-exit behavior applies. An already
+accepted operation finishes first. Once an exit is committed, uncovering the
+phone cannot cancel it; start a new session manually. Weak-signal suspension is
+independent and does not permit a pocket session whose media/headset checks failed.
 
 Weak Bluetooth signal remains a **temporary suspension**. Monitoring stays active
 while the wake microphone is closed, and listening resumes automatically after
@@ -58,18 +75,37 @@ initialization and playback have a 12-second bound; visible status remains if
 speech is unavailable. Announcements release focus and safely restore the same
 previously playing media item when they paused it.
 
-Weak-signal suspension, announcements and recovery retain the **original six-hour
+Microphone switches, weak-signal suspension, announcements and recovery retain the **original six-hour
 elapsed deadline**. They never start a replacement session or extend that deadline.
 Expired, ended, app-entry-invalidated or older sessions cannot be revived by
 delayed callbacks. Pocket exit closes the session and its monitoring; uncovering
 the phone or a later Bluetooth reading cannot resume it.
 
-Bluetooth monitoring does not scan, pair, discover services or change audio routes.
+Bluetooth signal monitoring does not scan, pair, discover services or change audio routes.
 It allows one ten-second GATT attempt per actual device disappearance/reappearance,
 one RSSI request in flight, and a three-second read timeout. Devices which never
 provided a valid reading get at most two attempts per session; proven devices can
 retry after real reconnections. Unsupported devices are not reconnected endlessly.
 Proximity debounce holds at most a five-second wake lock.
+
+The audio-activity observer uses public playback and communication-mode callbacks
+plus a 500 ms fallback while hands-free is active. With pocket handling disabled,
+it only observes calls; device routing, media-session and quiet-period queries are
+skipped. It does not open a second microphone or Bluetooth radio connection. A
+selected address must match both the communication output and microphone; another
+paired or nearby device cannot authorize pocket Bluetooth mode. Media/unknown
+activity resets the continuous quiet interval. Finite, per-player cue tokens
+identify Rider Notes' own navigation/voice prompts; only an explicitly bracketed
+sub-second music-stream beep receives a music exception. Competing media, a
+positively playing external media session or a detected call always wins. Cleanup
+unregisters all audio/pocket/signal observers and cancels their polls and timers.
+
+Expected native microphone handoffs allow at most 15 seconds of missing selected
+route evidence while the same headset's matching ports remain present. Verified
+PCM ends this allowance early; observations never extend it. Actual device
+removal, another selected Bluetooth address, media or calls cannot use this
+allowance. This prevents a transient SCO-to-media-route gap during a recording
+handoff from being mistaken for headset loss.
 
 Platform references: [Bluetooth GATT RSSI](https://developer.android.com/reference/android/bluetooth/BluetoothGatt#readRemoteRssi()),
 [system media routing](https://developer.android.com/reference/android/media/AudioManager#getAudioDevicesForAttributes(android.media.AudioAttributes)),
@@ -157,10 +193,12 @@ Hands-free listening ends at the earlier of these events:
 - **Six hours after Start hands-free listening.** This uses elapsed time from
   that session's start. Commands, recordings and temporary suspension for
   Bluetooth/manual control or weak signal do not restart the timer.
-- **Pocket detection, when its option is enabled.** Any accepted command or
-  recording finishes first, then the app announces the reason and ends hands-free.
-  Removing the phone from the pocket does not restart the session; tap
-  **Start listening** to begin again.
+- **An ineligible pocket state, when pocket handling is enabled.** Active/recent
+  media or no usable Bluetooth microphone follows the announce-and-exit path.
+  A quiet selected Bluetooth headset instead allows standalone pocket notes.
+  Media starting (including a successful Play command) ends Bluetooth pocket mode.
+- **A detected incoming or active call, including an exposed app call.** Capture
+  is released, an active note is saved, and manual restart is required afterward.
 - **Opening or returning to Rider Notes.** This includes returning from the
   launcher, recent apps or a link that brings the app to the foreground.
 - **A reported battery level below 15% while unplugged.** Listening stops, or is
@@ -796,8 +834,9 @@ The Android build validates generated keyword tokens and APK packaging.
 On-device recognition quality, route noise and response latency still require a
 microphone test. Check Stop, Pause, Play and Back 20 after the recording wake
 beep in both media-linked and standalone mode. Confirm that each note saves,
-the ended cue comes first, and only media-linked mode performs the requested
-action on the original item. Inspect the Last voice stop line afterward.
+the ended cue comes first, and linked commands stay bound to the original item.
+Pocket-origin standalone Play may instead resume an available paused item while
+keeping the note standalone. Inspect the Last voice stop line afterward.
 Also test ordinary Back with playing and paused media, both with an explicit
 amount and with silence after the question. Confirm the silent case waits for
 the amount window, uses 10 seconds once and preserves the earlier playing or
@@ -805,12 +844,18 @@ paused state. Verify that invalid spoken amounts, Exit and manual cancellation
 do not trigger that default. During recording, check that silent Back saves and
 announces ended before rewinding and playing the linked media.
 
-With pocket exit enabled, check both idle listening and an active recording.
-Confirm that the accepted operation finishes, the pocket-exit reason is announced,
-and hands-free ends. Uncover the phone and verify that listening stays off until
-**Start listening** is tapped again. Separately check weak Bluetooth suspension:
-supported recovery readings should resume the same session without extending
-its original six-hour deadline.
+With pocket handling enabled, test a quiet Bluetooth headset after more than
+three seconds without media. Confirm pocket entry selects its microphone and
+Record creates a standalone note even with a paused media item. Remove/reinsert
+the phone and check phone/Bluetooth wake input changes without renewing the six-hour
+deadline. Test Play both while idle and after a pocket note: save if needed, release
+Bluetooth capture, resume media, and keep hands-free off afterward. No available
+media should give feedback and keep an otherwise eligible pocket session active.
+Start media externally or receive a call during pocket wake/recording and verify
+capture releases and the note saves. Calls must also end out-of-pocket listening;
+ordinary media must not. Check no-Bluetooth and active-media pocket entry still
+announce and exit. Uncovering after an exit must never restart the session.
+Separately check weak Bluetooth suspension and recovery within the same deadline.
 
 See [Wake-engine review](wake-engine-review.md) for engine tradeoffs and the
 remaining phone comparison procedure.

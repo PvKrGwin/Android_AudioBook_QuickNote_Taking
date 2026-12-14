@@ -5,6 +5,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.SystemClock
 import com.praveen.ridernotes.common.DeviceStorage
 import java.io.File
@@ -23,7 +24,8 @@ internal class VoicePcmRecorder(
     private val preferredDevice: AudioDeviceInfo?,
     private val onPcm: (ShortArray, Int) -> Unit,
     private val onFailure: (String) -> Unit,
-    private val requireBuiltInMic: Boolean = false
+    private val requireBuiltInMic: Boolean = false,
+    private val requirePreferredDevice: Boolean = false
 ) {
     private val capturing = AtomicBoolean(false)
     private var input: AudioRecord? = null
@@ -38,6 +40,14 @@ internal class VoicePcmRecorder(
     @SuppressLint("MissingPermission")
     fun start() {
         check(input == null) { "Voice recording has already started." }
+        val strictPreferred = if (requirePreferredDevice) {
+            check(!requireBuiltInMic) { "Recording cannot require both the phone and Bluetooth microphones." }
+            val selected = preferredRouteDevice(preferredDevice)
+            check(selected != null && VoicePcmPreferredRoutePolicy.usablePreferred(selected)) {
+                "Pocket recording requires the selected Bluetooth microphone."
+            }
+            selected
+        } else null
         DeviceStorage.requireSpace(file, DeviceStorage.recordingMinimum)
         val minimum = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -61,31 +71,54 @@ internal class VoicePcmRecorder(
             check(audio.state == AudioRecord.STATE_INITIALIZED) { "The microphone could not initialize." }
             preferredDeviceSet = preferredDevice != null &&
                 runCatching { audio.setPreferredDevice(preferredDevice) }.getOrDefault(false)
+            check(!requirePreferredDevice || preferredDeviceSet) {
+                "The selected Bluetooth microphone could not be requested."
+            }
             val wave = PcmWaveFile(file)
             output = wave
             audio.startRecording()
             check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "The microphone did not start." }
             capturing.set(true)
-            reader = Thread({ readMicrophone(audio, wave) }, "RiderVoicePcmCapture").also { it.start() }
+            reader = Thread({ readMicrophone(audio, wave, strictPreferred) }, "RiderVoicePcmCapture").also { it.start() }
         } catch (error: Exception) {
             release()
             throw error
         }
     }
 
-    private fun readMicrophone(audio: AudioRecord, wave: PcmWaveFile) {
+    private fun readMicrophone(audio: AudioRecord, wave: PcmWaveFile,
+                               strictPreferred: VoicePcmPreferredRoutePolicy.Device?) {
         val samples = ShortArray(CHUNK_SAMPLES)
         val encoded = ByteArray(CHUNK_SAMPLES * BYTES_PER_SAMPLE)
         val routeDeadline = SystemClock.elapsedRealtime() + ROUTE_TIMEOUT_MS
+        val preferredRoute = strictPreferred?.let { VoicePcmPreferredRoutePolicy(it, SystemClock.elapsedRealtime()) }
         var confirmedBuiltInMic = false
         var failure: Exception? = null
         try {
             while (capturing.get()) {
+                val preferredBeforeRead = if (preferredRoute != null) {
+                    runCatching { preferredRouteDevice(audio.routedDevice) }.getOrNull()
+                } else null
                 val builtInBeforeRead = !requireBuiltInMic ||
                     audio.routedDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
-                val count = audio.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING)
+                // Strict Bluetooth routing must reach its deadline even when a
+                // disconnected device leaves native capture without any audio.
+                val readMode = if (preferredRoute != null) AudioRecord.READ_NON_BLOCKING else AudioRecord.READ_BLOCKING
+                val count = audio.read(samples, 0, samples.size, readMode)
                 if (!capturing.get()) break
                 if (count < 0) throw IOException("The microphone stopped supplying audio ($count).")
+                if (preferredRoute != null) {
+                    val after = runCatching { preferredRouteDevice(audio.routedDevice) }.getOrNull()
+                    when (preferredRoute.observe(preferredBeforeRead, after, count, SystemClock.elapsedRealtime())) {
+                        VoicePcmPreferredRoutePolicy.Action.WAIT -> {
+                            if (count == 0) SystemClock.sleep(10L)
+                            continue
+                        }
+                        VoicePcmPreferredRoutePolicy.Action.FAIL ->
+                            throw IOException("The selected Bluetooth microphone is unavailable. Hands-free recording stopped.")
+                        VoicePcmPreferredRoutePolicy.Action.ACCEPT -> Unit
+                    }
+                }
                 if (requireBuiltInMic) {
                     if (!builtInBeforeRead || audio.routedDevice?.type != AudioDeviceInfo.TYPE_BUILTIN_MIC) {
                         check(!confirmedBuiltInMic && SystemClock.elapsedRealtime() < routeDeadline) {
@@ -151,6 +184,12 @@ internal class VoicePcmRecorder(
         input = null
         output = null
         reader = null
+    }
+
+    private fun preferredRouteDevice(info: AudioDeviceInfo?): VoicePcmPreferredRoutePolicy.Device? = info?.let {
+        VoicePcmPreferredRoutePolicy.Device(it.id, it.type, it.address,
+            bluetoothInput = it.isSource && (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)))
     }
 
     private class PcmWaveFile(private val target: File) {

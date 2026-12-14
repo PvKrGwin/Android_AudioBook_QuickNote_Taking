@@ -75,7 +75,7 @@ internal class HandsFreeBluetoothSignalPolicy {
     }
 }
 
-/** Pocket is a latched exit request; only weak Bluetooth can resume automatically. */
+/** Pocket here means a committed exit, not the eligible Bluetooth pocket wake mode. */
 internal fun handsFreeSuspensionReasons(weakBluetooth: Boolean, pocket: Boolean): Set<HandsFreeSuspensionReason> = buildSet {
     if (weakBluetooth) add(HandsFreeSuspensionReason.WEAK_BLUETOOTH)
     if (pocket) add(HandsFreeSuspensionReason.POCKET)
