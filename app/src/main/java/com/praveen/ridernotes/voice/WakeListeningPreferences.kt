@@ -6,7 +6,9 @@ import android.content.Context
 internal object WakeListeningPreferences {
     data class Options(
         val echoCancelled: Boolean = true,
-        val highSensitivity: Boolean = false
+        val highSensitivity: Boolean = false,
+        val pauseForWeakBluetooth: Boolean = false,
+        val pauseInPocket: Boolean = false
     ) {
         val threshold: Float get() = if (highSensitivity) 0.15f else 0.25f
     }
@@ -15,13 +17,20 @@ internal object WakeListeningPreferences {
         context.getSharedPreferences("rider_wake_listening", Context.MODE_PRIVATE)
 
     fun read(context: Context): Options = preferences(context).let {
-        Options(it.getBoolean("echo_cancelled", true), it.getBoolean("high_sensitivity", false))
+        Options(
+            echoCancelled = it.getBoolean("echo_cancelled", true),
+            highSensitivity = it.getBoolean("high_sensitivity", false),
+            pauseForWeakBluetooth = it.getBoolean("pause_for_weak_bluetooth", false),
+            pauseInPocket = it.getBoolean("pause_in_pocket", false)
+        )
     }
 
     fun write(context: Context, options: Options) {
         preferences(context).edit()
             .putBoolean("echo_cancelled", options.echoCancelled)
             .putBoolean("high_sensitivity", options.highSensitivity)
+            .putBoolean("pause_for_weak_bluetooth", options.pauseForWeakBluetooth)
+            .putBoolean("pause_in_pocket", options.pauseInPocket)
             .apply()
     }
 }

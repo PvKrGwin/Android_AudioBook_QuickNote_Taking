@@ -1,5 +1,11 @@
 package com.praveen.ridernotes.voice
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -46,6 +52,13 @@ internal fun HandsFreeListeningSettings(
     if (state.isActive) return
     val context = LocalContext.current
     var options by remember { mutableStateOf(WakeListeningPreferences.read(context)) }
+    var bluetoothPermissionMessage by remember { mutableStateOf<String?>(null) }
+    val bluetoothPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        options = options.copy(pauseForWeakBluetooth = granted)
+        WakeListeningPreferences.write(context, options)
+        bluetoothPermissionMessage = if (granted) null else
+            "Nearby devices permission is needed only for the optional Bluetooth signal check."
+    }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
 
@@ -85,7 +98,7 @@ internal fun HandsFreeListeningSettings(
                     Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(
-                    "Start before locking the phone. The connected Bluetooth headset mic is preferred; otherwise the phone mic checks for commands on this device. " +
+                    "Start before locking the phone. The phone microphone listens for the wake phrase, preserving Bluetooth music quality. After waking, a connected Bluetooth microphone is used for the command when available; otherwise the phone microphone continues. " +
                         "Say any wake phrase below, wait for the beep to finish, then promptly say “Record” or “Take notes”. Finish the command within the 15-second listening window."
                 )
                 Text(VoiceWakeAddress.entries.joinToString(" · ") { it.displayName }, fontWeight = FontWeight.SemiBold)
@@ -136,6 +149,28 @@ internal fun HandsFreeListeningSettings(
                     style = MaterialTheme.typography.bodySmall)
                 Text("Wake listening keeps the microphone active and uses a local keyword detector. Battery use depends on your phone and microphone route.",
                     style = MaterialTheme.typography.bodySmall)
+                ToggleChoice("Pause when Bluetooth signal is weak", options.pauseForWeakBluetooth) { enabled ->
+                    bluetoothPermissionMessage = null
+                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                        bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    } else {
+                        options = options.copy(pauseForWeakBluetooth = enabled)
+                        WakeListeningPreferences.write(context, options)
+                    }
+                }
+                Text("Supported earphones only, on Android 13 or later. Signal strength estimates the wireless link; it cannot measure whether the phone can hear you. If Android or the earphones do not provide a reading, the status says unavailable. No Bluetooth scanning is used.",
+                    style = MaterialTheme.typography.bodySmall)
+                bluetoothPermissionMessage?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall) }
+                ToggleChoice("Pause when the phone appears to be in a pocket", options.pauseInPocket) { enabled ->
+                    options = options.copy(pauseInPocket = enabled)
+                    WakeListeningPreferences.write(context, options)
+                }
+                Text("Uses the proximity and light sensors while the screen is off. A covered phone can also look like a pocket. Darkness alone does not pause listening. Missing sensors are shown as unavailable.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("These optional pauses announce the reason and resume automatically when all enabled conditions clear. The original 6-hour timer keeps running while paused. An accepted command or recording finishes before wake listening pauses. Spoken status uses an installed offline English voice; the notification always shows the status.",
+                    style = MaterialTheme.typography.bodySmall)
                 ToggleChoice("Echo-cancelled microphone (speaker playback)", options.echoCancelled) {
                     options = options.copy(echoCancelled = it)
                     WakeListeningPreferences.write(context, options)
@@ -171,11 +206,15 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
 
     // A new session starts compact; message and diagnostic updates never reopen it.
     var expanded by rememberSaveable(state.startedAtElapsedMs) { mutableStateOf(false) }
-    val contentColor = adaptiveStatusColor(Color(0xFF07564B), Color(0xFFC1F4E9))
+    val contentColor = if (state.suspendedForEnvironment)
+        adaptiveStatusColor(Color(0xFF6D4100), Color(0xFFFFDEAC))
+        else adaptiveStatusColor(Color(0xFF07564B), Color(0xFFC1F4E9))
     Card(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         colors = CardDefaults.cardColors(
-            containerColor = adaptiveStatusColor(Color(0xFFDDF5EF), Color(0xFF153D37)),
+            containerColor = if (state.suspendedForEnvironment)
+                adaptiveStatusColor(Color(0xFFFFE6BF), Color(0xFF513915))
+                else adaptiveStatusColor(Color(0xFFDDF5EF), Color(0xFF153D37)),
             contentColor = contentColor
         )
     ) {
@@ -184,16 +223,24 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                if (state.suspendedForOwner) "Hands-free mode is waiting" else "Hands-free mode is on",
+                when {
+                    state.suspendedForEnvironment -> "Hands-free temporarily suspended"
+                    state.suspendedForOwner -> "Hands-free mode is waiting"
+                    else -> "Hands-free mode is on"
+                },
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
                 state.message ?: "Waiting for a wake phrase.",
                 style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
+                maxLines = if (state.suspendedForEnvironment) 4 else 2,
                 overflow = TextOverflow.Ellipsis
             )
+            state.availabilityDetails?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall,
+                    maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TactileTextButton(
                     onClick = onEnd,

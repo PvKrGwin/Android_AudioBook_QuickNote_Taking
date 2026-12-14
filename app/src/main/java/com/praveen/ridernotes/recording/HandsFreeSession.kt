@@ -24,7 +24,10 @@ internal object HandsFreeSession {
         val lastVoiceStopSource: String? = null,
         val controlOwner: ControlOwner? = null,
         val controlPhase: ControlPhase? = null,
-        val suspendedForOwner: Boolean = false
+        val suspendedForOwner: Boolean = false,
+        val suspendedForEnvironment: Boolean = false,
+        val suspensionReasons: Set<HandsFreeSuspensionReason> = emptySet(),
+        val availabilityDetails: String? = null
     ) {
         val isActive: Boolean get() = startedAtElapsedMs != 0L
         val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
@@ -35,7 +38,10 @@ internal object HandsFreeSession {
             message = message,
             controlOwner = null,
             controlPhase = null,
-            suspendedForOwner = false
+            suspendedForOwner = false,
+            suspendedForEnvironment = false,
+            suspensionReasons = emptySet(),
+            availabilityDetails = null
         )
     }
 
@@ -161,6 +167,16 @@ internal object HandsFreeSession {
     }
 
     @MainThread
+    fun updateAvailability(reasons: Set<HandsFreeSuspensionReason>, details: String?, suspended: Boolean) {
+        val session = state.value
+        if (session.isActive) current.value = session.copy(
+            suspensionReasons = reasons.toSet(),
+            availabilityDetails = details,
+            suspendedForEnvironment = suspended
+        )
+    }
+
+    @MainThread
     fun finish(message: String? = null, expectedStartedAt: Long = state.value.startedAtElapsedMs) {
         val session = state.value
         if (session.startedAtElapsedMs == expectedStartedAt) current.value = session.ended(message)
@@ -172,6 +188,7 @@ internal fun shouldResumeHandsFreeListening(
     sessionActive: Boolean,
     currentLease: ControlLease?,
     recordingFlowActive: Boolean,
-    captureClosing: Boolean
-): Boolean = sessionActive && currentLease == null && !recordingFlowActive && !captureClosing
+    captureClosing: Boolean,
+    environmentSuspended: Boolean = false
+): Boolean = sessionActive && currentLease == null && !recordingFlowActive && !captureClosing && !environmentSuspended
 

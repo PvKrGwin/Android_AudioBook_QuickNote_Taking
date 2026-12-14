@@ -73,6 +73,7 @@ internal class HandsFreeCommandCapture(
     @Volatile private var awaitingRewindDuration = false
     private val windowLock = Any()
     private var windowGeneration = 0L
+    private var audioPreparationGeneration = 0L
     private var windowLease: ControlLease? = null
     private var commandPlaybackTarget: Pair<ControlLease, MediaControlGateway.VoicePlaybackTarget>? = null
     private var commandVolumeTarget: Pair<ControlLease, MediaControlGateway.VoicePlaybackTarget>? = null
@@ -297,19 +298,32 @@ internal class HandsFreeCommandCapture(
             scheduleWindowExpiry(generation)
             resetRequested.set(true)
             focusHeld = runCatching { manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
-            wakeCueStatus = "Playing wake cue · ${wakeOutputDescription()}"
-            onWakeStatus("Wake detected · playing acknowledgement")
-            if (!isCurrentWindow(generation)) return@postIfOpen
-            wakeCueGate.begin(generation)
-            wakeCueWatchdog = Runnable {
-                finishWakeCue(generation, played = false, details = "Wake cue timed out")
-            }.also { main.postDelayed(it, WAKE_CUE_WATCHDOG_MS) }
-            wakePrompt.playResource(
-                R.raw.cue_hands_free_wake_beep,
-                onFinished = { finishWakeCue(generation, played = true, details = "Wake cue playback completed") },
-                onFailure = { finishWakeCue(generation, played = false, details = "Wake cue playback failed") }
-            )
+            wakeCueStatus = "Preparing command microphone"
+            onWakeStatus("Wake detected · preparing command microphone")
+            val audioGeneration = synchronized(windowLock) { ++audioPreparationGeneration }
+            microphone.requestCommandInput {
+                postIfOpen microphoneReady@{
+                    if (synchronized(windowLock) { audioPreparationGeneration != audioGeneration } ||
+                        !isCurrentWindow(generation)) return@microphoneReady
+                    playWakeCue(generation)
+                }
+            }
         }
+    }
+
+    private fun playWakeCue(generation: Long) {
+        if (!isCurrentWindow(generation)) return
+        wakeCueStatus = "Playing wake cue · ${wakeOutputDescription()}"
+        onWakeStatus("Wake detected · playing acknowledgement")
+        wakeCueGate.begin(generation)
+        wakeCueWatchdog = Runnable {
+            finishWakeCue(generation, played = false, details = "Wake cue timed out")
+        }.also { main.postDelayed(it, WAKE_CUE_WATCHDOG_MS) }
+        wakePrompt.playResource(
+            R.raw.cue_hands_free_wake_beep,
+            onFinished = { finishWakeCue(generation, played = true, details = "Wake cue playback completed") },
+            onFailure = { finishWakeCue(generation, played = false, details = "Wake cue playback failed") }
+        )
     }
 
     private fun finishWakeCue(generation: Long, played: Boolean, details: String) {
@@ -390,6 +404,7 @@ internal class HandsFreeCommandCapture(
             if (expectedGeneration != null && windowGeneration != expectedGeneration) return false
             val previous = windowLease
             windowGeneration++
+            audioPreparationGeneration++
             windowLease = null
             commandUntil = 0L
             commandAfter = 0L
@@ -413,8 +428,14 @@ internal class HandsFreeCommandCapture(
         expiry = null
         runCatching { tone?.release() }
         tone = null
-        if (focusHeld) runCatching { manager.abandonAudioFocusRequest(focus) }
+        val releaseFocus = focusHeld
         focusHeld = false
+        microphone.releaseCommandInput(if (releaseFocus) ({
+            main.post {
+                // A newer window may already hold this same focus request.
+                if (!focusHeld) runCatching { manager.abandonAudioFocusRequest(focus) }
+            }
+        }) else null)
         if (releaseLease && lease != null) {
             commandTurn.cancel(lease)
             cancelTurnExpiry()
@@ -471,11 +492,25 @@ internal class HandsFreeCommandCapture(
         onRoute = { label ->
             microphoneLabel = label
             resetRequested.set(true)
-            val generation = synchronized(windowLock) { ++windowGeneration }
+            val interrupted = synchronized(windowLock) {
+                // Acquiring the command mic is intentional and happens before
+                // the cue. Do not spend or invalidate its answer window here.
+                if (commandUntil != 0L && !directBackWindow && commandAfter == Long.MAX_VALUE) null
+                else {
+                    val generation = ++windowGeneration
+                    val lease = windowLease
+                    if (commandUntil != 0L && lease != null) {
+                        // A second route update can supersede an interruption
+                        // already queued on main; the newest one must finish it.
+                        paused.set(true)
+                        generation to lease
+                    } else null
+                }
+            }
             postIfOpen {
                 // Audio from different routes must not be joined into one command.
-                if (synchronized(windowLock) { windowGeneration == generation && commandUntil != 0L }) {
-                    endWindow(expectedGeneration = generation)
+                if (interrupted != null && endWindow(releaseLease = false, expectedGeneration = interrupted.first)) {
+                    if (ControlOwnership.isCurrent(interrupted.second)) onCommandWindowExpired(interrupted.second)
                 }
                 onDiagnostics(label + " · route changed")
             }
@@ -512,21 +547,75 @@ internal class HandsFreeCommandCapture(
         return changed
     }
 
+    /** Shares admission with inline Back, so an idle-only suspension cannot steal its lease. */
+    fun pauseForEnvironmentIfIdle(): Boolean = synchronized(windowLock) {
+        if (closed.get() || ControlOwnership.snapshot.lease != null || commandUntil != 0L || windowLease != null) {
+            return@synchronized false
+        }
+        paused.set(true)
+        windowGeneration++
+        audioPreparationGeneration++
+        true
+    }
+
     fun continueListening() {
-        synchronized(windowLock) {
+        val generation = synchronized(windowLock) {
             // The PCM thread can admit inline Back. Recheck ownership under the
             // same lock so a duplicate resume cannot erase its newly opened turn.
             if (closed.get() || ControlOwnership.snapshot.lease != null) return
             if (paused.get() && Looper.myLooper() == Looper.getMainLooper()) endWindow()
-            commandTurn.resumeWake(SystemClock.elapsedRealtime())
             cancelTurnExpiry()
             awaitingRewindDuration = false
             resetRequested.set(true)
-            paused.set(false)
+            paused.set(true)
+            ++audioPreparationGeneration
         }
-        if (commandTurn.cooldownRemaining(SystemClock.elapsedRealtime()) > 0L) {
-            onWakeStatus("Wake-up suspended · wake listening resumes in 5 seconds.")
+        microphone.releaseCommandInput {
+            postIfOpen {
+                synchronized(windowLock) {
+                    if (audioPreparationGeneration != generation || commandUntil != 0L ||
+                        ControlOwnership.snapshot.lease != null) return@postIfOpen
+                    commandTurn.resumeWake(SystemClock.elapsedRealtime())
+                    resetRequested.set(true)
+                    paused.set(false)
+                }
+                if (commandTurn.cooldownRemaining(SystemClock.elapsedRealtime()) > 0L) {
+                    onWakeStatus("Wake-up suspended · wake listening resumes in 5 seconds.")
+                }
+            }
         }
+    }
+
+    /** Service acknowledgements and playback wait until the temporary headset route is gone. */
+    fun releaseCommandAudio(onReleased: () -> Unit) {
+        synchronized(windowLock) { audioPreparationGeneration++ }
+        microphone.releaseCommandInput { main.post(onReleased) }
+    }
+
+    /** A retry/question gets a fresh bounded route, without renewing the wake turn. */
+    fun preparePromptAudio(prompt: HandsFreeCommandTurn.Prompt, onReady: () -> Unit): Boolean {
+        val audioGeneration = synchronized(windowLock) {
+            if (!commandTurn.isCurrentPrompt(prompt) || !canPreparePrompt(prompt.lease)) return false
+            ++audioPreparationGeneration
+        }
+        fun current(): Boolean = synchronized(windowLock) {
+            audioPreparationGeneration == audioGeneration && commandTurn.isCurrentPrompt(prompt) &&
+                canPreparePrompt(prompt.lease) &&
+                SystemClock.elapsedRealtime() < (commandTurn.current()?.deadlineMs ?: 0L)
+        }
+        // endWindow(false) requested phone input. Observe that release before
+        // acquiring again so an old release cannot clear this prompt's route.
+        microphone.releaseCommandInput {
+            postIfOpen {
+                if (!current()) return@postIfOpen
+                microphone.requestCommandInput {
+                    postIfOpen {
+                        if (current()) onReady()
+                    }
+                }
+            }
+        }
+        return true
     }
 
     private fun canPreparePrompt(lease: ControlLease): Boolean = canRetryHandsFreeCommand(

@@ -1,0 +1,146 @@
+package com.praveen.ridernotes.recording
+
+import java.util.Locale
+
+/** Only an unambiguous system media route may nominate a device for a signal probe. */
+internal object HandsFreeBluetoothRoutePolicy {
+    data class Output(val bluetooth: Boolean, val address: String, val known: Boolean = true)
+
+    enum class Route { UNKNOWN, NON_BLUETOOTH, BLUETOOTH }
+
+    data class Selection(val route: Route, val address: String?, val status: String)
+
+    fun select(outputs: List<Output>?): Selection {
+        if (outputs.isNullOrEmpty() || outputs.any { !it.known }) {
+            return Selection(Route.UNKNOWN, null, "System media route is unavailable; Bluetooth signal is unknown.")
+        }
+        val bluetooth = outputs.filter { it.bluetooth }
+        if (bluetooth.isEmpty()) {
+            return Selection(Route.NON_BLUETOOTH, null, "Non-Bluetooth media route; Bluetooth signal guard is inactive.")
+        }
+        if (bluetooth.size != outputs.size) {
+            return Selection(Route.UNKNOWN, null, "Multiple media routes are selected; Bluetooth signal is unknown.")
+        }
+        val addresses = bluetooth.map { normalizeAddress(it.address) }
+        if (addresses.any { it == null }) {
+            return Selection(Route.BLUETOOTH, null, "Bluetooth media address is unavailable; signal is unknown.")
+        }
+        val unique = addresses.filterNotNull().distinct()
+        if (unique.size != 1) {
+            return Selection(Route.BLUETOOTH, null, "Several Bluetooth media devices are selected; signal is unknown.")
+        }
+        return Selection(Route.BLUETOOTH, unique.single(), "Checking Bluetooth LE signal for the system media route.")
+    }
+
+    /** A temporary SCO route or a disconnected headset is not proof of a switch to phone audio. */
+    fun resolve(
+        media: Selection,
+        communication: Selection,
+        present: Set<String>?,
+        trackedAddress: String?
+    ): Selection {
+        val selected = when {
+            communication.route == Route.BLUETOOTH -> {
+                if (communication.address == null) {
+                    return Selection(Route.UNKNOWN, null,
+                        "Bluetooth communication device is unconfirmed; signal is unknown.")
+                }
+                communication.copy(status = "Checking Bluetooth LE signal for the communication route.")
+            }
+            media.route == Route.NON_BLUETOOTH && communication.route == Route.UNKNOWN ->
+                return Selection(Route.UNKNOWN, null, "Communication route is unavailable; Bluetooth signal is unknown.")
+            else -> media
+        }
+        if (selected.route == Route.NON_BLUETOOTH && trackedAddress != null) {
+            if (present == null) {
+                return Selection(Route.UNKNOWN, null, "Bluetooth device presence cannot be verified; signal is unknown.")
+            }
+            if (trackedAddress !in present) {
+                return Selection(Route.UNKNOWN, null, "Bluetooth headset disconnected; signal is unavailable.")
+            }
+        }
+        if (selected.route == Route.BLUETOOTH && selected.address != null) {
+            if (present == null) {
+                return Selection(Route.BLUETOOTH, null, "Bluetooth device presence cannot be verified; signal is unknown.")
+            }
+            if (selected.address !in present) {
+                return Selection(Route.UNKNOWN, null, "Bluetooth media device disconnected; signal is unavailable.")
+            }
+        }
+        return selected
+    }
+
+    /** Keep one existing client through route changes without creating another connection attempt. */
+    fun retainProbe(address: String, selectedAddress: String?, present: Set<String>?): Boolean =
+        (present == null || address in present) && (selectedAddress == null || selectedAddress == address)
+
+    fun normalizeAddress(value: String): String? = value.trim().uppercase(Locale.ROOT).takeIf {
+        addressPattern.matches(it) && it != "00:00:00:00:00:00" && it != "02:00:00:00:00:00"
+    }
+
+    /** Redaction or a failed query must not invent a physical disconnect/reconnect epoch. */
+    fun presentAddresses(outputs: List<Output>?): Set<String>? {
+        if (outputs == null || outputs.any { !it.known }) return null
+        val addresses = outputs.filter { it.bluetooth }.map { normalizeAddress(it.address) }
+        if (addresses.any { it == null }) return null
+        return addresses.filterNotNull().toSet()
+    }
+
+    /** LE HCI RSSI is in dBm; 127 means unavailable and must never count as a strong signal. */
+    fun validLeRssi(value: Int): Boolean = value in -127..20
+
+    private val addressPattern = Regex("[0-9A-F]{2}(:[0-9A-F]{2}){5}")
+}
+
+/**
+ * One probe per actual audio-device presence epoch. Failed, never-supported devices get
+ * at most two attempts per monitor lifetime. A device that has supplied a valid reading
+ * may be probed again after a real disappearance/reappearance, without retrying in a loop.
+ */
+internal class HandsFreeBluetoothProbeBudget {
+    private data class Device(
+        var attempts: Int = 0,
+        var succeeded: Boolean = false,
+        var present: Boolean = true,
+        var absentAfterAttempt: Boolean = false,
+        var eligible: Boolean = true
+    )
+
+    private val devices = mutableMapOf<String, Device>()
+
+    fun observePresent(addresses: Set<String>) {
+        devices.forEach { (address, state) ->
+            val present = address in addresses
+            if (!present && state.present && state.attempts > 0) state.absentAfterAttempt = true
+            if (present && !state.present && state.absentAfterAttempt) {
+                state.eligible = state.succeeded || state.attempts < MAX_UNSUPPORTED_ATTEMPTS
+                state.absentAfterAttempt = false
+            }
+            state.present = present
+        }
+    }
+
+    fun take(address: String): Boolean {
+        val state = devices.getOrPut(address) { Device() }
+        if (!state.present || !state.eligible || (!state.succeeded && state.attempts >= MAX_UNSUPPORTED_ATTEMPTS)) {
+            return false
+        }
+        state.attempts += 1
+        state.eligible = false
+        return true
+    }
+
+    fun markSuccessful(address: String) {
+        devices[address]?.succeeded = true
+    }
+
+    fun exhausted(address: String): Boolean = devices[address]?.let {
+        !it.succeeded && it.attempts >= MAX_UNSUPPORTED_ATTEMPTS
+    } == true
+
+    fun clear() = devices.clear()
+
+    private companion object {
+        const val MAX_UNSUPPORTED_ATTEMPTS = 2
+    }
+}

@@ -4,10 +4,73 @@ Bluetooth, voice and manual commands use independent input state and one exclusi
 operation owner. See [Independent control state machines](control-state-machines.md)
 for the ownership, suspend/resume and manual Stop behavior.
 
+## Phone wake microphone and temporary suspension
+
+Idle wake detection requests and verifies the **built-in phone microphone**.
+It does not retain a Bluetooth communication request while waiting. After an
+accepted wake, command capture can request the headset microphone before its beep.
+Bluetooth connection is bounded to three seconds, then phone fallback gets its
+own three-second bound. Completion/cancellation releases the temporary route before
+final media feedback or restoration. Retry and Back-amount prompts reacquire it
+without resetting the overall wake-turn deadline. Inline `Back 20` keeps the full
+phrase on the phone microphone. Actual note recording has its separate handoff.
+
+Speaker echo cancellation follows the existing option; headphone playback uses
+recognition capture without speaker AEC/NS. Native input can be rebuilt after a
+headset connection change without creating a new hands-free session.
+
+Two independent options under **Hands-free listening → Expand details** default
+off so an upgrade does not silently enable sensor-based pauses:
+
+- **Pause when Bluetooth signal is weak.** Requires Android 13+, Nearby devices
+  permission, and a selected Bluetooth device exposing a compatible LE connection.
+  The system media route is checked; other apps can override their own audio route.
+  RSSI measures the LE link, not distance, audibility, or A2DP/SCO sound quality.
+  Two distinct readings at or below -75 dBm suspend wake listening; two readings
+  at or above -65 dBm recover it. Reads are requested every five seconds. Invalid,
+  missing, stale or future readings never establish weakness or recovery.
+  Missing readings after an established weak condition retain a clearly labelled
+  wait for recovery; a confirmed switch to phone audio also clears this condition.
+  A temporary communication route or an out-of-range disconnection does not count
+  as confirmed phone recovery. A connected headset's existing signal connection
+  is retained through temporary route changes, with readings withheld until its
+  route is confirmed again.
+  Unsupported headsets show **signal unavailable** instead of an invented value.
+- **Pause when the phone appears to be in a pocket.** Requires proximity and
+  light sensors. Screen off, proximity near and light at or below 5 lux for
+  2.5 seconds establish the estimate. Proximity far, screen on, or at least
+  15 lux for one second clear it. A covered phone can resemble a pocket;
+  darkness alone never pauses listening. Missing/failed sensors are unavailable.
+
+Both enabled conditions must clear before wake capture resumes. Monitoring stays
+active while the microphone is closed. An accepted command or recording finishes
+before wake listening pauses. The banner highlights suspension and the foreground
+notification includes its reason. An installed offline English text-to-speech
+voice announces entry/resumption once per transition. Speech initialization and
+playback have a 12-second bound; visible status remains if speech is unavailable.
+Announcements release focus and safely restore the same previously playing media
+item when they paused it.
+
+Suspension, announcements and recovery retain the **original six-hour elapsed
+deadline**. They never start a replacement session or extend that deadline.
+Expired, ended, app-entry-invalidated or older sessions cannot be revived by
+delayed callbacks.
+
+Bluetooth monitoring does not scan, pair, discover services or change audio routes.
+It allows one ten-second GATT attempt per actual device disappearance/reappearance,
+one RSSI request in flight, and a three-second read timeout. Devices which never
+provided a valid reading get at most two attempts per session; proven devices can
+retry after real reconnections. Unsupported devices are not reconnected endlessly.
+Proximity debounce holds at most a five-second wake lock.
+
+Platform references: [Bluetooth GATT RSSI](https://developer.android.com/reference/android/bluetooth/BluetoothGatt#readRemoteRssi()),
+[system media routing](https://developer.android.com/reference/android/media/AudioManager#getAudioDevicesForAttributes(android.media.AudioAttributes)),
+[proximity sensors](https://developer.android.com/develop/sensors-and-location/sensors/sensors_position).
+
 ## Compact controls
 
 Both the hands-free setup card and active-listening banner start collapsed.
-Their compact view contains the title, at most two status/help lines and the
+Their compact view contains the title, status/help lines and the
 action buttons. Start listening, Enable microphone and End listening remain
 available without expanding. The action row wraps on narrow screens and at
 large font sizes, and the existing tactile/gold-star button feedback remains.
@@ -18,6 +81,8 @@ is saved against the session start time, so diagnostic updates do not reopen
 the card and each new session starts compact. Expand/collapse controls expose
 their state to accessibility services. Last-session raw diagnostics keep their
 separate show/hide control within expanded setup details.
+Temporary suspension permits four reason lines and shows monitoring availability
+without opening the diagnostic section.
 
 An active voice recording has a separate, prominent red **Stop and save**
 control near the top of the app, before cloud notices and outside these collapsed
@@ -83,7 +148,7 @@ Hands-free listening ends at the earlier of these events:
 
 - **Six hours after Start hands-free listening.** This uses elapsed time from
   that session's start. Commands, recordings and temporary suspension for
-  Bluetooth/manual control do not restart the timer.
+  Bluetooth/manual control, weak signal or pocket detection do not restart the timer.
 - **Opening or returning to Rider Notes.** This includes returning from the
   launcher, recent apps or a link that brings the app to the foreground.
 - **A reported battery level below 15% while unplugged.** Listening stops, or is
