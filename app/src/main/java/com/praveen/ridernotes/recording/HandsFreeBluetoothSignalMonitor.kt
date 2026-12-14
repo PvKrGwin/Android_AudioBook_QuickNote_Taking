@@ -55,7 +55,7 @@ internal class HandsFreeBluetoothSignalMonitor(
     private var lastReadRequestedAt: Long? = null
     private var connectionTimeout: Runnable? = null
     private var readTimeout: Runnable? = null
-    private var unavailableStatus = "Bluetooth signal is unavailable; reconnect the headset to retry."
+    private var unavailableStatus = "Bluetooth audio device detected; signal strength unavailable."
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = refresh()
@@ -153,7 +153,7 @@ internal class HandsFreeBluetoothSignalMonitor(
         }
         if (trackedAddress != address) {
             trackedAddress = address
-            unavailableStatus = "Bluetooth signal is unavailable; reconnect the headset to retry."
+            unavailableStatus = "Bluetooth audio device detected; signal strength unavailable."
         }
         if (gattConnected) requestRssi()
         else if (gatt == null) connect(address)
@@ -171,7 +171,7 @@ internal class HandsFreeBluetoothSignalMonitor(
         }
         val type = runCatching { device.type }.getOrNull()
         if (type != BluetoothDevice.DEVICE_TYPE_LE && type != BluetoothDevice.DEVICE_TYPE_DUAL) {
-            publishUnknown("This Bluetooth media device does not expose a compatible LE signal connection.")
+            publishUnknown("Bluetooth audio device detected; signal strength is not available through this connection.")
             return
         }
         if (!budget.take(address)) {
@@ -179,7 +179,7 @@ internal class HandsFreeBluetoothSignalMonitor(
             return
         }
         val token = ++generation
-        publishUnknown("Checking Bluetooth LE signal for the selected audio route.")
+        publishUnknown("Bluetooth audio device detected; checking signal strength.")
         // A callback may end the owning session before native resources are opened.
         if (!running || generation != token || samplingAddress != address) return
         gattAddress = address
@@ -188,7 +188,7 @@ internal class HandsFreeBluetoothSignalMonitor(
                 handler.post {
                     if (!isCurrent(client, token)) return@post
                     if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
-                        fail("Bluetooth signal connection is unavailable; reconnect the headset to retry.")
+                        fail("Bluetooth audio device detected; signal reader connection unavailable.")
                     } else if (newState == BluetoothProfile.STATE_CONNECTED) {
                         connectionTimeout?.let(handler::removeCallbacks)
                         connectionTimeout = null
@@ -205,7 +205,7 @@ internal class HandsFreeBluetoothSignalMonitor(
                     readTimeout = null
                     readPending = false
                     if (status != BluetoothGatt.GATT_SUCCESS || !HandsFreeBluetoothRoutePolicy.validLeRssi(rssi)) {
-                        fail("Bluetooth signal measurement is unavailable; reconnect the headset to retry.")
+                        fail("Bluetooth audio device detected; signal-strength measurement unavailable.")
                     } else {
                         budget.markSuccessful(address)
                         if (samplingAddress == address) {
@@ -220,12 +220,12 @@ internal class HandsFreeBluetoothSignalMonitor(
             device.connectGatt(appContext, false, callback, BluetoothDevice.TRANSPORT_LE)
         }.getOrNull()
         if (gatt == null) {
-            fail("Bluetooth signal connection is unavailable on this headset.")
+            fail("Bluetooth audio device detected; signal reader could not start.")
             return
         }
         connectionTimeout = Runnable {
             if (running && generation == token && !gattConnected) {
-                fail("Bluetooth signal connection timed out; reconnect the headset to retry.")
+                fail("Bluetooth audio device detected; signal strength unavailable (check timed out).")
             }
         }.also { handler.postDelayed(it, CONNECTION_TIMEOUT_MS) }
     }
@@ -240,12 +240,12 @@ internal class HandsFreeBluetoothSignalMonitor(
         readPending = true
         val token = generation
         if (!runCatching { client.readRemoteRssi() }.getOrDefault(false)) {
-            fail("Bluetooth signal reading is unavailable; reconnect the headset to retry.")
+            fail("Bluetooth audio device detected; signal-strength reading unavailable.")
             return
         }
         readTimeout = Runnable {
             if (isCurrent(client, token) && readPending) {
-                fail("Bluetooth signal reading timed out; reconnect the headset to retry.")
+                fail("Bluetooth audio device detected; signal strength unavailable (reading timed out).")
             }
         }.also { handler.postDelayed(it, READ_TIMEOUT_MS) }
     }
@@ -316,6 +316,6 @@ internal class HandsFreeBluetoothSignalMonitor(
         const val SAMPLE_INTERVAL_MS = 5_000L
         const val CONNECTION_TIMEOUT_MS = 10_000L
         const val READ_TIMEOUT_MS = 3_000L
-        const val EXHAUSTED_STATUS = "Bluetooth signal is unavailable on this headset; restart hands-free to retry."
+        const val EXHAUSTED_STATUS = "Bluetooth audio device detected; signal strength unavailable. Restart hands-free to retry."
     }
 }

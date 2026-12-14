@@ -70,6 +70,16 @@ off. Existing enabled or disabled choices are retained across an upgrade:
   is retained through temporary route changes, with readings withheld until its
   route is confirmed again.
   Unsupported headsets show **signal unavailable** instead of an invented value.
+  A detected audio device can still have unavailable signal strength: audio
+  routing and the optional LE signal reader are separate. A signal-check timeout
+  now says **Bluetooth audio device detected; signal strength unavailable (check
+  timed out)**. This means the optional GATT connection did not complete within
+  ten seconds; it does not establish that the audio headset disconnected or that
+  the headset can never supply a reading. The timeout closes only that GATT
+  client. Missing readings are not treated as a new weak-signal detection;
+  an already-established weak-signal pause still waits for valid
+  recovery evidence. These status-wording changes leave routing, microphone
+  capture, commands, playback, thresholds, timeouts and retry limits unchanged.
   The option remains off by default and requires enabling before starting.
   The active hands-free status shows the dBm reading or unavailable reason.
   After listening ends, including when reopening the app, **Last Bluetooth /
