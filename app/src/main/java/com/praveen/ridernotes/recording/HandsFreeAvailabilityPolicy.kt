@@ -97,7 +97,7 @@ internal fun handsFreeSuspensionSpeech(
 ): String = when {
     reasons.isEmpty() -> "Hands-free listening resumed."
     HandsFreeSuspensionReason.POCKET in reasons ->
-        "The phone appears to be in a pocket. The microphone may be muffled. Hands-free mode is ending. Start listening again manually when you are ready."
+        "In pocket mode, hence hands-free suspending."
     estimatedAway -> "Hands-free mode is temporarily suspended. You appear to be more than three metres away from your phone."
     else -> "The Bluetooth signal is weak. Hands-free listening is temporarily paused."
 }

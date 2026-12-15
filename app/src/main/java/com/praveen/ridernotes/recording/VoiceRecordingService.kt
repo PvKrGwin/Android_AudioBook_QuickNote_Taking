@@ -751,7 +751,7 @@ class VoiceRecordingService : Service() {
         }
         handsFreeAnnouncedReasons = reasons.toSet()
         val words = if (endsForPocket) {
-            "Phone appears to be in a pocket. Bluetooth listening is unavailable while media is active or its microphone cannot be verified. Hands-free listening is ending."
+            handsFreeSuspensionSpeech(reasons)
         } else if (HandsFreeSuspensionReason.WEAK_BLUETOOTH in reasons && handsFreeSignalWaiting) {
             "Bluetooth signal recovery cannot be checked yet. Hands-free listening remains paused."
         } else handsFreeSuspensionSpeech(reasons, estimatedAway = handsFreeControllerSignal)

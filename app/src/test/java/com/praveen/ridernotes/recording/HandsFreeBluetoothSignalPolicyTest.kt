@@ -75,6 +75,21 @@ class HandsFreeBluetoothSignalPolicyTest {
         assertFalse(policy.observe(false, false, true, null, null, 22_000).suspended)
     }
 
+    @Test fun pocketExitUsesShortSpeechEvenWhenBluetoothSignalIsWeak() {
+        val expected = "In pocket mode, hence hands-free suspending."
+        assertEquals(expected, handsFreeSuspensionSpeech(handsFreeSuspensionReasons(false, true)))
+        assertEquals(expected, handsFreeSuspensionSpeech(handsFreeSuspensionReasons(true, true), estimatedAway = true))
+    }
+
+    @Test fun nonPocketGuardSpeechIsUnchanged() {
+        val weak = handsFreeSuspensionReasons(true, false)
+        assertEquals("Hands-free mode is temporarily suspended. You appear to be more than three metres away from your phone.",
+            handsFreeSuspensionSpeech(weak, estimatedAway = true))
+        assertEquals("The Bluetooth signal is weak. Hands-free listening is temporarily paused.",
+            handsFreeSuspensionSpeech(weak))
+        assertEquals("Hands-free listening resumed.", handsFreeSuspensionSpeech(emptySet()))
+    }
+
     @Test fun bluetoothRecoveryCannotClearAConfirmedPocketExit() {
         val pocketExit = HandsFreePocketExitPolicy()
         pocketExit.observe(true)
