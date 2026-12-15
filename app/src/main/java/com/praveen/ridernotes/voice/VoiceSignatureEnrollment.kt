@@ -30,7 +30,15 @@ internal class VoiceSignatureEnrollment(
         val recording: Boolean = false,
         val message: String = "Loading private voice profile…",
         val validating: Boolean = false,
-        val readyForSpeech: Boolean = false
+        val readyForSpeech: Boolean = false,
+        val review: SampleReview? = null
+    )
+
+    data class SampleReview(
+        val intended: String,
+        val observation: VoiceSignatureObservation,
+        val scribStatus: String?,
+        val testing: Boolean
     )
 
     private class Capture(
@@ -59,8 +67,9 @@ internal class VoiceSignatureEnrollment(
     }
 
     private class PreparedSample(
-        val localWords: String,
+        val localWords: String?,
         val embedding: FloatArray,
+        val acoustics: VoiceSignatureAcoustics,
         var fallbackAudio: FloatArray?
     ) {
         fun eraseAudio() {
@@ -253,8 +262,7 @@ internal class VoiceSignatureEnrollment(
                     return@post
                 }
                 check.prepared = sample
-                if (sample.fallbackAudio == null) acceptValidation(check, "Local")
-                else verifyWithScrib(check, sample)
+                verifyWithScrib(check, sample)
             }
         }
     }
@@ -267,21 +275,21 @@ internal class VoiceSignatureEnrollment(
         try {
             val trimmed = VoiceSignatureAudio.trimmed(job.audio)
                 ?: error("Sample too quiet, short, long or clipped. Speak naturally and clearly.")
-            var retainedForFallback = false
+            var retained = false
             try {
-                val words = decodeLocally(trimmed)
+                val words = decodeLocally(trimmed)?.takeIf { it.length <= 2048 }
+                val acoustics = VoiceSignatureAcousticAnalyzer.analyze(trimmed)
                 val vector = engine.embedding(job.audio)
                     ?: error("Not enough usable voice information. Try a clear natural utterance.")
-                val fallback = !VoiceSignatureEnrollmentCheck.localMatches(job.phrase, words)
-                retainedForFallback = fallback
-                return PreparedSample(words, vector, if (fallback) trimmed else null)
+                retained = true
+                return PreparedSample(words, vector, acoustics, trimmed)
             } finally {
-                if (!retainedForFallback) trimmed.fill(0f)
+                if (!retained) trimmed.fill(0f)
             }
         } finally { job.audio.fill(0f) }
     }
 
-    private fun decodeLocally(audio: FloatArray): String = runCatching {
+    private fun decodeLocally(audio: FloatArray): String? = runCatching {
         val decoder = recognizer ?: CommandWindowPcm(app).also { recognizer = it }
         decoder.reset()
         val pcm = ShortArray(audio.size) { (audio[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
@@ -294,7 +302,7 @@ internal class VoiceSignatureEnrollment(
         // approved offline Scrib service from checking this same utterance.
         runCatching { recognizer?.close() }
         recognizer = null
-        ""
+        null
     }
 
     private fun verifyWithScrib(check: Validation, sample: PreparedSample) {
@@ -304,29 +312,52 @@ internal class VoiceSignatureEnrollment(
             rejectValidation(check, "Enrollment audio unavailable. Record this sample again.")
             return
         }
-        publish(state.copy(message = "Local words did not match '${check.capture.phrase.spoken}' · checking the same sample with Scrib…"))
+        publish(state.copy(message = "Capturing both recognizers' interpretations of '${check.capture.phrase.spoken}'…"))
         try {
             val probe = ScribCommandProbe(app) { words ->
-                if (!isCurrent(check) || check.finishing) return@ScribCommandProbe
-                when (VoiceSignatureEnrollmentCheck.scribResult(check.capture.phrase, words)) {
-                    VoiceSignatureEnrollmentCheck.Result.WAITING -> Unit
-                    VoiceSignatureEnrollmentCheck.Result.MATCH -> acceptValidation(check, "Scrib")
-                    VoiceSignatureEnrollmentCheck.Result.MISMATCH -> rejectValidation(check,
-                        "Neither recognizer matched '${check.capture.phrase.spoken}'. Local: '${sample.localWords.take(100)}'; Scrib: '${words.take(100)}'. Repeat this sample.")
-                    VoiceSignatureEnrollmentCheck.Result.UNAVAILABLE -> rejectValidation(check,
-                        "Local word check did not match. Scrib: ${words.take(160)}. Enable/open Scrib or let its note queue finish, then record again.")
+                if (!isCurrent(check) || check.finishing || state.review != null) return@ScribCommandProbe
+                if (words == "Scrib: decoding…") return@ScribCommandProbe
+                val result = when {
+                    words.isBlank() || words == "(No speech decoded)" -> "" to null
+                    !com.praveen.ridernotes.recording.isDecodedScribText(words) -> null to words.take(160)
+                    words.length > 2048 -> null to "Decoder output too long"
+                    else -> words to null
                 }
+                presentReview(check, result.first, result.second)
             }
             check.probe = probe
-            // submit copies the PCM synchronously, then uses its bounded local
-            // Binder stream and existing shared transcription command lease.
+            // The approved offline Binder service receives only this trimmed
+            // sample; the note queue still owns its existing priority.
             probe.submit(audio)
         } catch (_: Exception) {
-            rejectValidation(check, "Scrib word check could not start. Record this sample again.")
+            presentReview(check, null, "Scrib could not start")
         } finally {
-            // Neither the draft nor the saved profile retains raw sample audio.
             sample.eraseAudio()
         }
+    }
+
+    private fun presentReview(check: Validation, scribWords: String?, scribStatus: String?) {
+        if (!isCurrent(check) || check.finishing || state.review != null) return
+        val sample = check.prepared ?: return
+        sample.eraseAudio()
+        check.probe?.close()
+        check.probe = null
+        val observation = VoiceSignatureObservation(sample.localWords, scribWords, sample.acoustics)
+        publish(state.copy(validating = false,
+            message = "Confirm what you actually said. Different decoder words are useful training data.",
+            review = SampleReview(check.capture.phrase.spoken, observation, scribStatus, check.capture.testing)))
+    }
+
+    /** Explicit foreground confirmation supplies the label, not either recognizer. */
+    fun confirmSample() {
+        val check = validation ?: return
+        val review = state.review ?: return
+        if (!isCurrent(check) || check.finishing || review.intended != check.capture.phrase.spoken) return
+        if (unsafeAudio()) {
+            rejectValidation(check, "Training was interrupted. Record a fresh sample.")
+            return
+        }
+        acceptValidation(check, review.observation)
     }
 
     private fun rejectValidation(check: Validation, message: String) {
@@ -340,8 +371,8 @@ internal class VoiceSignatureEnrollment(
         publish(State(check.capture.route, check.capture.profile, false, false, message))
     }
 
-    /** Only a successful word check may admit this captured embedding. */
-    private fun acceptValidation(check: Validation, decoder: String) {
+    /** User-confirmed label plus quality-screened acoustic evidence; no spelling gate. */
+    private fun acceptValidation(check: Validation, observation: VoiceSignatureObservation) {
         if (!isCurrent(check) || check.finishing) return
         val sample = check.prepared ?: return
         val job = check.capture
@@ -350,7 +381,8 @@ internal class VoiceSignatureEnrollment(
         check.probe?.close()
         check.probe = null
         sample.eraseAudio()
-        publish(state.copy(validating = false, message = "Word verified by $decoder · checking personal voice…"))
+        publish(state.copy(validating = false, review = null,
+            message = "Checking personal voice consistency…"))
         worker.execute {
             val result = runCatching {
                 kotlin.check(!disposed && !check.cancelled) { "Enrollment closed" }
@@ -358,13 +390,13 @@ internal class VoiceSignatureEnrollment(
                     val decision = VoiceSignatureMatch.verify(job.profile, job.phrase.group, job.phrase.spoken,
                         sample.embedding, job.threshold)
                     val score = decision.score?.let { String.format(Locale.US, "%.2f", it) } ?: "unavailable"
-                    job.profile to "${decision.detail} · similarity $score · word verified by $decoder · test did not change saved samples."
+                    job.profile to "${decision.detail} · similarity $score · test did not change saved samples."
                 } else {
-                    val next = job.profile.withSample(job.phrase.id, sample.embedding)
+                    val next = job.profile.withSample(job.phrase.id, sample.embedding, observation)
                     kotlin.check(!disposed && !check.cancelled) { "Enrollment closed" }
                     store.write(job.route, next)
                     val n = next.draft[job.phrase.id].orEmpty().size
-                    next to "${job.phrase.spoken}: $n / $VOICE_SIGNATURE_SAMPLES samples accepted · $decoder verified. ${if (n == VOICE_SIGNATURE_SAMPLES) "Ready to save." else "Try another natural variation."}"
+                    next to "${job.phrase.spoken}: $n / $VOICE_SIGNATURE_SAMPLES samples accepted. ${if (n == VOICE_SIGNATURE_SAMPLES) "Ready to save." else "Try another natural variation."}"
                 }
             }
             sample.erase()

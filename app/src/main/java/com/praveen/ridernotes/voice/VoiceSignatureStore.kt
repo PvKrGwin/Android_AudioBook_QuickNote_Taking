@@ -50,6 +50,7 @@ internal class VoiceSignatureStore(context: Context) {
             cipher.updateAAD(route.name.toByteArray(Charsets.UTF_8))
             cipher.iv + cipher.doFinal(plain)
         } finally { plain.fill(0) }
+        require(encrypted.size <= MAX_BYTES) { "Voice profile exceeds its storage limit" }
         val file = file(route)
         val stream = file.startWrite()
         try {

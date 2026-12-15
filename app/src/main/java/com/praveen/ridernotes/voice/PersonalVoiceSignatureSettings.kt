@@ -208,7 +208,8 @@ private fun VoiceSignatureEnrollmentDialog(threshold: Int, onDismiss: () -> Unit
                                         when {
                                             state.recording && state.readyForSpeech -> "Speak now"
                                             state.recording -> "Preparing microphone"
-                                            state.validating -> "Verifying word and voice"
+                                            state.validating -> "Measuring voice and capturing decoder text"
+                                            state.review != null -> "Confirm your sample"
                                             state.busy -> "Processing"
                                             draft == VOICE_SIGNATURE_SAMPLES -> "Word complete"
                                             else -> "Sample ${draft + 1} of $VOICE_SIGNATURE_SAMPLES"
@@ -226,7 +227,21 @@ private fun VoiceSignatureEnrollmentDialog(threshold: Int, onDismiss: () -> Unit
                                     )
                                     if (saved) Text("Saved voice reference available",
                                         color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                                    if (state.recording || state.validating) {
+                                    if (state.review != null) {
+                                        val review = state.review!!
+                                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            VoiceObservationDetails(review.observation)
+                                            review.scribStatus?.let { Text("Scrib: $it", style = MaterialTheme.typography.bodySmall) }
+                                            Text("Did you say '${review.intended}'? The recognizers do not have to spell it correctly. Confirm only if this was your voice and the requested phrase.",
+                                                style = MaterialTheme.typography.bodyMedium)
+                                            Button(onClick = { controller?.confirmSample() }, modifier = Modifier.fillMaxWidth()) {
+                                                Text(if (review.testing) "Yes · test my voice" else "Yes · keep this sample")
+                                            }
+                                            OutlinedButton(onClick = { controller?.cancelCapture() }, modifier = Modifier.fillMaxWidth()) {
+                                                Text("No · record again")
+                                            }
+                                        }
+                                    } else if (state.recording || state.validating) {
                                         OutlinedButton(onClick = { controller?.cancelCapture() }, modifier = Modifier.fillMaxWidth()) {
                                             Text("Cancel sample")
                                         }
@@ -250,6 +265,24 @@ private fun VoiceSignatureEnrollmentDialog(threshold: Int, onDismiss: () -> Unit
                                     }
                                     TextButton(onClick = { showCatalog = true }, enabled = !state.busy) {
                                         Text("Choose another word")
+                                    }
+                                }
+                            }
+                        }
+                        item("sample-details") {
+                            val draftRows = profile?.draftObservations?.get(selected.id).orEmpty()
+                            val savedRows = profile?.savedObservations?.get(selected.id).orEmpty()
+                            if (draftRows.isNotEmpty() || savedRows.isNotEmpty()) {
+                                var expanded by rememberSaveable(selected.id, state.route) { mutableStateOf(false) }
+                                TextButton(onClick = { expanded = !expanded }) {
+                                    Text(if (expanded) "Hide captured sample details" else "Show captured sample details")
+                                }
+                                if (expanded) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    listOf("Draft" to draftRows, "Saved" to savedRows).forEach { (label, rows) ->
+                                        rows.forEachIndexed { index, observation ->
+                                            Text("$label sample ${index + 1}", fontWeight = FontWeight.SemiBold)
+                                            VoiceObservationDetails(observation)
+                                        }
                                     }
                                 }
                             }
@@ -286,7 +319,7 @@ private fun VoiceSignatureEnrollmentDialog(threshold: Int, onDismiss: () -> Unit
                         }
                     }
                     item("help") {
-                        Text("Each ring fills only after a real sample passes word and voice checks. Speak once per sample at a normal, clear level; vary speed and intonation slightly, not the microphone route. If the local decoder misses a word, approved offline Scrib checks the same sample. No enrollment recording is created or synced.",
+                        Text("Each ring fills only after a quality-screened, user-confirmed sample passes the existing voice consistency checks. Both the local decoder and approved offline Scrib are tried for every sample. Differences are saved rather than rejected. No enrollment recording is created or synced.",
                             style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { confirmation = "delete" }, enabled = !state.busy) {
                             Text("Delete this microphone profile", color = MaterialTheme.colorScheme.error)
@@ -367,6 +400,43 @@ private fun SampleProgressSegments(accepted: Int, modifier: Modifier = Modifier)
                 else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .18f),
                 RoundedCornerShape(5.dp)
             ))
+        }
+    }
+}
+
+
+@Composable
+private fun VoiceObservationDetails(observation: VoiceSignatureObservation) {
+    fun shown(text: String?): String = when {
+        text == null -> "Unavailable"
+        text.isBlank() -> "No words decoded"
+        else -> text
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Internal: ${shown(observation.local)}", style = MaterialTheme.typography.bodySmall)
+        Text("Scrib: ${shown(observation.scrib)}", style = MaterialTheme.typography.bodySmall)
+        observation.acoustics?.let { a ->
+            Text("Measured voice features", fontWeight = FontWeight.Medium)
+            val pitch = a.pitchHz?.let { "${it[0].roundToInt()}–${it[2].roundToInt()} Hz (median ${it[1].roundToInt()} Hz)" }
+                ?: "Not reliably voiced"
+            Text("Pitch: $pitch", style = MaterialTheme.typography.bodySmall)
+            Text("Duration: ${a.durationMs.roundToInt()} ms · RMS: ${a.rmsDbfs.roundToInt()} dBFS · Peak: ${a.peakDbfs.roundToInt()} dBFS",
+                style = MaterialTheme.typography.bodySmall)
+            Text("Spectral centroid: ${a.centroidHz.roundToInt()} Hz · 85% energy below ${a.rolloffHz.roundToInt()} Hz",
+                style = MaterialTheme.typography.bodySmall)
+            Text("Relative spectrum (timbre)", style = MaterialTheme.typography.labelMedium)
+            val labels = listOf("0–250", "250–500", "500–1000", "1–2k", "2–4k", "4–8k")
+            labels.zip(a.bandFractions).forEach { (label, fraction) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("$label Hz", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                    Box(Modifier.weight(2f).height(6.dp)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .14f), RoundedCornerShape(4.dp))) {
+                        Box(Modifier.fillMaxWidth(fraction.toFloat().coerceIn(0f, 1f)).height(6.dp)
+                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp)))
+                    }
+                    Text("${(fraction * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
     }
 }
