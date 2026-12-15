@@ -901,7 +901,7 @@ class VoiceRecordingService : Service() {
                         LockScreenVoiceCommandDetector.Result.Unclear -> {
                             val prompt = capture.prepareUnclearRetry(lease)
                             if (prompt != null) {
-                                HandsFreeSession.updateMessage("Command not clear. Please say just the command again.")
+                                HandsFreeSession.updateMessage("Command unclear · wait for the two alert beeps, then repeat just the command.")
                                 announceHandsFreeCue(VoiceCommandFeedback.Cue.UNCLEAR, lease,
                                     retryCapture = capture, retryPrompt = prompt)
                             } else suspendHandsFreeCommand(capture, lease)
@@ -1153,9 +1153,26 @@ class VoiceRecordingService : Service() {
                 }
             } else finishHandsFreeCommand(lease)
         }
+        val requiredRetry = cue == VoiceCommandFeedback.Cue.UNCLEAR && retryCapture != null && retryPrompt != null
+        fun retryUnavailable() {
+            val capture = retryCapture ?: return
+            val prompt = retryPrompt ?: return
+            if (handsFreeCapture === capture && handsFreeCommandLease == lease &&
+                capture.isCurrentPrompt(prompt) && ControlOwnership.isCurrent(lease) && canHandleHandsFreeCommand()) {
+                HandsFreeSession.updateDiagnostics("Repeat-command alert unavailable · no retry window opened")
+                suspendHandsFreeCommand(capture, lease)
+            }
+        }
         fun speakCue() {
             if (handsFreeCommandLease != lease || !ControlOwnership.isCurrent(lease) || !canHandleHandsFreeCommand()) return
             try {
+                if (requiredRetry) {
+                    val capture = checkNotNull(retryCapture)
+                    handsFreePlayback.announceRequiredRetry(lease, capture::commandMicRevision) { played ->
+                        if (played) completeCue() else retryUnavailable()
+                    }
+                    return
+                }
                 handsFreePlayback.announce(cue, lease) {
                     if (cue == VoiceCommandFeedback.Cue.WAKE_SUSPENDED) {
                         handler.postDelayed({ completeCue() }, 80L)
@@ -1163,7 +1180,7 @@ class VoiceRecordingService : Service() {
                 }
             } catch (_: RuntimeException) {
                 handsFreePlayback.cancel()
-                completeCue()
+                if (requiredRetry) retryUnavailable() else completeCue()
             }
         }
         if (retryCapture != null && retryPrompt != null) {

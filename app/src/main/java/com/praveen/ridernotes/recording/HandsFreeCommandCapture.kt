@@ -621,6 +621,9 @@ internal class HandsFreeCommandCapture(
         if (!canPreparePrompt(lease)) null else commandTurn.prepareRewindDuration(lease, SystemClock.elapsedRealtime())
     }
 
+    /** Route continuity evidence for the required repeat-command alert. */
+    fun commandMicRevision(): Long = microphoneRouteRevision
+
     fun isCurrentPrompt(prompt: HandsFreeCommandTurn.Prompt): Boolean =
         !closed.get() && commandTurn.isCurrentPrompt(prompt)
 

@@ -9,7 +9,8 @@ internal class WakeCuePlaybackProof(
     private val startedAtMs: Long,
     private val expectedRouteId: Int?,
     private val requireRoute: Boolean,
-    private val routeEpoch: Long
+    private val routeEpoch: Long,
+    private val expectedDurationMs: Long = 2_000L
 ) {
     private var outputId: Int? = null
     private var progressed = false
@@ -27,7 +28,7 @@ internal class WakeCuePlaybackProof(
     }
 
     fun completed(nowMs: Long, epoch: Long): Boolean =
-        !invalid && epoch == routeEpoch && durationMs in 1_950L..2_050L &&
+        !invalid && epoch == routeEpoch && durationMs in (expectedDurationMs - 50L)..(expectedDurationMs + 50L) &&
             nowMs >= startedAtMs && nowMs - startedAtMs >= durationMs - 80L &&
             progressed && (!requireRoute || outputId != null)
 

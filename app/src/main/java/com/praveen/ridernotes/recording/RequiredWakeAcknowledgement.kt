@@ -21,6 +21,11 @@ internal class RequiredWakeAcknowledgement(
     context: Context,
     private val onInternalAudioChanged: (Boolean) -> Unit = {}
 ) {
+    enum class Cue(val resourceId: Int, val durationMs: Long, val label: String) {
+        WAKE(R.raw.cue_hands_free_wake_ready, 2_000L, "Wake acknowledgement"),
+        RETRY(R.raw.cue_hands_free_retry_alert, 600L, "Repeat-command alert")
+    }
+
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val manager = app.getSystemService(AudioManager::class.java)
@@ -28,6 +33,7 @@ internal class RequiredWakeAcknowledgement(
     private var active: Session? = null
 
     private class Session(
+        val cue: Cue,
         val isCurrent: () -> Boolean,
         val routeEpoch: () -> Long,
         val onStatus: (String) -> Unit,
@@ -47,13 +53,14 @@ internal class RequiredWakeAcknowledgement(
         isCurrent: () -> Boolean,
         routeEpoch: () -> Long = { 0L },
         onStatus: (String) -> Unit = {},
+        cue: Cue = Cue.WAKE,
         onResult: (Boolean, String) -> Unit
     ) {
         cancel()
         if (!isCurrent()) return
-        val session = Session(isCurrent, routeEpoch, onStatus, onResult)
+        val session = Session(cue, isCurrent, routeEpoch, onStatus, onResult)
         active = session
-        session.onStatus("Wake detected · preparing acknowledgement")
+        session.onStatus("${cue.label} · preparing audio")
         main.postDelayed({ startAttempt(session) }, ROUTE_SETTLE_MS)
     }
 
@@ -110,7 +117,7 @@ internal class RequiredWakeAcknowledgement(
                 if (!current(s, a)) return@setOnPreparedListener
                 try {
                     val duration = player.duration.toLong()
-                    if (duration !in 1_950L..2_050L || s.routeEpoch() != a.epoch ||
+                    if (duration !in (s.cue.durationMs - 50L)..(s.cue.durationMs + 50L) || s.routeEpoch() != a.epoch ||
                         !audibleStream(a.stream)) {
                         fail("Wake clip or output route not ready")
                         return@setOnPreparedListener
@@ -120,10 +127,10 @@ internal class RequiredWakeAcknowledgement(
                     a.internalAudio = true
                     onInternalAudioChanged(true)
                     if (!current(s, a)) return@setOnPreparedListener
-                    s.onStatus("Wake acknowledgement attempt ${s.attempts}/$MAX_ATTEMPTS · ${route.description()}")
+                    s.onStatus("${s.cue.label} attempt ${s.attempts}/$MAX_ATTEMPTS · ${route.description()}")
                     if (!current(s, a)) return@setOnPreparedListener
                     a.proof = WakeCuePlaybackProof(duration, SystemClock.elapsedRealtime(),
-                        expected, Build.VERSION.SDK_INT >= 28, a.epoch)
+                        expected, Build.VERSION.SDK_INT >= 28, a.epoch, expectedDurationMs = s.cue.durationMs)
                     player.start()
                     main.removeCallbacks(timeout)
                     main.postDelayed(timeout, PLAY_TIMEOUT_MS)
@@ -159,7 +166,7 @@ internal class RequiredWakeAcknowledgement(
                 val proof = a.proof
                 val valid = proof?.completed(SystemClock.elapsedRealtime(), s.routeEpoch()) == true &&
                     audibleStream(a.stream)
-                val details = "Full 2-second wake cue completed · attempt ${s.attempts} · ${a.output} · ${route.description()}"
+                val details = "${s.cue.label} completed (${s.cue.durationMs} ms) · attempt ${s.attempts} · ${a.output} · ${route.description()}"
                 dispose(s, a)
                 if (!current(s)) return@setOnCompletionListener
                 if (!valid) {
@@ -177,7 +184,7 @@ internal class RequiredWakeAcknowledgement(
                     }, OUTPUT_TAIL_MS)
                 }
             }
-            requireNotNull(app.resources.openRawResourceFd(R.raw.cue_hands_free_wake_ready)).use { source ->
+            requireNotNull(app.resources.openRawResourceFd(s.cue.resourceId)).use { source ->
                 player.setDataSource(source.fileDescriptor, source.startOffset, source.length)
             }
             main.postDelayed(timeout, PREPARE_TIMEOUT_MS)
@@ -190,11 +197,11 @@ internal class RequiredWakeAcknowledgement(
     private fun retryOrFail(s: Session, reason: String) {
         if (!current(s)) return
         if (s.attempts < MAX_ATTEMPTS) {
-            s.onStatus("$reason · retrying the complete wake cue")
+            s.onStatus("$reason · retrying ${s.cue.label}")
             if (current(s)) main.postDelayed({ startAttempt(s) }, ROUTE_SETTLE_MS)
         } else {
             active = null
-            s.onResult(false, "$reason · both wake attempts failed; no command window")
+            s.onResult(false, "$reason · both ${s.cue.label} attempts failed; no command window")
         }
     }
 

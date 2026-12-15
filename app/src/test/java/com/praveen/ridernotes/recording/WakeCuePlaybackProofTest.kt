@@ -12,6 +12,23 @@ class WakeCuePlaybackProofTest {
         assertTrue(proof.completed(3_000, 3))
     }
 
+    @Test fun retryAlertRequiresItsOwnFullDurationAndRouteEvidence() {
+        val retry = WakeCuePlaybackProof(600, 1_000, 5, true, 3, expectedDurationMs = 600)
+        assertFalse(retry.completed(1_600, 3)) // no observed progress
+        assertTrue(retry.observe(300, 5, 3))
+        assertFalse(retry.completed(1_519, 3)) // premature completion
+        assertTrue(retry.completed(1_600, 3))
+        assertFalse(retry.completed(1_600, 4)) // mic route changed
+
+        val wrongClip = WakeCuePlaybackProof(300, 0, 5, true, 0, expectedDurationMs = 600)
+        wrongClip.observe(250, 5, 0)
+        assertFalse(wrongClip.completed(600, 0))
+
+        val wrongRoute = WakeCuePlaybackProof(600, 0, 5, true, 0, expectedDurationMs = 600)
+        assertFalse(wrongRoute.observe(300, 6, 0))
+        assertFalse(wrongRoute.completed(600, 0))
+    }
+
     @Test fun absentOrWrongRouteCannotAuthorizeCommands() {
         val missing = WakeCuePlaybackProof(2_000, 0, null, true, 0)
         assertTrue(missing.observe(1_000, null, 0))
