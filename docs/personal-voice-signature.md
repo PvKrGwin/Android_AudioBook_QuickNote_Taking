@@ -14,7 +14,7 @@ accepted draft samples, not a literal fingerprint or voiceprint measurement.
 Use Record sample, wait for the explicit Speak now state, then say the phrase
 once. Each new sample offers a natural speaking-variation hint. Preparing,
 recording, verification and rejection do not increase the count. Five
-quality-screened, text-checked, mutually consistent embeddings are required.
+quality-screened, user-confirmed, mutually consistent embeddings are required.
 Next unfinished word navigates to another draft phrase; all words remain
 available in the catalog. The overview tracks saved phrases separately from
 completed drafts. The source catalog includes all intended wake names, play/pause,
@@ -32,16 +32,28 @@ locally so enrollment can continue later. Test captures a new utterance without
 adding it to the saved templates. Delete explicitly removes both saved and
 draft templates for the selected microphone. Templates are encrypted with an
 Android Keystore AES-GCM key under noBackupFilesDir. Rider Notes does not
-write raw enrollment audio to a file or upload it. If the local word decoder
-returns blank, fails, or does not match the requested phrase, the same trimmed
-sample is checked once by the already-approved offline Scrib service through
-its existing Binder command stream. This also applies to independent Test.
-No note is created. The existing command lease and 12-second Scrib timeout
-apply; a busy, disabled, unavailable or nonmatching Scrib result never enrolls
-a sample. Quality screening, speaker embedding and consistency checks remain
-mandatory. Cancelling validation or leaving the dialog invalidates late
-callbacks. The UI identifies which decoder verified the word. No automatic
-retraining from recognized commands, media or ambient speech.
+write raw enrollment audio to a file or upload it. Every usable sample is
+decoded with both the internal recognizer and the approved offline Scrib
+service (using the same trimmed utterance and existing command lease). The
+review screen shows actual returned words without requiring a spelling match.
+The user confirms the intended phrase explicitly. If a decoder is unavailable
+or returns no words, that state is recorded separately rather than inventing
+an interpretation. A confirmation does not bypass the quality checks or the
+five-sample speaker-consistency requirements. Test does not modify training.
+
+Each accepted sample stores its neural embedding and exact decoder strings,
+plus estimated low/median/high voiced fundamental pitch, six normalized
+spectral-power bands (0–250, 250–500, 500–1000, 1000–2000, 2000–4000 and
+4000–8000 Hz), spectral centroid, 85% spectral rolloff, voiced frame fraction,
+duration, RMS and peak dBFS. These are descriptive microphone-dependent
+measurements, not a literal fingerprint or extra identity threshold.
+Insufficient pitch evidence is represented as unavailable. Sample details can
+be inspected in the practice view. The encrypted profile codec reads older
+profiles with no observations, so they remain usable; new observations
+require new enrollment. Refresh and Retry clear only draft observations with
+their corresponding embeddings. Saved data is replaced only by saving a
+complete draft. No automatic retraining from ambient speech.
+
 
 ## Experimental live admission
 
@@ -50,8 +62,16 @@ requires a verified microphone class and matching saved phrase. The ordinary
 post-wake command, duration and inline Back shortcut require the same candidate
 utterance's embedding for either decoder, so Scrib cannot bypass the check.
 Only the recognized action's saved phrase references may authorize a command;
-a known, untrained exact phrase is rejected. Recognizer transcription aliases
-can match the corresponding action group, not another action. No available
+a known, untrained exact phrase is rejected. Learned decoder-specific whole
+utterance aliases are eligible for normal post-wake commands and rewind
+amounts only after the same interpretation is observed in at least two of
+five confirmed, saved samples for the microphone. The existing command stage,
+phrase-specific speaker match and similarity threshold still apply. Conflicts
+with a different built-in action or multiple learned actions require independent
+Scrib resolution or retry, not a guessed command. If the local personalized
+check fails, Scrib can independently resolve the same utterance; it cannot
+bypass voice verification. The native wake keyword trigger and addressed
+inline Back grammar are not expanded by these learned aliases. No available
 embedding/profile/route means reject rather than fall back to generic matching.
 The normal verified wake and retry playback pipeline remains intact. The wake
 acknowledgement uses a two-second musical variation of the existing Bluetooth

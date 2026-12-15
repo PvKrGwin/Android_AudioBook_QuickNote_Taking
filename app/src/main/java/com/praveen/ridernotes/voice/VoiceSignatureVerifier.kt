@@ -60,12 +60,12 @@ internal class VoiceSignatureVerifier(
     }
 
     /** Pure matching can run with a returned decoder result, including Scrib. */
-    fun verify(evidence: Evidence?, group: String, text: String): String {
+    fun verify(evidence: Evidence?, group: String, text: String, candidateIds: Set<String>? = null): String {
         if (evidence == null) return "Personal voice · candidate evidence missing"
         evidence.decisionAccepted = false
         val profile = evidence.profile ?: return evidence.detail
         val vector = evidence.embedding ?: return evidence.detail
-        val result = VoiceSignatureMatch.verify(profile, group, text, vector, threshold)
+        val result = VoiceSignatureMatch.verify(profile, group, text, vector, threshold, candidateIds)
         evidence.decisionAccepted = result.accepted
         val score = result.score?.let { String.format(Locale.US, "%.2f", it) } ?: "unavailable"
         return "${result.detail} · ${evidence.route?.displayName.orEmpty()} · ${result.phrase ?: text} · similarity $score / ${threshold / 100.0}"

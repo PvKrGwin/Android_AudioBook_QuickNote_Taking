@@ -14,6 +14,8 @@ import com.praveen.ridernotes.voice.CommandWindowPcm
 import com.praveen.ridernotes.voice.VoiceWakeAddress
 import com.praveen.ridernotes.voice.VoiceSignatureCatalog
 import com.praveen.ridernotes.voice.VoiceSignatureVerifier
+import com.praveen.ridernotes.voice.VoiceSignatureTextEngine
+import com.praveen.ridernotes.voice.VoiceSignatureLearnedCommands
 import com.praveen.ridernotes.voice.WakeListeningPreferences
 import com.praveen.ridernotes.voice.RecentVoiceSamples
 import kotlin.math.sqrt
@@ -254,14 +256,20 @@ internal class HandsFreeCommandCapture(
             if (!isCurrentWindow(generation) || !submitted) return@postIfOpen
             if (text.isNotBlank()) onCommandDecoded(text, "Local", decodeMs)
             onDiagnostics(commandDiagnostics())
-            if (command != null) {
-                val accepted = verifyPersonalCommand(command, text, voiceEvidence)
-                finishCommand(generation, command.takeIf { accepted })
-            } else if (personalVoice != null && voiceEvidence?.embedding == null) {
+            if (personalVoice == null) {
+                // Preserve the original M17.1 recognition and fallback path exactly.
+                if (command != null) finishCommand(generation, command)
+                else submitScribFallback(generation, samples, directBack, voiceEvidence)
+            } else if (voiceEvidence?.embedding == null) {
                 personalVoiceStatus = voiceEvidence?.detail ?: "Personal voice evidence unavailable"
                 onDiagnostics(commandDiagnostics())
                 finishCommand(generation, null)
-            } else submitScribFallback(generation, samples, directBack, voiceEvidence)
+            } else {
+                val verified = verifyPersonalCommand(command, text, voiceEvidence, directBack,
+                    VoiceSignatureTextEngine.LOCAL)
+                if (verified != null) finishCommand(generation, verified)
+                else submitScribFallback(generation, samples, directBack, voiceEvidence)
+            }
         }
     }
 
@@ -289,28 +297,43 @@ internal class HandsFreeCommandCapture(
                 awaitingRewindDuration -> VoiceCommand.parseRewindDuration(text)
                 else -> VoiceCommand.parseAfterWake(text)
             }
-            val accepted = command?.let { verifyPersonalCommand(it, text, voiceEvidence) } ?: false
-            finishCommand(generation, command.takeIf { accepted })
+            val verified = if (personalVoice == null) command else if (isDecodedScribText(text))
+                verifyPersonalCommand(command, text, voiceEvidence, directBack, VoiceSignatureTextEngine.SCRIB)
+            else null
+            finishCommand(generation, verified)
         }
         scribProbe = probe
         probe.submit(samples)
     }
 
     private fun verifyPersonalCommand(
-        command: VoiceCommand,
+        ordinaryCommand: VoiceCommand?,
         text: String,
-        evidence: VoiceSignatureVerifier.Evidence?
-    ): Boolean {
-        val verifier = personalVoice ?: return true
-        // A numeric-only reply and a complete Back phrase have different
-        // enrollment templates even though they execute the same action.
+        evidence: VoiceSignatureVerifier.Evidence?,
+        directBack: Boolean,
+        textEngine: VoiceSignatureTextEngine
+    ): VoiceCommand? {
+        val verifier = personalVoice ?: return ordinaryCommand
+        val resolution = evidence?.profile?.let {
+            VoiceSignatureLearnedCommands.resolve(it, textEngine, text, directBack,
+                awaitingRewindDuration, ordinaryCommand)
+        } ?: VoiceSignatureLearnedCommands.Resolution(ordinaryCommand)
+        if (resolution.conflict) {
+            personalVoiceStatus = "Personal voice · ambiguous learned words '$text' · retry or other decoder required"
+            onDiagnostics(commandDiagnostics())
+            return null
+        }
+        val command = resolution.command ?: return null
+        // Explicit duration and full rewind phrase have separate enrollment
+        // references; learned observations remain tied to their own phrase IDs.
         val exact = VoiceSignatureCatalog.find(text)
         val amountOnly = awaitingRewindDuration && exact?.group?.startsWith("rewind_") != true
-        val group = VoiceSignatureCatalog.commandGroup(command, amountOnly)
-        val decision = verifier.verify(evidence, group, text)
-        personalVoiceStatus = decision
+        val group = resolution.group ?: VoiceSignatureCatalog.commandGroup(command, amountOnly)
+        personalVoiceStatus = verifier.verify(evidence, group, text, resolution.phraseIds)
+        if (resolution.phraseIds != null && evidence?.decisionAccepted == true)
+            personalVoiceStatus += " · learned ${textEngine.name.lowercase()} interpretation"
         onDiagnostics(commandDiagnostics())
-        return evidence?.decisionAccepted == true
+        return command.takeIf { evidence?.decisionAccepted == true }
     }
 
     private fun rejectIncompleteCommand(directBack: Boolean) {
