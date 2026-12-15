@@ -29,7 +29,8 @@ internal class VoiceSignatureEnrollment(
         val busy: Boolean = true,
         val recording: Boolean = false,
         val message: String = "Loading private voice profile…",
-        val validating: Boolean = false
+        val validating: Boolean = false,
+        val readyForSpeech: Boolean = false
     )
 
     private class Capture(
@@ -163,7 +164,7 @@ internal class VoiceSignatureEnrollment(
         }
         val job = Capture(state.route, phrase, lease, profile, test, threshold)
         active = job
-        publish(state.copy(busy = true, recording = true, message = "Preparing ${job.route.displayName}…"))
+        publish(state.copy(busy = true, recording = true, readyForSpeech = false, message = "Preparing ${job.route.displayName}…"))
         try {
             job.microphone = HandsFreeMicrophone(
                 context = app,
@@ -172,7 +173,7 @@ internal class VoiceSignatureEnrollment(
                 onReady = {
                     main.post {
                         if (active === job && !job.cancelled && !disposed) {
-                            publish(state.copy(message = "Speak now: ${phrase.spoken}. Say it once, naturally."))
+                            publish(state.copy(readyForSpeech = true, message = "Speak now: ${phrase.spoken}. Say it once, naturally."))
                             job.ready = true
                         }
                     }
@@ -237,7 +238,7 @@ internal class VoiceSignatureEnrollment(
         }
         val check = Validation(job)
         validation = check
-        publish(state.copy(recording = false, validating = true,
+        publish(state.copy(recording = false, readyForSpeech = false, validating = true,
             message = "Checking phrase and voice quality offline…"))
         worker.execute {
             val result = runCatching { prepareSample(job) }

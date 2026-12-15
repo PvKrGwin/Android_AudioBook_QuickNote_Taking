@@ -8,9 +8,16 @@ not train a new speech model or implement target-speaker separation.
 
 Stop listening, media and calls. In Hands-free > Show settings > Personal Voice
 Signature, open Enroll / test my phrases. Select the phone mic or Bluetooth mic.
-Use the Record button for a phrase and speak once after the screen indicates
-readiness. Five quality-screened, text-checked, mutually consistent embeddings
-are required. The source catalog includes all intended wake names, play/pause,
+Choose a word from All words, then Practice shows it prominently, with a
+five-ring animated voiceprint and five sample segments. The rings represent
+accepted draft samples, not a literal fingerprint or voiceprint measurement.
+Use Record sample, wait for the explicit Speak now state, then say the phrase
+once. Each new sample offers a natural speaking-variation hint. Preparing,
+recording, verification and rejection do not increase the count. Five
+quality-screened, text-checked, mutually consistent embeddings are required.
+Next unfinished word navigates to another draft phrase; all words remain
+available in the catalog. The overview tracks saved phrases separately from
+completed drafts. The source catalog includes all intended wake names, play/pause,
 record/stop, exit, rewind/amounts, volume, continuation words, and addressed
 stop/back/exit phrases. Misheard ASR aliases (such as "clay") are not extra
 phrases that users must pronounce. Train the phrases you actually want to use.
@@ -46,7 +53,11 @@ Only the recognized action's saved phrase references may authorize a command;
 a known, untrained exact phrase is rejected. Recognizer transcription aliases
 can match the corresponding action group, not another action. No available
 embedding/profile/route means reject rather than fall back to generic matching.
-The normal verified wake-beep and retry-beep pipeline remains intact.
+The normal verified wake and retry playback pipeline remains intact. The wake
+acknowledgement uses a two-second musical variation of the existing Bluetooth
+screen-off chime, with two successive melodic phrases and boosted level.
+The screen-on/off and short retry audio resources remain unchanged. The full
+wake chime and output-tail clearance must still finish before command admission.
 The profile is read lazily per microphone and cached per capture; no continuous
 speaker-embedding inference while waiting for a wake phrase.
 
