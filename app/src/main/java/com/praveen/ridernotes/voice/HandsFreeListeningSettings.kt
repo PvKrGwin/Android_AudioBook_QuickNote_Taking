@@ -21,6 +21,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import kotlin.math.roundToInt
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -209,7 +211,21 @@ internal fun HandsFreeListeningSettings(
                     options = options.copy(echoCancelled = it)
                     WakeListeningPreferences.write(context, options)
                 }
-                Text("Phone-speaker filters only; Bluetooth and headphones bypass them. Restart listening after changing this option.",
+                Text("Phone-speaker AEC/noise suppression and adaptive residual-background rejection. Bluetooth and headphones bypass the speaker-only enhancement. The phone's native echo cancellation quality varies by device.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Minimum command level: ${options.minimumCommandDbfs} dBFS", fontWeight = FontWeight.SemiBold)
+                Slider(
+                    value = options.minimumCommandDbfs.toFloat(),
+                    onValueChange = { level ->
+                        options = options.copy(minimumCommandDbfs = level.roundToInt())
+                        WakeListeningPreferences.write(context, options)
+                    },
+                    valueRange = WakeListeningPreferences.MIN_COMMAND_DBFS.toFloat()..
+                        WakeListeningPreferences.MAX_COMMAND_DBFS.toFloat(),
+                    steps = 39,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Minimum command level in dBFS" }
+                )
+                Text("Lower is more sensitive. Post-wake commands and rewind amounts require 200 ms of above-threshold audio within 500 ms. Diagnostics show the configured and effective thresholds. Wake phrases, addressed shortcuts and commands during an ongoing note recording retain their existing sensitivity.",
                     style = MaterialTheme.typography.bodySmall)
                 ToggleChoice("Higher wake and Stop sensitivity (more false matches possible)", options.highSensitivity) {
                     options = options.copy(highSensitivity = it)

@@ -78,6 +78,11 @@ internal class HandsFreeCommandCapture(
     private var cooldownObserved = false // Reader-thread-owned.
     private var scribProbe: ScribCommandProbe? = null // Main-thread-owned, one per submission.
     private val commandAudio = RecentVoiceSamples(16000 * 4)
+    private val commandSoundAdmission = CommandSoundAdmission()
+    private val speakerNoiseFloor = SpeakerResidualNoiseFloor()
+    @Volatile private var wakeSpeakerFloorDbfs: Double? = null
+    private var utteranceEndDbfs = -44.4
+    @Volatile private var commandLevelStatus = "Command level gate waiting for wake acknowledgement"
     private val inlineBackAudio = InlineBackCommandCapture()
     private var speechStart = -1L
     private var quiet = 0
@@ -283,12 +288,16 @@ internal class HandsFreeCommandCapture(
     private fun wake(phrase: String) {
         if (!wakeQueued.compareAndSet(false, true)) return
         val idleGeneration = synchronized(windowLock) { windowGeneration }
+        // Freeze the recent filtered background estimate at wake detection;
+        // never learn from the acknowledgement or the user's command.
+        val measuredSpeakerFloor = if (microphone.speakerPlaybackActive) speakerNoiseFloor.estimate() else null
         postIfOpen {
             wakeQueued.set(false)
             if (synchronized(windowLock) { windowGeneration != idleGeneration }) return@postIfOpen
             // Do not feed the acknowledgement sound into command recognition.
             val generation = beginWindow(false, Long.MAX_VALUE, SystemClock.elapsedRealtime() + 20000L)
                 ?: return@postIfOpen
+            wakeSpeakerFloorDbfs = measuredSpeakerFloor
             lastWakePhrase = phrase
             onWakeDetected(phrase)
             if (!isCurrentWindow(generation)) return@postIfOpen
@@ -405,6 +414,7 @@ internal class HandsFreeCommandCapture(
                 awaitingRewindDuration = false
                 commandPlaybackTarget = null
                 commandVolumeTarget = null
+                wakeSpeakerFloorDbfs = null
             }
             previous
         }
@@ -436,31 +446,61 @@ internal class HandsFreeCommandCapture(
         fun noteAnswer() {
             answerLease?.let { commandTurn.noteRewindAnswer(it, SystemClock.elapsedRealtime()) }
         }
-        commandRecognizer?.let { recognizer ->
-            runCatching {
-                recognizer.accept(samples, count)
-                recognizer.transcript.takeIf { it.isNotBlank() }?.let {
-                    localWords = it
-                    noteAnswer()
-                }
-            }.onFailure(::disableLocalRecognizer)
-        }
+
         val wave = FloatArray(count) { samples[it] / 32768f }
         commandAudio.append(wave)
         val rms = sqrt(wave.sumOf { (it * it).toDouble() } / count)
-        if (rms >= 0.006) {
+        val dbfs = 20 * log10(rms.coerceAtLeast(0.000001))
+        // Preserve the conservative Back-answer silence rule: audible but
+        // rejected sound is not positive evidence of a silent response.
+        if (rms >= 0.006) noteAnswer()
+
+        val floor = wakeSpeakerFloorDbfs.takeIf { microphone.speakerPlaybackActive }
+        val levels = commandSoundLevels(wakeOptions.minimumCommandDbfs.toDouble(), floor)
+        if (speechStart < 0) {
+            commandLevelStatus = "Waiting for qualified speech · configured ${wakeOptions.minimumCommandDbfs} dBFS · " +
+                "effective ${levels.admissionDbfs.toInt()} dBFS" +
+                (floor?.let { " · speaker residual floor ${it.toInt()} dBFS" } ?: "")
+            val first = commandSoundAdmission.observe(samples, count, levels.admissionDbfs) ?: return
+            // The gate counts real sample duration, not callback count. Replay
+            // the bounded pre-roll once so quiet initial syllables are retained.
+            speechStart = (first - 3200L).coerceAtLeast(0L)
+            utteranceEndDbfs = levels.endpointDbfs
             noteAnswer()
-            if (speechStart < 0) speechStart = (commandAudio.sampleCount - count - 3200).coerceAtLeast(0)
-            quiet = 0
-        } else if (speechStart >= 0) quiet += count
-        if (speechStart >= 0) {
-            when (commandUtteranceDecision(commandAudio.sampleCount - speechStart, quiet)) {
-                CommandUtteranceDecision.Complete -> submitAudio(commandAudio.since(speechStart), directBack = false)
-                CommandUtteranceDecision.TooLong -> rejectIncompleteCommand(directBack = false)
-                CommandUtteranceDecision.KeepListening -> Unit
+            commandLevelStatus = "Command speech admitted · threshold ${levels.admissionDbfs.toInt()} dBFS · preserving complete utterance"
+            commandRecognizer?.let { recognizer ->
+                runCatching {
+                    recognizer.reset()
+                    val prefix = commandAudio.since(speechStart)
+                    val pcm = ShortArray(prefix.size) { (prefix[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
+                    recognizer.accept(pcm, pcm.size)
+                    recognizer.transcript.takeIf { it.isNotBlank() }?.let { localWords = it }
+                }.onFailure(::disableLocalRecognizer)
+            }
+        } else {
+            // After admission, use the whole audio stream, not a per-frame
+            // hard mute. Local and Scrib receive the same admitted utterance.
+            commandRecognizer?.let { recognizer ->
+                runCatching {
+                    recognizer.accept(samples, count)
+                    recognizer.transcript.takeIf { it.isNotBlank() }?.let {
+                        localWords = it
+                        noteAnswer()
+                    }
+                }.onFailure(::disableLocalRecognizer)
             }
         }
+        if (dbfs >= utteranceEndDbfs) {
+            noteAnswer()
+            quiet = 0
+        } else quiet += count
+        when (commandUtteranceDecision(commandAudio.sampleCount - speechStart, quiet)) {
+            CommandUtteranceDecision.Complete -> submitAudio(commandAudio.since(speechStart), directBack = false)
+            CommandUtteranceDecision.TooLong -> rejectIncompleteCommand(directBack = false)
+            CommandUtteranceDecision.KeepListening -> Unit
+        }
     }
+
     private var detector: ChitChatWakePcm? = null
     private var commandRecognizer: CommandWindowPcm? = null
 
@@ -724,6 +764,9 @@ internal class HandsFreeCommandCapture(
             active.reset()
             commandRecognizer?.let { recognizer -> runCatching { recognizer.reset() }.onFailure(::disableLocalRecognizer) }
             commandAudio.clear()
+            commandSoundAdmission.reset()
+            speakerNoiseFloor.reset()
+            commandLevelStatus = "Command level gate waiting · ${wakeOptions.minimumCommandDbfs} dBFS configured"
             inlineBackAudio.reset()
             speechStart = -1L
             quiet = 0
@@ -752,6 +795,8 @@ internal class HandsFreeCommandCapture(
             else -> {
                 val now = SystemClock.elapsedRealtime()
                 if (commandTurn.canWake(now)) {
+                    if (microphone.speakerPlaybackActive) speakerNoiseFloor.observe(samples, count)
+                    else speakerNoiseFloor.reset()
                     if (cooldownObserved) {
                         cooldownObserved = false
                         postIfOpen { if (!paused.get() && commandUntil == 0L)
@@ -800,7 +845,7 @@ internal class HandsFreeCommandCapture(
     }
 
     private fun commandDiagnostics(): String = "Last wake words: $lastWakePhrase\nWake cue: $wakeCueStatus\n" +
-        "Local words: $localWords\n$localStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
+        "$commandLevelStatus\nLocal words: $localWords\n$localStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
 
 }
 

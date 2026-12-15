@@ -37,6 +37,10 @@ internal class HandsFreeMicrophone(
     private var captureFinished = false
     private var readyAnnounced = false // Reader-thread-owned across native input changes.
 
+    /** Verified phone input and phone-speaker media evidence, refreshed off main. */
+    @Volatile var speakerPlaybackActive: Boolean = false
+        private set
+
     fun start() {
         synchronized(lock) {
             check(!started && !closing) { "Hands-free microphone has already been used." }
@@ -155,6 +159,7 @@ internal class HandsFreeMicrophone(
                     val effects = " · recognition source · $filterStatus"
                     readMicrophone(manager, audio, phoneMic, initialInput, effects, speakerFilters)
                 } finally {
+                    speakerPlaybackActive = false
                     synchronized(lock) { input = null }
                     recorder?.let { audio ->
                         synchronized(audio) {
@@ -286,6 +291,7 @@ internal class HandsFreeMicrophone(
         var applied: HandsFreeMicrophoneRoute.Request? = null
         var preferred = initialInput
         var recheckAt = 0L
+        var speakerMediaActive = false
         var lastRouteId: Int? = null
         val recovery = HandsFreeMicrophoneRecovery(ROUTE_TIMEOUT_MS, allowPhoneFallback = !preferBluetoothWake)
         while (!closing) {
@@ -323,6 +329,14 @@ internal class HandsFreeMicrophone(
             val now = SystemClock.elapsedRealtime()
             if (now >= recheckAt) {
                 if (useSpeakerFilters(manager) != speakerFilters) return
+                // Use confirmed selected output on Android 13+. The legacy path
+                // conservatively uses the existing speaker-filter eligibility.
+                val outputs = selectedMediaOutputs(manager)
+                val phoneSpeaker = outputs?.let { it.isNotEmpty() && it.all { device ->
+                    device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                } } ?: speakerFilters
+                speakerMediaActive = echoCancelled && phoneSpeaker &&
+                    runCatching { manager.isMusicActive }.getOrDefault(false)
                 recheckAt = now + ROUTE_RECHECK_MS
             }
             val route = audio.routedDevice
@@ -360,7 +374,11 @@ internal class HandsFreeMicrophone(
                             else "Hands-free microphone audio did not recover. Start hands-free listening again.")
                 }
             }
-            if (!matchesInput || route == null || count <= 0 || !routing.isCurrent(request)) continue
+            if (!matchesInput || route == null || count <= 0 || !routing.isCurrent(request)) {
+                speakerPlaybackActive = false
+                continue
+            }
+            speakerPlaybackActive = speakerMediaActive && route.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
             if (route.id != lastRouteId) {
                 lastRouteId = route.id
                 onRoute((if (isBluetooth(route)) "Bluetooth mic: " + route.productName

@@ -4,11 +4,16 @@ import android.content.Context
 
 /** Settings are read at the beginning of each hands-free capture. */
 internal object WakeListeningPreferences {
+    const val DEFAULT_COMMAND_DBFS = -35
+    const val MIN_COMMAND_DBFS = -60
+    const val MAX_COMMAND_DBFS = -20
+
     data class Options(
         val echoCancelled: Boolean = true,
         val highSensitivity: Boolean = false,
         val pauseForWeakBluetooth: Boolean = false,
-        val exitInPocket: Boolean = false
+        val exitInPocket: Boolean = false,
+        val minimumCommandDbfs: Int = DEFAULT_COMMAND_DBFS
     ) {
         val threshold: Float get() = if (highSensitivity) 0.15f else 0.25f
     }
@@ -22,7 +27,9 @@ internal object WakeListeningPreferences {
             highSensitivity = it.getBoolean("high_sensitivity", false),
             pauseForWeakBluetooth = it.getBoolean("pause_for_weak_bluetooth", false),
             // Retain the original key so an existing pocket preference survives the rename.
-            exitInPocket = it.getBoolean("pause_in_pocket", false)
+            exitInPocket = it.getBoolean("pause_in_pocket", false),
+            minimumCommandDbfs = it.getInt("minimum_command_dbfs", DEFAULT_COMMAND_DBFS)
+                .coerceIn(MIN_COMMAND_DBFS, MAX_COMMAND_DBFS)
         )
     }
 
@@ -32,6 +39,7 @@ internal object WakeListeningPreferences {
             .putBoolean("high_sensitivity", options.highSensitivity)
             .putBoolean("pause_for_weak_bluetooth", options.pauseForWeakBluetooth)
             .putBoolean("pause_in_pocket", options.exitInPocket)
+            .putInt("minimum_command_dbfs", options.minimumCommandDbfs.coerceIn(MIN_COMMAND_DBFS, MAX_COMMAND_DBFS))
             .apply()
     }
 }
