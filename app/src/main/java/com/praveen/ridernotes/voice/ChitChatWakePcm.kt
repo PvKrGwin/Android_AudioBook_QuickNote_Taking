@@ -11,7 +11,8 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 internal class ChitChatWakePcm(
     context: Context,
     val threshold: Float,
-    private val target: Target = Target.Wake
+    private val target: Target = Target.Wake,
+    private val retainMatchAudio: Boolean = false
 ) : AutoCloseable {
     enum class Target(internal val assetFileName: String) {
         Wake("chit_chat_wake.txt"),
@@ -45,13 +46,22 @@ internal class ChitChatWakePcm(
     var lastMatchedText: String? = null
         private set
     private var closed = false
+    // Kotlin timestamps for idle wake refer to this fresh native stream. The
+    // recording-stop stream deliberately resets in-place and is not included.
+    private val matchHistory = if (retainMatchAudio && target == Target.Wake) RecentVoiceSamples(16_000 * 4) else null
+    var lastMatchedAudio: FloatArray? = null
+        private set
 
     fun accept(samples: ShortArray, count: Int): Boolean {
         lastMatchedKeyword = null
         lastMatchedText = null
+        lastMatchedAudio?.fill(0f)
+        lastMatchedAudio = null
         if (closed || count <= 0) return false
         require(count <= samples.size)
-        stream.acceptWaveform(FloatArray(count) { samples[it] / 32768f }, 16000)
+        val wave = FloatArray(count) { samples[it] / 32768f }
+        matchHistory?.append(wave)
+        stream.acceptWaveform(wave, 16000)
         while (spotter.isReady(stream)) {
             spotter.decode(stream)
             decodedFrames++
@@ -65,6 +75,9 @@ internal class ChitChatWakePcm(
                     keyword == VoiceWakeAddress.RECORDING_EXIT_COMMAND_KEYWORD
             }
             if (accepted) {
+                lastMatchedAudio = matchHistory?.let { history ->
+                    voiceSignatureKeywordAudio(history, result.timestamps)
+                }
                 lastMatchedKeyword = keyword
                 lastMatchedText = result.tokens.joinToString("").replace('\u2581', ' ').trim()
                     .ifBlank { VoiceWakeAddress.displayForKeyword(keyword).orEmpty() }
@@ -87,18 +100,24 @@ internal class ChitChatWakePcm(
         decodedFrames = 0
         lastMatchedKeyword = null
         lastMatchedText = null
+        lastMatchedAudio?.fill(0f)
+        lastMatchedAudio = null
     }
 
     private fun replaceStream() {
         val next = spotter.createStream()
         val previous = stream
         stream = next
+        matchHistory?.clear()
         previous.release()
     }
 
     override fun close() {
         if (closed) return
         closed = true
+        matchHistory?.clear()
+        lastMatchedAudio?.fill(0f)
+        lastMatchedAudio = null
         try { stream.release() } finally { spotter.release() }
     }
 

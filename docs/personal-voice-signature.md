@@ -1,0 +1,64 @@
+# M17.2 Personal Voice Signature - experimental preview
+
+This branch is separate from the verified M17.1 wake-ready3 branch. It adds
+text-dependent enrollment to the existing keyword/command recognizers; it does
+not train a new speech model or implement target-speaker separation.
+
+## Enrollment
+
+Stop listening, media and calls. In Hands-free > Show settings > Personal Voice
+Signature, open Enroll / test my phrases. Select the phone mic or Bluetooth mic.
+Use the Record button for a phrase and speak once after the screen indicates
+readiness. Five quality-screened, text-checked, mutually consistent embeddings
+are required. The source catalog includes all intended wake names, play/pause,
+record/stop, exit, rewind/amounts, volume, continuation words, and addressed
+stop/back/exit phrases. Misheard ASR aliases (such as "clay") are not extra
+phrases that users must pronounce. Train the phrases you actually want to use.
+A separate phone and Bluetooth profile can be maintained. Bluetooth profiles
+are per input class, not individually bound to headset models; if a headset
+sounds different, collect consistent samples using it.
+
+Retry clears only that phrase's draft. Refresh all clears all draft words for
+the selected microphone. Save completed atomically replaces completed phrases
+and retains older saved samples for unfinished ones. Draft progress is saved
+locally so enrollment can continue later. Test captures a new utterance without
+adding it to the saved templates. Delete explicitly removes both saved and
+draft templates for the selected microphone. Templates are encrypted with an
+Android Keystore AES-GCM key under noBackupFilesDir. Raw enrollment audio is
+not written to a file, submitted to Scrib or uploaded. No automatic retraining
+from recognized commands, media or ambient speech.
+
+## Experimental live admission
+
+The optional setting is off by default. With it enabled, idle wake detection
+requires a verified microphone class and matching saved phrase. The ordinary
+post-wake command, duration and inline Back shortcut require the same candidate
+utterance's embedding for either decoder, so Scrib cannot bypass the check.
+Only the recognized action's saved phrase references may authorize a command;
+a known, untrained exact phrase is rejected. Recognizer transcription aliases
+can match the corresponding action group, not another action. No available
+embedding/profile/route means reject rather than fall back to generic matching.
+The normal verified wake-beep and retry-beep pipeline remains intact.
+The profile is read lazily per microphone and cached per capture; no continuous
+speaker-embedding inference while waiting for a wake phrase.
+
+**Scope of this preview:** commands during an ongoing note recording and its
+continuation replies use the existing recognition pipeline. The catalog
+includes those phrases for enrollment, but live protection for those paths is
+not yet implemented. Do not describe this preview as covering all commands.
+
+## Validation
+
+The initial similarity threshold is 0.65, adjustable 0.40 to 0.90. This is
+cosine similarity, not a probability or a validated security boundary.
+Use a fresh utterance for Test (not one of the enrollment samples). Test own
+voice and another consenting speaker, including very short commands, normal
+speaker playback, phone/headset routes, background conversation, and changed
+distance. Record false acceptance/rejection and latency before treating the
+feature as reliable. Replay of one's own voice and overlapping speech remain
+limitations. A native speaker encoder may not provide enough information for
+a single very short word. Existing unpersonalized mode remains available.
+
+The branch uses the pinned offline CAM++ model; see assets/voice-signature/NOTICE.txt
+for attribution and digest. Android build/unit tests are not acoustic or
+device-level validation.

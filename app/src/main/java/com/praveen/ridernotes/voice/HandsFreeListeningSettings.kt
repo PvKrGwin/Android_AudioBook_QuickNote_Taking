@@ -227,6 +227,14 @@ internal fun HandsFreeListeningSettings(
                 )
                 Text("Lower is more sensitive. Post-wake commands and rewind amounts require 200 ms of above-threshold audio within 500 ms. Diagnostics show the configured and effective thresholds. Wake phrases, addressed shortcuts and commands during an ongoing note recording retain their existing sensitivity.",
                     style = MaterialTheme.typography.bodySmall)
+                PersonalVoiceSignatureSettings(
+                    options = options,
+                    onOptions = { next ->
+                        options = next
+                        WakeListeningPreferences.write(context, next)
+                    },
+                    canEnroll = microphoneEnabled && canStart
+                )
                 ToggleChoice("Higher wake and Stop sensitivity (more false matches possible)", options.highSensitivity) {
                     options = options.copy(highSensitivity = it)
                     WakeListeningPreferences.write(context, options)

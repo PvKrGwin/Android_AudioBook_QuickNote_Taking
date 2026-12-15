@@ -12,6 +12,8 @@ import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.ChitChatWakePcm
 import com.praveen.ridernotes.voice.CommandWindowPcm
 import com.praveen.ridernotes.voice.VoiceWakeAddress
+import com.praveen.ridernotes.voice.VoiceSignatureCatalog
+import com.praveen.ridernotes.voice.VoiceSignatureVerifier
 import com.praveen.ridernotes.voice.WakeListeningPreferences
 import com.praveen.ridernotes.voice.RecentVoiceSamples
 import kotlin.math.sqrt
@@ -48,6 +50,9 @@ internal class HandsFreeCommandCapture(
     private var peak = 0
     private var sessionPeak = 0
     private val wakeOptions = WakeListeningPreferences.read(context)
+    private val personalVoice = if (wakeOptions.personalVoiceEnabled)
+        VoiceSignatureVerifier(appContext, wakeOptions.personalVoiceThreshold) else null
+    @Volatile private var personalVoiceStatus = if (personalVoice != null) "Personal voice signature on · waiting for a candidate" else "Personal voice signature off"
     private var microphoneLabel = "Microphone route pending"
     @Volatile private var scribText = "No Scrib result yet"
     @Volatile private var lastWakePhrase = "No wake phrase detected yet"
@@ -213,6 +218,9 @@ internal class HandsFreeCommandCapture(
     /** Reader-thread endpoint: prefer the warm local decoder, then fall back to Scrib. */
     private fun submitAudio(samples: FloatArray, directBack: Boolean) {
         val generation = claimSubmission(directBack) ?: return
+        // Capture the route-specific embedding on the reader thread, once for
+        // this exact utterance. Both local and Scrib results share this evidence.
+        val voiceEvidence = personalVoice?.evidence(microphone.signatureRoute, samples)
         val decodeStartedAt = SystemClock.elapsedRealtime()
         val text = commandRecognizer?.let { recognizer ->
             runCatching {
@@ -246,12 +254,19 @@ internal class HandsFreeCommandCapture(
             if (!isCurrentWindow(generation) || !submitted) return@postIfOpen
             if (text.isNotBlank()) onCommandDecoded(text, "Local", decodeMs)
             onDiagnostics(commandDiagnostics())
-            if (command != null) finishCommand(generation, command)
-            else submitScribFallback(generation, samples, directBack)
+            if (command != null) {
+                val accepted = verifyPersonalCommand(command, text, voiceEvidence)
+                finishCommand(generation, command.takeIf { accepted })
+            } else if (personalVoice != null && voiceEvidence?.embedding == null) {
+                personalVoiceStatus = voiceEvidence?.detail ?: "Personal voice evidence unavailable"
+                onDiagnostics(commandDiagnostics())
+                finishCommand(generation, null)
+            } else submitScribFallback(generation, samples, directBack, voiceEvidence)
         }
     }
 
-    private fun submitScribFallback(generation: Long, samples: FloatArray, directBack: Boolean) {
+    private fun submitScribFallback(generation: Long, samples: FloatArray, directBack: Boolean,
+                                    voiceEvidence: VoiceSignatureVerifier.Evidence?) {
         if (!isCurrentWindow(generation)) return
         // A callback belongs to exactly this window. Closing/recreating the probe also
         // prevents its old 12-second lease from swallowing a later request.
@@ -274,10 +289,28 @@ internal class HandsFreeCommandCapture(
                 awaitingRewindDuration -> VoiceCommand.parseRewindDuration(text)
                 else -> VoiceCommand.parseAfterWake(text)
             }
-            finishCommand(generation, command)
+            val accepted = command?.let { verifyPersonalCommand(it, text, voiceEvidence) } ?: false
+            finishCommand(generation, command.takeIf { accepted })
         }
         scribProbe = probe
         probe.submit(samples)
+    }
+
+    private fun verifyPersonalCommand(
+        command: VoiceCommand,
+        text: String,
+        evidence: VoiceSignatureVerifier.Evidence?
+    ): Boolean {
+        val verifier = personalVoice ?: return true
+        // A numeric-only reply and a complete Back phrase have different
+        // enrollment templates even though they execute the same action.
+        val exact = VoiceSignatureCatalog.find(text)
+        val amountOnly = awaitingRewindDuration && exact?.group?.startsWith("rewind_") != true
+        val group = VoiceSignatureCatalog.commandGroup(command, amountOnly)
+        val decision = verifier.verify(evidence, group, text)
+        personalVoiceStatus = decision
+        onDiagnostics(commandDiagnostics())
+        return evidence?.decisionAccepted == true
     }
 
     private fun rejectIncompleteCommand(directBack: Boolean) {
@@ -544,7 +577,7 @@ internal class HandsFreeCommandCapture(
             }
         },
         onReady = {
-            detector = ChitChatWakePcm(context, wakeOptions.threshold)
+            detector = ChitChatWakePcm(context, wakeOptions.threshold, retainMatchAudio = personalVoice != null)
             commandRecognizer = runCatching { CommandWindowPcm(context) }
                 .onFailure(::disableLocalRecognizer).getOrNull()
             if (commandRecognizer != null) localStatus = "Local command recognizer ready"
@@ -554,6 +587,7 @@ internal class HandsFreeCommandCapture(
         onClosed = {
             main.post { endWindow() }
             inlineBackAudio.close()
+            runCatching { personalVoice?.close() }
             runCatching { detector?.close() }
             runCatching { commandRecognizer?.close() }
             commandRecognizer = null
@@ -809,7 +843,19 @@ internal class HandsFreeCommandCapture(
                         val phrase = active.lastMatchedText?.takeIf { it.isNotBlank() }
                             ?: VoiceWakeAddress.displayForKeyword(keyword) ?: "Wake phrase"
                         if (VoiceWakeAddress.isBackKeyword(keyword)) beginInlineBack(phrase)
-                        else wake(phrase)
+                        else {
+                            val verifier = personalVoice
+                            if (verifier == null) wake(phrase)
+                            else {
+                                val evidence = verifier.evidence(microphone.signatureRoute, active.lastMatchedAudio)
+                                val group = VoiceWakeAddress.fromKeyword(keyword)?.wakeKeyword
+                                val canonical = VoiceWakeAddress.displayForKeyword(keyword).orEmpty()
+                                personalVoiceStatus = verifier.verify(evidence, group.orEmpty(), canonical)
+                                postIfOpen { onDiagnostics(commandDiagnostics()) }
+                                if (evidence.decisionAccepted) wake(phrase)
+                                // No wake beep for a rejected or untrained voice.
+                            }
+                        }
                     }
                 } else if (commandTurn.cooldownRemaining(now) > 0L) {
                     // Neither the normal wake nor inline Back receives cooldown
@@ -845,7 +891,7 @@ internal class HandsFreeCommandCapture(
     }
 
     private fun commandDiagnostics(): String = "Last wake words: $lastWakePhrase\nWake cue: $wakeCueStatus\n" +
-        "$commandLevelStatus\nLocal words: $localWords\n$localStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
+        "$commandLevelStatus\n$personalVoiceStatus\nLocal words: $localWords\n$localStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
 
 }
 

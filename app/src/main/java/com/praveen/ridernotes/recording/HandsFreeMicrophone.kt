@@ -13,6 +13,7 @@ import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
 import android.os.SystemClock
 import android.os.Build
+import com.praveen.ridernotes.voice.VoiceSignatureRoute
 
 /** Provides idle command audio without storing it. Callbacks run on the reader thread. */
 internal class HandsFreeMicrophone(
@@ -39,6 +40,9 @@ internal class HandsFreeMicrophone(
 
     /** Verified phone input and phone-speaker media evidence, refreshed off main. */
     @Volatile var speakerPlaybackActive: Boolean = false
+        private set
+    // Set only after this capture observes matching routed PCM.
+    @Volatile var signatureRoute: VoiceSignatureRoute? = null
         private set
 
     fun start() {
@@ -160,6 +164,7 @@ internal class HandsFreeMicrophone(
                     readMicrophone(manager, audio, phoneMic, initialInput, effects, speakerFilters)
                 } finally {
                     speakerPlaybackActive = false
+                    signatureRoute = null
                     synchronized(lock) { input = null }
                     recorder?.let { audio ->
                         synchronized(audio) {
@@ -297,6 +302,7 @@ internal class HandsFreeMicrophone(
         while (!closing) {
             val request = routing.current() ?: return
             if (applied !== request) {
+                signatureRoute = null
                 if (useSpeakerFilters(manager) != speakerFilters) return
                 val selected = synchronized(lock) {
                     if (closing || !routing.isCurrent(request)) return@synchronized null
@@ -376,7 +382,13 @@ internal class HandsFreeMicrophone(
             }
             if (!matchesInput || route == null || count <= 0 || !routing.isCurrent(request)) {
                 speakerPlaybackActive = false
+                signatureRoute = null
                 continue
+            }
+            signatureRoute = when {
+                isBluetooth(route) -> VoiceSignatureRoute.HEADSET
+                route.type == AudioDeviceInfo.TYPE_BUILTIN_MIC -> VoiceSignatureRoute.PHONE
+                else -> null
             }
             speakerPlaybackActive = speakerMediaActive && route.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
             if (route.id != lastRouteId) {
