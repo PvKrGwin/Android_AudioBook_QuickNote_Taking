@@ -110,19 +110,42 @@ internal const val VOICE_SIGNATURE_DEFAULT_THRESHOLD = 65
 internal const val VOICE_SIGNATURE_MIN_THRESHOLD = 40
 internal const val VOICE_SIGNATURE_MAX_THRESHOLD = 90
 
+/** Exact returned text, not the expected phrase. Null = unavailable, empty = no speech. */
+internal data class VoiceSignatureObservation(
+    val local: String? = null,
+    val scrib: String? = null,
+    val acoustics: VoiceSignatureAcoustics? = null
+) {
+    fun text(engine: VoiceSignatureTextEngine): String? =
+        if (engine == VoiceSignatureTextEngine.LOCAL) local else scrib
+
+    fun validate() {
+        require(listOfNotNull(local, scrib).all { it.length <= 2048 }) {
+            "Decoder text too long for a short training sample"
+        }
+        acoustics?.validate()
+    }
+}
+
+internal enum class VoiceSignatureTextEngine { LOCAL, SCRIB }
+
 /** Separate draft and saved maps. Clearing a draft is never destructive to the live profile. */
 internal data class VoiceSignatureProfile(
     val saved: Map<String, List<FloatArray>> = emptyMap(),
-    val draft: Map<String, List<FloatArray>> = emptyMap()
+    val draft: Map<String, List<FloatArray>> = emptyMap(),
+    val savedObservations: Map<String, List<VoiceSignatureObservation>> = emptyMap(),
+    val draftObservations: Map<String, List<VoiceSignatureObservation>> = emptyMap()
 ) {
     fun retry(id: String): VoiceSignatureProfile {
         require(VoiceSignatureCatalog.phrases.any { it.id == id })
-        return copy(draft = draft - id)
+        return copy(draft = draft - id, draftObservations = draftObservations - id)
     }
 
-    fun refreshAll(): VoiceSignatureProfile = copy(draft = emptyMap())
+    fun refreshAll(): VoiceSignatureProfile = copy(draft = emptyMap(), draftObservations = emptyMap())
 
-    fun withSample(id: String, embedding: FloatArray): VoiceSignatureProfile {
+    fun withSample(id: String, embedding: FloatArray,
+                   observation: VoiceSignatureObservation = VoiceSignatureObservation()): VoiceSignatureProfile {
+        observation.validate()
         require(VoiceSignatureCatalog.phrases.any { it.id == id })
         val value = requireNotNull(VoiceSignatureMatch.normalized(embedding)) { "Invalid voice embedding" }
         val previous = draft[id].orEmpty()
@@ -143,13 +166,18 @@ internal data class VoiceSignatureProfile(
                 VoiceSignatureMatch.medianScore(next[i], others)?.let { it >= .40 } == true
             }) { "Phrase samples are inconsistent; Retry this word in a quiet place" }
         }
-        return copy(draft = draft + (id to next))
+        val priorObservations = draftObservations[id] ?: List(previous.size) { VoiceSignatureObservation() }
+        require(priorObservations.size == previous.size)
+        return copy(draft = draft + (id to next),
+            draftObservations = draftObservations + (id to (priorObservations + observation)))
     }
 
     fun saveCompleted(): VoiceSignatureProfile {
         val complete = draft.filterValues { it.size == VOICE_SIGNATURE_SAMPLES }
         // Partial retraining cannot erase any earlier saved phrase.
-        return copy(saved = saved + complete)
+        val replacement = draftObservations.filterKeys { it in complete }
+        return copy(saved = saved + complete,
+            savedObservations = (savedObservations - complete.keys) + replacement)
     }
 
     fun hasSavedWake(): Boolean = VoiceSignatureCatalog.phrases.any {
@@ -189,9 +217,11 @@ internal object VoiceSignatureMatch {
         group: String,
         transcript: String,
         embedding: FloatArray?,
-        thresholdPercent: Int
+        thresholdPercent: Int,
+        candidateIds: Set<String>? = null
     ): Decision {
-        val candidates = VoiceSignatureCatalog.candidates(group, transcript)
+        val candidates = if (candidateIds == null) VoiceSignatureCatalog.candidates(group, transcript)
+            else VoiceSignatureCatalog.phrases.filter { it.group == group && it.id in candidateIds }
         if (embedding == null) return Decision(false, null, null, "Insufficient or invalid voice evidence")
         val scores = candidates.mapNotNull { phrase ->
             val samples = profile.saved[phrase.id] ?: return@mapNotNull null

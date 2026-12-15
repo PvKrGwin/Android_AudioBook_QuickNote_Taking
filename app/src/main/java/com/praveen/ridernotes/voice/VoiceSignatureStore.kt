@@ -92,6 +92,10 @@ internal object VoiceSignatureProfileCodec {
             output.writeUTF(VOICE_SIGNATURE_MODEL_ID)
             output.writeMap(profile.saved, true)
             output.writeMap(profile.draft, false)
+            // Append a versioned extension; older encrypted profiles still decode.
+            output.writeUTF(OBSERVATION_FORMAT)
+            output.writeObservations(profile.savedObservations, profile.saved)
+            output.writeObservations(profile.draftObservations, profile.draft)
         }
         buffer.toByteArray()
     }
@@ -100,9 +104,81 @@ internal object VoiceSignatureProfileCodec {
         require(input.readUTF() == VOICE_SIGNATURE_MODEL_ID) { "Different voice model; re-enrollment required" }
         val saved = input.readMap(true)
         val draft = input.readMap(false)
+        if (input.available() == 0) return@use VoiceSignatureProfile(saved, draft)
+        require(input.readUTF() == OBSERVATION_FORMAT) { "Unexpected profile data" }
+        val savedObs = input.readObservations(saved)
+        val draftObs = input.readObservations(draft)
         require(input.read() == -1) { "Unexpected profile data" }
-        VoiceSignatureProfile(saved, draft)
+        VoiceSignatureProfile(saved, draft, savedObs, draftObs)
     }
+
+    private const val OBSERVATION_FORMAT = "voice-observations-v1"
+
+    private fun DataOutputStream.writeObservations(
+        map: Map<String, List<VoiceSignatureObservation>>,
+        vectors: Map<String, List<FloatArray>>
+    ) {
+        require(map.size <= vectors.size)
+        writeInt(map.size)
+        map.forEach { (id, rows) ->
+            require(rows.size == vectors[id]?.size)
+            writeUTF(id)
+            writeInt(rows.size)
+            rows.forEach { row ->
+                row.validate()
+                writeNullableText(row.local)
+                writeNullableText(row.scrib)
+                val a = row.acoustics
+                writeBoolean(a != null)
+                if (a != null) {
+                    writeDouble(a.durationMs)
+                    writeDouble(a.rmsDbfs)
+                    writeDouble(a.peakDbfs)
+                    writeDouble(a.voicedFraction)
+                    writeBoolean(a.pitchHz != null)
+                    a.pitchHz?.forEach { writeDouble(it) }
+                    writeDouble(a.centroidHz)
+                    writeDouble(a.rolloffHz)
+                    a.bandFractions.forEach { writeDouble(it) }
+                }
+            }
+        }
+    }
+
+    private fun DataInputStream.readObservations(vectors: Map<String, List<FloatArray>>):
+        Map<String, List<VoiceSignatureObservation>> {
+        val size = readInt()
+        require(size in 0..vectors.size)
+        val map = linkedMapOf<String, List<VoiceSignatureObservation>>()
+        repeat(size) {
+            val id = readUTF()
+            require(id !in map && id in vectors)
+            val count = readInt()
+            require(count == vectors[id]?.size)
+            map[id] = List(count) {
+                val local = readNullableText()
+                val scrib = readNullableText()
+                val acoustics = if (!readBoolean()) null else {
+                    val duration = readDouble()
+                    val rms = readDouble()
+                    val peak = readDouble()
+                    val voiced = readDouble()
+                    val pitch = if (readBoolean()) List(3) { readDouble() } else null
+                    VoiceSignatureAcoustics(duration, rms, peak, voiced, pitch,
+                        readDouble(), readDouble(), List(6) { readDouble() })
+                }
+                VoiceSignatureObservation(local, scrib, acoustics).also { it.validate() }
+            }
+        }
+        return map
+    }
+
+    private fun DataOutputStream.writeNullableText(text: String?) {
+        writeBoolean(text != null)
+        if (text != null) writeUTF(text)
+    }
+
+    private fun DataInputStream.readNullableText(): String? = if (readBoolean()) readUTF() else null
 
     private fun DataOutputStream.writeMap(map: Map<String, List<FloatArray>>, complete: Boolean) {
         require(map.size <= VoiceSignatureCatalog.phrases.size)
