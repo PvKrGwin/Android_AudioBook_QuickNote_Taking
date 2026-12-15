@@ -1,0 +1,208 @@
+package com.praveen.ridernotes.voice
+
+import java.util.Locale
+import kotlin.math.sqrt
+
+internal enum class VoiceSignatureRoute(val displayName: String) {
+    PHONE("Phone microphone"), HEADSET("Bluetooth earphone microphone")
+}
+
+internal data class VoiceSignaturePhrase(val spoken: String, val group: String) {
+    val id: String get() = VoiceSignatureCatalog.normalize(spoken)
+}
+
+/**
+ * Each intended spoken form has its own enrollment row. ASR misrecognitions
+ * (e.g. "clay" for Play) remain aliases in the existing command parser, not
+ * additional words that the user is asked to pronounce.
+ */
+internal object VoiceSignatureCatalog {
+    private val numbers = linkedMapOf(10 to "ten", 20 to "twenty", 30 to "thirty",
+        40 to "forty", 50 to "fifty", 60 to "sixty")
+
+    fun normalize(text: String): String {
+        var normalized = text.lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\s]+"), " ").trim()
+        for ((n, word) in numbers) normalized = normalized.replace(Regex("\\b$n\\b"), word)
+        return normalized
+    }
+
+    val phrases: List<VoiceSignaturePhrase> = buildList {
+        fun addGroup(group: String, vararg words: String) =
+            words.forEach { add(VoiceSignaturePhrase(it, group)) }
+        for (address in VoiceWakeAddress.entries) {
+            addGroup(address.wakeKeyword, address.displayName)
+        }
+        addGroup("play", "Play", "Resume", "Resume playback", "Start", "Continue")
+        addGroup("pause", "Pause", "Pause playback", "Wait")
+        addGroup("record", "Record", "Record a note", "Record note", "Take notes")
+        addGroup("standalone", "Record a standalone note", "Record a stand alone note")
+        addGroup("stop", "Stop", "End", "Stop recording", "End recording")
+        addGroup("exit", "Exit")
+        addGroup("volume_up", "Volume up", "Sound up")
+        addGroup("volume_down", "Volume down", "Sound down")
+        addGroup("rewind_request", "Back", "Rewind")
+        for ((n, word) in numbers) {
+            addGroup("amount_$n", word.replaceFirstChar { it.uppercase() })
+            addGroup("rewind_$n", "Back $word", "Rewind $word", "Back $word seconds", "Rewind $word seconds")
+        }
+        addGroup("yes", "Yes", "Yes please", "Yes continue", "Yes continue recording")
+        addGroup("no", "No", "No thanks", "No thank you")
+        for (address in VoiceWakeAddress.entries) {
+            val name = address.displayName.removeSuffix(" Notes")
+            addGroup("rewind_request", "$name Back")
+            addGroup("stop", "${address.displayName} Stop", "${address.displayName} End")
+            addGroup("exit", "${address.displayName} Exit")
+        }
+    }.distinctBy { it.id }
+
+    private val byId = phrases.associateBy { it.id }
+    fun find(text: String): VoiceSignaturePhrase? = byId[normalize(text)]
+
+    fun commandGroup(command: VoiceCommand, amountOnly: Boolean = false): String = when (command) {
+        VoiceCommand.Play -> "play"
+        VoiceCommand.Pause -> "pause"
+        VoiceCommand.Record -> "record"
+        VoiceCommand.RecordStandalone -> "standalone"
+        VoiceCommand.Stop -> "stop"
+        VoiceCommand.ExitHandsFree -> "exit"
+        VoiceCommand.VolumeUp -> "volume_up"
+        VoiceCommand.VolumeDown -> "volume_down"
+        VoiceCommand.RequestRewindDuration -> "rewind_request"
+        is VoiceCommand.Rewind -> if (amountOnly) "amount_${command.seconds}" else "rewind_${command.seconds}"
+    }
+
+    fun wakeGroup(text: String): String? {
+        val words = normalize(text)
+        return VoiceWakeAddress.entries.firstOrNull { address ->
+            address.spokenNames.any { name ->
+                VoiceWakeAddress.noteVariants.any { suffix -> words == normalize("$name $suffix") }
+            }
+        }?.wakeKeyword
+    }
+
+    /** Reject a known different phrase even if it executes the same action. */
+    fun transcriptMatches(phrase: VoiceSignaturePhrase, text: String): Boolean {
+        val exact = find(text)
+        if (exact != null) return exact.id == phrase.id
+        val words = normalize(text)
+        if (words.isBlank()) return false
+        if (phrase.group.endsWith("_wake")) return wakeGroup(words) == phrase.group
+        if (phrase.group == "yes" || phrase.group == "no") return false
+        val amount = phrase.group.startsWith("amount_")
+        val command = if (amount) VoiceCommand.parseRewindDuration(text) else VoiceCommand.parseAfterWake(text)
+        return command != null && commandGroup(command, amount) == phrase.group
+    }
+
+    /**
+     * Exact decoded phrases match only their own references. A parser-supported
+     * transcription alias may use the same action group; never another action.
+     */
+    fun candidates(group: String, text: String): List<VoiceSignaturePhrase> {
+        val exact = find(text)
+        if (exact != null && exact.group == group) return listOf(exact)
+        if (exact != null) return emptyList()
+        return phrases.filter { it.group == group }
+    }
+}
+
+internal const val VOICE_SIGNATURE_SAMPLES = 5
+internal const val VOICE_SIGNATURE_DEFAULT_THRESHOLD = 65
+internal const val VOICE_SIGNATURE_MIN_THRESHOLD = 40
+internal const val VOICE_SIGNATURE_MAX_THRESHOLD = 90
+
+/** Separate draft and saved maps. Clearing a draft is never destructive to the live profile. */
+internal data class VoiceSignatureProfile(
+    val saved: Map<String, List<FloatArray>> = emptyMap(),
+    val draft: Map<String, List<FloatArray>> = emptyMap()
+) {
+    fun retry(id: String): VoiceSignatureProfile {
+        require(VoiceSignatureCatalog.phrases.any { it.id == id })
+        return copy(draft = draft - id)
+    }
+
+    fun refreshAll(): VoiceSignatureProfile = copy(draft = emptyMap())
+
+    fun withSample(id: String, embedding: FloatArray): VoiceSignatureProfile {
+        require(VoiceSignatureCatalog.phrases.any { it.id == id })
+        val value = requireNotNull(VoiceSignatureMatch.normalized(embedding)) { "Invalid voice embedding" }
+        val previous = draft[id].orEmpty()
+        require(previous.size < VOICE_SIGNATURE_SAMPLES) { "Phrase already has five samples; use Retry first" }
+        require(previous.all { it.size == value.size }) { "Voice model changed; refresh enrollment" }
+        // Avoid accepting one very dissimilar utterance into a phrase. These
+        // thresholds are conservative initial engineering values, not FAR data.
+        if (previous.isNotEmpty()) {
+            val scores = previous.map { VoiceSignatureMatch.cosine(it, value) }.sorted()
+            require(scores[scores.size / 2] >= .40) { "Voice sample inconsistent with this phrase; try again" }
+        }
+        val next = previous + listOf(value)
+        if (next.size == VOICE_SIGNATURE_SAMPLES) {
+            // Each sample must match the other four, not itself. Do not mark
+            // enrollment complete based only on a good self-comparison.
+            require(next.indices.all { i ->
+                val others = next.filterIndexed { j, _ -> j != i }
+                VoiceSignatureMatch.medianScore(next[i], others)?.let { it >= .40 } == true
+            }) { "Phrase samples are inconsistent; Retry this word in a quiet place" }
+        }
+        return copy(draft = draft + (id to next))
+    }
+
+    fun saveCompleted(): VoiceSignatureProfile {
+        val complete = draft.filterValues { it.size == VOICE_SIGNATURE_SAMPLES }
+        // Partial retraining cannot erase any earlier saved phrase.
+        return copy(saved = saved + complete)
+    }
+
+    fun hasSavedWake(): Boolean = VoiceSignatureCatalog.phrases.any {
+        it.group.endsWith("_wake") && saved[it.id]?.size == VOICE_SIGNATURE_SAMPLES
+    }
+
+    fun completedDraftCount(): Int = draft.count { it.value.size == VOICE_SIGNATURE_SAMPLES }
+}
+
+internal object VoiceSignatureMatch {
+    fun normalized(vector: FloatArray): FloatArray? {
+        if (vector.isEmpty() || vector.size > 1024 || vector.any { !it.isFinite() }) return null
+        val norm = sqrt(vector.sumOf { it.toDouble() * it })
+        if (!norm.isFinite() || norm <= 1e-8) return null
+        return FloatArray(vector.size) { (vector[it] / norm).toFloat() }
+    }
+
+    fun cosine(a: FloatArray, b: FloatArray): Double {
+        if (a.size != b.size) return -1.0
+        val x = normalized(a) ?: return -1.0
+        val y = normalized(b) ?: return -1.0
+        return x.indices.sumOf { x[it].toDouble() * y[it] }.coerceIn(-1.0, 1.0)
+    }
+
+    fun medianScore(candidate: FloatArray, references: List<FloatArray>): Double? {
+        if (references.isEmpty() || normalized(candidate) == null ||
+            references.any { it.size != candidate.size || normalized(it) == null }) return null
+        val scores = references.map { cosine(candidate, it) }.sorted()
+        return if (scores.size % 2 == 1) scores[scores.size / 2]
+            else (scores[scores.size / 2 - 1] + scores[scores.size / 2]) / 2
+    }
+
+    data class Decision(val accepted: Boolean, val score: Double?, val phrase: String?, val detail: String)
+
+    fun verify(
+        profile: VoiceSignatureProfile,
+        group: String,
+        transcript: String,
+        embedding: FloatArray?,
+        thresholdPercent: Int
+    ): Decision {
+        val candidates = VoiceSignatureCatalog.candidates(group, transcript)
+        if (embedding == null) return Decision(false, null, null, "Insufficient or invalid voice evidence")
+        val scores = candidates.mapNotNull { phrase ->
+            val samples = profile.saved[phrase.id] ?: return@mapNotNull null
+            if (samples.size != VOICE_SIGNATURE_SAMPLES) return@mapNotNull null
+            medianScore(embedding, samples)?.let { phrase.spoken to it }
+        }
+        val best = scores.maxByOrNull { it.second }
+            ?: return Decision(false, null, null, "No saved enrollment for this phrase")
+        val threshold = thresholdPercent.coerceIn(VOICE_SIGNATURE_MIN_THRESHOLD, VOICE_SIGNATURE_MAX_THRESHOLD) / 100.0
+        val accepted = best.second >= threshold
+        return Decision(accepted, best.second, best.first,
+            if (accepted) "Personal voice matched" else "Personal voice did not match")
+    }
+}

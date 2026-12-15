@@ -80,6 +80,22 @@ abstract class PrepareRecordingVadAssets : DefaultTask() {
     }
 }
 
+abstract class PreparePersonalVoiceAssets : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val model: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun prepare() {
+        val destination = assets.get().asFile.resolve("voice-signature/campplus.onnx")
+        destination.parentFile.mkdirs()
+        model.get().asFile.copyTo(destination, overwrite = true)
+    }
+}
+
 abstract class ExtractKeywordAssets : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
@@ -539,6 +555,19 @@ val prepareRecordingVadAssets = tasks.register<PrepareRecordingVadAssets>("prepa
     assets.set(layout.buildDirectory.dir("generated/recording-vad-assets"))
 }
 
+// Pinned offline CAM++ speaker embedding model. No enrollment audio is sent to its publisher.
+val fetchPersonalVoiceModel = tasks.register<FetchKeywordArchive>("fetchPersonalVoiceModel") {
+    val name = "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
+    downloadUrl.set("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/$name")
+    sha256.set("98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5")
+    archive.set(layout.buildDirectory.file("voice-signature/$name"))
+}
+
+val preparePersonalVoiceAssets = tasks.register<PreparePersonalVoiceAssets>("preparePersonalVoiceAssets") {
+    model.set(fetchPersonalVoiceModel.flatMap { it.archive })
+    assets.set(layout.buildDirectory.dir("generated/personal-voice-assets"))
+}
+
 android {
     namespace = "com.praveen.ridernotes"
     compileSdk = 37
@@ -594,6 +623,7 @@ android {
 androidComponents.onVariants { variant ->
     variant.sources.assets?.addGeneratedSourceDirectory(extractKeywordAssets, ExtractKeywordAssets::assets)
     variant.sources.assets?.addGeneratedSourceDirectory(prepareRecordingVadAssets, PrepareRecordingVadAssets::assets)
+    variant.sources.assets?.addGeneratedSourceDirectory(preparePersonalVoiceAssets, PreparePersonalVoiceAssets::assets)
 }
 
 dependencies {
