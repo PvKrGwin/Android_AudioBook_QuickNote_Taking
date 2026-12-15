@@ -1,0 +1,35 @@
+package com.praveen.ridernotes.recording
+
+/**
+ * Evidence from one started wake player. A timer alone, start() returning, or
+ * an old completion is not sufficient to admit a command.
+ */
+internal class WakeCuePlaybackProof(
+    private val durationMs: Long,
+    private val startedAtMs: Long,
+    private val expectedRouteId: Int?,
+    private val requireRoute: Boolean,
+    private val routeEpoch: Long
+) {
+    private var outputId: Int? = null
+    private var progressed = false
+    private var invalid = false
+
+    fun observe(positionMs: Long, routedId: Int?, epoch: Long): Boolean {
+        if (epoch != routeEpoch) invalid = true
+        if (routedId != null) {
+            if (expectedRouteId != null && expectedRouteId != routedId) invalid = true
+            if (outputId != null && outputId != routedId) invalid = true
+            outputId = routedId
+        }
+        if (positionMs >= 250L) progressed = true
+        return !invalid
+    }
+
+    fun completed(nowMs: Long, epoch: Long): Boolean =
+        !invalid && epoch == routeEpoch && durationMs in 1_950L..2_050L &&
+            nowMs >= startedAtMs && nowMs - startedAtMs >= durationMs - 80L &&
+            progressed && (!requireRoute || outputId != null)
+
+    fun sameRouteEpoch(epoch: Long): Boolean = !invalid && epoch == routeEpoch
+}

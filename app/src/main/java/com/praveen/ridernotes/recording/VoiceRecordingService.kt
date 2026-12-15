@@ -890,7 +890,6 @@ class VoiceRecordingService : Service() {
             this,
             preferBluetoothWake = isPocketBluetoothListening(),
             onInternalAudioChanged = internalAudioObserver(),
-            onMusicTone = { duration -> handsFreeAudioMonitor?.beginMusicTone(duration) },
             onResult = { result, lease ->
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L &&
                     ControlOwnership.isCurrent(lease) && canHandleHandsFreeCommand()) {
@@ -1626,7 +1625,14 @@ class VoiceRecordingService : Service() {
                                             HandsFreeSession.recordWakePhrase(event.words)
                                             HandsFreeSession.updateMessage("Wake detected during recording · playing acknowledgement")
                                             updateNotification("Recording · wake detected, playing acknowledgement")
-                                            recordingWakeCue.play(event.generation, ::currentCue) { tailMs, details ->
+                                            recordingWakeCue.play(event.generation, ::currentCue, onFailure = { details ->
+                                                if (currentCue() && detector.rejectWakeCue(event.generation)) {
+                                                    localStatus.set("Wake acknowledgement unavailable · no command window opened\n$details")
+                                                    HandsFreeSession.updateMessage("Wake beep unavailable · recording continues; say your wake phrase again.")
+                                                    updateNotification(VOICE_RECORDING_NOTIFICATION)
+                                                    publishStopDiagnostics()
+                                                }
+                                            }) { tailMs, details ->
                                                 if (currentCue() && detector.finishWakeCue(event.generation, tailMs)) {
                                                     localStatus.set("Recording · say Stop, End, Pause, Play or Back within 15 seconds\n$details")
                                                     HandsFreeSession.updateMessage("Recording · say Stop, End, Pause, Play or Back; no wake phrase needed.")

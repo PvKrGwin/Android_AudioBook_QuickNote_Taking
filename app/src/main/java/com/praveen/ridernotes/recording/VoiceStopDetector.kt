@@ -253,6 +253,13 @@ internal class VoiceStopDetector(
     }
 
     @Synchronized
+    fun rejectWakeCue(generation: Long): Boolean {
+        if (closed || !gate.rejectWakeCue(generation, SystemClock.elapsedRealtime())) return false
+        resetPending = true
+        return true
+    }
+
+    @Synchronized
     fun isCurrentSuspensionCue(generation: Long): Boolean = !closed && gate.isCurrentSuspensionCue(generation)
 
     @Synchronized

@@ -78,7 +78,8 @@ internal class RecordingStopCommandGate {
             return Event.Expired(generation)
         }
         val commandExpired = phase == Phase.COMMAND_WINDOW && nowMs >= expiresAtMs
-        val cueExpired = phase == Phase.CUE_PLAYING && nowMs - cueAtMs >= MAX_CUE_HOLD_MS
+        val cueHoldMs = if (awaitingRewindDuration) MAX_CUE_HOLD_MS else MAX_WAKE_CUE_HOLD_MS
+        val cueExpired = phase == Phase.CUE_PLAYING && nowMs - cueAtMs >= cueHoldMs
         val suspensionExpired = (phase == Phase.SUSPENSION_CUE || phase == Phase.CONTINUED_CUE) && nowMs - suspensionAtMs >= MAX_CUE_HOLD_MS
         if (!commandExpired && !cueExpired && !suspensionExpired) return null
         val defaultRewind = commandExpired && awaitingRewindDuration && !rewindResponseHeard
@@ -260,6 +261,16 @@ internal class RecordingStopCommandGate {
         return true
     }
 
+    /** Playback failure cannot create a bare-command window or end the note. */
+    fun rejectWakeCue(expectedGeneration: Long, nowMs: Long): Boolean {
+        if (!isCurrentCue(expectedGeneration) || awaitingRewindDuration) return false
+        generation++
+        phase = Phase.WAITING_WAKE
+        quietSamples = 0
+        wakeAfterMs = nowMs + WATCHDOG_CUE_TAIL_MS
+        return true
+    }
+
     fun isCurrentSuspensionCue(expectedGeneration: Long): Boolean =
         generation == expectedGeneration && phase == Phase.SUSPENSION_CUE
 
@@ -282,6 +293,8 @@ internal class RecordingStopCommandGate {
         const val CUE_QUIET_SAMPLES = 8_000 // 500 ms at 16 kHz, after local decoding.
         const val MAX_INLINE_WAIT_MS = 2_000L
         const val MAX_CUE_HOLD_MS = 5_000L
+        // Two bounded wake-player attempts, including cold preparation and output tail.
+        const val MAX_WAKE_CUE_HOLD_MS = 15_000L
         const val MAX_CONTINUATION_CUE_HOLD_MS = 12_000L
         const val COMMAND_WINDOW_MS = 15_000L
         const val WATCHDOG_CUE_TAIL_MS = 350L

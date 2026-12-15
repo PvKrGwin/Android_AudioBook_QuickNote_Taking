@@ -18,6 +18,7 @@ internal class RecordingWakeAcknowledgement(
     private val route = VoiceCueAudioRoute(context)
     private val prompt = RecordingAnnouncement(context, commandCue = true, audioUsage = route::usage,
         onInternalAudioChanged = onInternalAudioChanged)
+    private val requiredWake = RequiredWakeAcknowledgement(context, onInternalAudioChanged)
     private val completion = WakeCueGate()
     private var watchdog: Runnable? = null
     private var tone: ToneGenerator? = null
@@ -28,11 +29,21 @@ internal class RecordingWakeAcknowledgement(
     fun play(
         generation: Long,
         isCurrent: () -> Boolean,
+        onFailure: (diagnostic: String) -> Unit,
         onReady: (tailMs: Long, diagnostic: String) -> Unit
-    ) = playCue(
-        generation, R.raw.cue_hands_free_wake_beep, 1_200L,
-        "Recording wake cue", ToneGenerator.TONE_PROP_ACK, isCurrent, onReady
-    )
+    ) {
+        cancel()
+        val sequence = cueSequence
+        requiredWake.play(
+            isCurrent = { cueSequence == sequence && isCurrent() },
+            onResult = { played, details ->
+                if (cueSequence == sequence && isCurrent()) {
+                    if (played) onReady(0L, "Recording wake $generation · $details")
+                    else onFailure(details)
+                }
+            }
+        )
+    }
 
     fun playRewindAmount(
         generation: Long,
@@ -145,6 +156,7 @@ internal class RecordingWakeAcknowledgement(
 
     fun cancel() {
         cueSequence++
+        requiredWake.cancel()
         completion.cancel()
         watchdog?.let(main::removeCallbacks)
         watchdog = null
