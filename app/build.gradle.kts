@@ -552,7 +552,7 @@ android {
         minSdk = 28
         targetSdk = 37
         versionCode = 5
-        versionName = "0.2.1-milestone17.1-bt-guard2"
+        versionName = "0.2.1-milestone17.1-bt-guard3"
         ndk {
             abiFilters.addAll(supportedVoiceAbis)
         }

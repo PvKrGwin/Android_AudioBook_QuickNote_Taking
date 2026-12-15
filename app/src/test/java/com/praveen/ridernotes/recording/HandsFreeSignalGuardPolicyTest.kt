@@ -23,8 +23,8 @@ class HandsFreeSignalGuardPolicyTest {
     ) = policy.observe(enabled, routeKnown, bluetooth, address, controller, dbm, raw, at, now, continuityEpoch)
 
     private fun rawWeak(start: Long = 0L, address: String = headset) {
-        for (second in 0..5) assertFalse(sample(start + second * 1_000L, address = address).suspended)
-        assertTrue(sample(start + 6_000L, address = address).suspended)
+        for (second in 0..6) assertFalse(sample(start + second * 1_000L, address = address).suspended)
+        assertTrue(sample(start + 6_001L, address = address).suspended)
     }
 
     private fun leWeak(start: Long = 0L, address: String = headset) {
@@ -38,11 +38,11 @@ class HandsFreeSignalGuardPolicyTest {
             assertFalse(missing.suspended)
             assertTrue(missing.awaitingReading)
         }
-        for (second in 7..12) {
+        for (second in 7..13) {
             assertFalse(sample(second * 1_000L, raw = -20, dbm = -40).suspended)
         }
         // Raw evidence confirms weakness despite an irrelevant strong LE value.
-        assertTrue(sample(13_000, raw = -20, dbm = -40).suspended)
+        assertTrue(sample(14_000, raw = -20, dbm = -40).suspended)
     }
 
     @Test fun leSourceUsesOnlyDbmAndNeverFallsBackToRawValues() {
@@ -86,10 +86,10 @@ class HandsFreeSignalGuardPolicyTest {
             address = second, routeKnown = false, bluetooth = false)
         assertTrue(unknown.suspended)
         assertTrue(unknown.awaitingReading)
-        assertTrue(sample(8_000, raw = -5).suspended)
-        assertTrue(sample(9_000, raw = -5).suspended)
-        assertTrue(sample(10_000, raw = -5).suspended)
-        assertFalse(sample(11_000, raw = -5).suspended)
+        assertTrue(sample(8_000, raw = -4).suspended)
+        assertTrue(sample(9_000, raw = -4).suspended)
+        assertTrue(sample(10_000, raw = -4).suspended)
+        assertFalse(sample(11_000, raw = -4).suspended)
     }
 
     @Test fun unknownRouteCannotSwitchAwayFromAConfirmedLeSuspension() {
@@ -107,10 +107,10 @@ class HandsFreeSignalGuardPolicyTest {
         val rawMissing = sample(7_000, raw = null, dbm = -40)
         assertTrue(rawMissing.suspended)
         assertTrue(rawMissing.awaitingReading)
-        assertTrue(sample(8_000, raw = -5).suspended)
-        assertTrue(sample(9_000, raw = -5).suspended)
-        assertTrue(sample(10_000, raw = -5).suspended)
-        assertFalse(sample(11_000, raw = -5).suspended)
+        assertTrue(sample(8_000, raw = -4).suspended)
+        assertTrue(sample(9_000, raw = -4).suspended)
+        assertTrue(sample(10_000, raw = -4).suspended)
+        assertFalse(sample(11_000, raw = -4).suspended)
         leWeak(start = 12_000)
         val leMissing = sample(18_000, raw = 0, dbm = null, controller = false)
         assertTrue(leMissing.suspended)
@@ -128,10 +128,10 @@ class HandsFreeSignalGuardPolicyTest {
             assertTrue(state.suspended)
             assertTrue(state.awaitingReading)
         }
-        assertTrue(sample(13_000, raw = -5).suspended)
-        assertTrue(sample(14_000, raw = -5).suspended)
-        assertTrue(sample(15_000, raw = -5).suspended)
-        assertFalse(sample(16_000, raw = -5).suspended)
+        assertTrue(sample(13_000, raw = -4).suspended)
+        assertTrue(sample(14_000, raw = -4).suspended)
+        assertTrue(sample(15_000, raw = -4).suspended)
+        assertFalse(sample(16_000, raw = -4).suspended)
     }
 
     @Test fun redactedIdentityBreaksAnUnfinishedRawConfirmation() {
@@ -139,8 +139,8 @@ class HandsFreeSignalGuardPolicyTest {
         val unknown = sample(5_000, address = "02:00:00:00:00:00")
         assertFalse(unknown.suspended)
         assertTrue(unknown.awaitingReading)
-        for (second in 6..11) assertFalse(sample(second * 1_000L).suspended)
-        assertTrue(sample(12_000).suspended)
+        for (second in 6..12) assertFalse(sample(second * 1_000L).suspended)
+        assertTrue(sample(13_000).suspended)
     }
 
     @Test fun confirmedNewIdentityCanResetEvenBeforeItsFirstMeasurement() {
@@ -156,11 +156,11 @@ class HandsFreeSignalGuardPolicyTest {
     }
 
     @Test fun addressCaseAndSurroundingSpacesDoNotInventAnotherHeadset() {
-        for (second in 0..5) {
+        for (second in 0..6) {
             val spelling = if (second % 2 == 0) headset else " ${headset.lowercase()} "
             assertFalse(sample(second * 1_000L, address = spelling).suspended)
         }
-        assertTrue(sample(6_000, address = headset.lowercase()).suspended)
+        assertTrue(sample(6_001, address = headset.lowercase()).suspended)
         assertTrue(sample(7_000, raw = -8, address = " $headset ").suspended)
     }
 
@@ -195,20 +195,20 @@ class HandsFreeSignalGuardPolicyTest {
         }
         // Unknown and return events occurred on the worker, but the unknown publication
         // was superseded before main received it. The fresh sample still carries the gap.
-        for (second in 5..10) {
+        for (second in 5..11) {
             assertFalse(sample(second * 1_000L, continuityEpoch = 3L).suspended)
         }
-        assertTrue(sample(11_000, continuityEpoch = 3L).suspended)
+        assertTrue(sample(12_000, continuityEpoch = 3L).suspended)
     }
 
     @Test fun unseenRouteGapRestartsRawRecoveryWithoutClearingItsWeakLatch() {
         rawWeak()
-        assertTrue(sample(7_000, raw = -5).suspended)
-        assertTrue(sample(8_000, raw = -5).suspended)
-        assertTrue(sample(9_000, raw = -5, continuityEpoch = 2L).suspended)
-        assertTrue(sample(10_000, raw = -5, continuityEpoch = 2L).suspended)
-        assertTrue(sample(11_000, raw = -5, continuityEpoch = 2L).suspended)
-        assertFalse(sample(12_000, raw = -5, continuityEpoch = 2L).suspended)
+        assertTrue(sample(7_000, raw = -4).suspended)
+        assertTrue(sample(8_000, raw = -4).suspended)
+        assertTrue(sample(9_000, raw = -4, continuityEpoch = 2L).suspended)
+        assertTrue(sample(10_000, raw = -4, continuityEpoch = 2L).suspended)
+        assertTrue(sample(11_000, raw = -4, continuityEpoch = 2L).suspended)
+        assertFalse(sample(12_000, raw = -4, continuityEpoch = 2L).suspended)
     }
 
     @Test fun unseenRouteGapBreaksLeWeakConfirmationForTheSameHeadset() {

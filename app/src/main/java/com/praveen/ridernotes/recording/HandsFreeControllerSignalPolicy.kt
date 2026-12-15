@@ -59,7 +59,7 @@ internal class HandsFreeControllerSignalPolicy {
         lastSampleAt = sampleAt
 
         val level = checkNotNull(rawRssi)
-        val qualifies = if (weak) level >= RECOVER_RAW_THRESHOLD else level < WEAK_RAW_THRESHOLD
+        val qualifies = if (weak) level > RECOVER_RAW_THRESHOLD else level < WEAK_RAW_THRESHOLD
         if (!qualifies) {
             // The deadband holds the confirmed state, but breaks a candidate run.
             candidateSince = null
@@ -96,9 +96,9 @@ internal class HandsFreeControllerSignalPolicy {
     }
 
     companion object {
-        // Both the away threshold and its elapsed duration are deliberately strict.
-        const val WEAK_RAW_THRESHOLD = -10
-        const val WEAK_DURATION_MS = 5_000L
+        // Both signal comparisons and the away duration are deliberately strict.
+        const val WEAK_RAW_THRESHOLD = -16
+        const val WEAK_DURATION_MS = 6_000L
         const val RECOVER_RAW_THRESHOLD = -5
         const val RECOVER_DURATION_MS = 3_000L
         const val MAX_SAMPLE_AGE_MS = 2_500L

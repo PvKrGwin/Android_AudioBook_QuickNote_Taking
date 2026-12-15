@@ -191,7 +191,7 @@ internal fun HandsFreeListeningSettings(
                         WakeListeningPreferences.write(context, options)
                     }
                 }
-                Text("Bluetooth headphones on Android 13+: pauses listening below ${HandsFreeControllerSignalPolicy.WEAK_RAW_THRESHOLD} for more than ${HandsFreeControllerSignalPolicy.WEAK_DURATION_MS / 1_000} seconds; resumes at ${HandsFreeControllerSignalPolicy.RECOVER_RAW_THRESHOLD} or above for ${HandsFreeControllerSignalPolicy.RECOVER_DURATION_MS / 1_000} seconds. Applies automatically to the selected Classic Bluetooth headphones. Media pauses briefly for announcements, then resumes.",
+                Text("Bluetooth headphones on Android 13+: pauses listening below ${HandsFreeControllerSignalPolicy.WEAK_RAW_THRESHOLD} for more than ${HandsFreeControllerSignalPolicy.WEAK_DURATION_MS / 1_000} seconds; resumes above ${HandsFreeControllerSignalPolicy.RECOVER_RAW_THRESHOLD} for ${HandsFreeControllerSignalPolicy.RECOVER_DURATION_MS / 1_000} seconds. Applies automatically to the selected Classic Bluetooth headphones. Media pauses briefly for announcements, then resumes.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("Signal readings are checked only while hands-free is active and Bluetooth audio is connected. Returning from a temporary signal suspension is part of the same hands-free session.",
                     style = MaterialTheme.typography.bodySmall)

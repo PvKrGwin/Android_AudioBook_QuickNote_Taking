@@ -7,58 +7,70 @@ import org.junit.Test
 class HandsFreeControllerSignalPolicyTest {
     private val policy = HandsFreeControllerSignalPolicy()
 
-    @Test fun weakRequiresMoreThanFiveSecondsOfDistinctMeasurementTime() {
-        for (at in 0L..5_000L step 1_000L) {
-            assertFalse(sample(-11, at, now = at + 2_000L).suspended)
+    @Test fun weakRequiresMoreThanSixSecondsOfDistinctMeasurementTime() {
+        for (at in 0L..6_000L step 1_000L) {
+            assertFalse(sample(-17, at, now = at + 2_000L).suspended)
         }
-        assertTrue(sample(-11, 5_001, now = 7_001).suspended)
+        assertTrue(sample(-17, 6_001, now = 8_001).suspended)
     }
 
-    @Test fun fiveQuickSamplesAreNotFiveSeconds() {
+    @Test fun exactMinusSixteenAndOldThresholdNeverSuspend() {
+        for (at in 0L..10_000L step 1_000L) assertFalse(sample(-16, at).suspended)
+        for (at in 11_000L..20_000L step 1_000L) assertFalse(sample(-11, at).suspended)
+    }
+
+    @Test fun exactMinusFiveNeverRecovers() {
+        confirmWeak()
+        for (at in 7_000L..13_000L step 1_000L) assertTrue(sample(-5, at).suspended)
+        for (at in 14_000L..16_000L step 1_000L) assertTrue(sample(-4, at).suspended)
+        assertFalse(sample(-4, 17_000L).suspended)
+    }
+
+    @Test fun fiveQuickSamplesAreNotSixSeconds() {
         for (at in 0L..400L step 100L) assertFalse(sample(-20, at).suspended)
     }
 
-    @Test fun exactlyMinusTenBreaksTheWeakCandidate() {
-        for (at in listOf(0L, 2_000L, 4_000L)) assertFalse(sample(-11, at).suspended)
-        assertFalse(sample(-10, 5_000).suspended)
-        for (at in listOf(6_000L, 8_000L, 10_000L, 11_000L)) {
-            assertFalse(sample(-11, at).suspended)
+    @Test fun exactlyMinusSixteenBreaksTheWeakCandidate() {
+        for (at in listOf(0L, 2_000L, 4_000L)) assertFalse(sample(-17, at).suspended)
+        assertFalse(sample(-16, 5_000).suspended)
+        for (at in listOf(6_000L, 8_000L, 10_000L, 12_000L)) {
+            assertFalse(sample(-17, at).suspended)
         }
-        assertTrue(sample(-11, 11_001).suspended)
+        assertTrue(sample(-17, 12_001).suspended)
     }
 
-    @Test fun mediaDiagnosticSequenceConfirmsOnlyAfterItsFinalWeakSample() {
+    @Test fun mediaDiagnosticSequenceDoesNotConfirmAtTheNewThreshold() {
         // Synthetic exact one-second spacing; the report did not calibrate metres.
         val raw = listOf(0, 0, 0, 0, -2, -10, -5, -8, -12, -17, -20, -18, -16, -18, -17)
         raw.forEachIndexed { index, value ->
-            assertEquals("sample $index", index == raw.lastIndex,
+            assertEquals("sample $index", false,
                 sample(value, index * 1_000L).suspended)
         }
     }
 
-    @Test fun recoveryIncludesMinusFiveAndExactlyThreeSeconds() {
+    @Test fun recoveryRequiresAboveMinusFiveAndIncludesExactlyThreeSeconds() {
         confirmWeak()
-        assertTrue(sample(-5, 7_000).suspended)
-        assertTrue(sample(-5, 9_000).suspended)
-        assertTrue(sample(-5, 9_999).suspended)
-        assertFalse(sample(-5, 10_000).suspended)
+        assertTrue(sample(-4, 7_000).suspended)
+        assertTrue(sample(-4, 9_000).suspended)
+        assertTrue(sample(-4, 9_999).suspended)
+        assertFalse(sample(-4, 10_000).suspended)
     }
 
     @Test fun deadbandKeepsSuspensionButRestartsRecoveryTiming() {
         confirmWeak()
-        assertTrue(sample(-5, 7_000).suspended)
-        assertTrue(sample(-6, 8_000).suspended)
-        assertTrue(sample(-5, 9_000).suspended)
-        assertTrue(sample(-5, 10_000).suspended)
-        assertTrue(sample(-5, 11_000).suspended)
-        assertFalse(sample(-5, 12_000).suspended)
+        assertTrue(sample(-4, 7_000).suspended)
+        assertTrue(sample(-5, 8_000).suspended)
+        assertTrue(sample(-4, 9_000).suspended)
+        assertTrue(sample(-4, 10_000).suspended)
+        assertTrue(sample(-4, 11_000).suspended)
+        assertFalse(sample(-4, 12_000).suspended)
     }
 
     @Test fun duplicatePollingCannotAdvanceOrReverseAWeakCandidate() {
-        for (at in 0L..5_000L step 1_000L) assertFalse(sample(-11, at).suspended)
-        assertFalse(sample(-11, 5_000, now = 5_001).suspended)
-        assertFalse(sample(0, 5_000, now = 6_000).suspended)
-        assertTrue(sample(-11, 5_001, now = 6_001).suspended)
+        for (at in 0L..6_000L step 1_000L) assertFalse(sample(-17, at).suspended)
+        assertFalse(sample(-17, 6_000, now = 6_001).suspended)
+        assertFalse(sample(0, 6_000, now = 7_000).suspended)
+        assertTrue(sample(-17, 6_001, now = 7_001).suspended)
     }
 
     @Test fun duplicatePollingCannotConfirmRecovery() {
@@ -71,31 +83,32 @@ class HandsFreeControllerSignalPolicyTest {
     }
 
     @Test fun outOfOrderReadingCannotReplaceTheLatestDirection() {
-        for (at in listOf(0L, 2_000L, 4_000L)) assertFalse(sample(-11, at).suspended)
+        for (at in listOf(0L, 2_000L, 4_000L)) assertFalse(sample(-17, at).suspended)
         assertFalse(sample(0, 3_000, now = 4_500).suspended)
-        assertFalse(sample(-11, 5_000).suspended)
-        assertTrue(sample(-11, 5_001).suspended)
+        assertFalse(sample(-17, 5_000).suspended)
+        assertFalse(sample(-17, 6_000).suspended)
+        assertTrue(sample(-17, 6_001).suspended)
     }
 
     @Test fun exactlyTwoAndAHalfSecondGapsAreAllowedButLongerGapsRestart() {
-        for (at in listOf(0L, 2_500L, 5_000L)) assertFalse(sample(-11, at).suspended)
-        assertTrue(sample(-11, 5_001).suspended)
+        for (at in listOf(0L, 2_500L, 5_000L, 6_000L)) assertFalse(sample(-17, at).suspended)
+        assertTrue(sample(-17, 6_001).suspended)
 
         policy.reset()
-        for (at in listOf(0L, 2_000L, 4_000L, 6_501L, 9_001L, 11_501L)) {
-            assertFalse(sample(-11, at).suspended)
+        for (at in listOf(0L, 2_000L, 4_000L, 6_501L, 9_001L, 11_501L, 12_501L)) {
+            assertFalse(sample(-17, at).suspended)
         }
-        assertTrue(sample(-11, 11_502).suspended)
+        assertTrue(sample(-17, 12_502).suspended)
     }
 
     @Test fun missingEvidenceBreaksCandidateAndReplayCannotRestartIt() {
-        for (at in listOf(0L, 2_000L, 4_000L)) assertFalse(sample(-11, at).suspended)
+        for (at in listOf(0L, 2_000L, 4_000L)) assertFalse(sample(-17, at).suspended)
         assertEquals(State(awaitingReading = true), sample(null, 4_500))
-        assertFalse(sample(-11, 4_000, now = 4_600).suspended)
-        for (at in listOf(5_000L, 7_000L, 9_000L, 10_000L)) {
-            assertFalse(sample(-11, at).suspended)
+        assertFalse(sample(-17, 4_000, now = 4_600).suspended)
+        for (at in listOf(5_000L, 7_000L, 9_000L, 11_000L)) {
+            assertFalse(sample(-17, at).suspended)
         }
-        assertTrue(sample(-11, 10_001).suspended)
+        assertTrue(sample(-17, 11_001).suspended)
     }
 
     @Test fun missingOrSentinelRawValuesKeepSuspensionAndBreakRecovery() {
@@ -113,6 +126,7 @@ class HandsFreeControllerSignalPolicyTest {
 
     @Test fun rawZeroAndTheAcceptedRangeEndpointsRemainUsable() {
         for (at in 0L..6_000L step 1_000L) sample(-127, at)
+        assertTrue(sample(-127, 6_001).suspended)
         assertTrue(sample(0, 7_000).suspended)
         assertTrue(sample(126, 9_000).suspended)
         assertFalse(sample(126, 10_000).suspended)
@@ -157,21 +171,21 @@ class HandsFreeControllerSignalPolicyTest {
 
     @Test fun confirmedHeadsetSwitchCannotInheritSuspensionOrCandidateTime() {
         confirmWeak()
-        assertTrue(sample(-11, 7_000, address = " aa:bb:cc:dd:ee:ff ").suspended)
+        assertTrue(sample(-17, 7_000, address = " aa:bb:cc:dd:ee:ff ").suspended)
         assertEquals(State(awaitingReading = true), observe(null, null, 7_500,
             address = OTHER_HEADSET))
-        for (at in listOf(8_000L, 10_000L, 12_000L, 13_000L)) {
-            assertFalse(sample(-11, at, address = OTHER_HEADSET).suspended)
+        for (at in listOf(8_000L, 10_000L, 12_000L, 14_000L)) {
+            assertFalse(sample(-17, at, address = OTHER_HEADSET).suspended)
         }
-        assertTrue(sample(-11, 13_001, address = OTHER_HEADSET).suspended)
+        assertTrue(sample(-17, 14_001, address = OTHER_HEADSET).suspended)
     }
 
     @Test fun aCandidateAlsoCannotSpanTwoKnownHeadsets() {
-        for (at in listOf(0L, 2_000L, 4_000L)) assertFalse(sample(-11, at).suspended)
-        for (at in listOf(5_000L, 7_000L, 9_000L, 10_000L)) {
-            assertFalse(sample(-11, at, address = OTHER_HEADSET).suspended)
+        for (at in listOf(0L, 2_000L, 4_000L)) assertFalse(sample(-17, at).suspended)
+        for (at in listOf(5_000L, 7_000L, 9_000L, 11_000L)) {
+            assertFalse(sample(-17, at, address = OTHER_HEADSET).suspended)
         }
-        assertTrue(sample(-11, 10_001, address = OTHER_HEADSET).suspended)
+        assertTrue(sample(-17, 11_001, address = OTHER_HEADSET).suspended)
     }
 
     @Test fun onlyConfirmedPhoneRouteOrDisabledSettingClearsMissingEvidenceLatch() {
@@ -196,20 +210,20 @@ class HandsFreeControllerSignalPolicyTest {
 
     @Test fun durationArithmeticRemainsSafeNearLongLimit() {
         val start = Long.MAX_VALUE - 10_000L
-        for (elapsed in 0L..5_000L step 1_000L) {
+        for (elapsed in 0L..6_000L step 1_000L) {
             assertFalse(sample(-20, start + elapsed).suspended)
         }
-        assertTrue(sample(-20, start + 5_001L).suspended)
-        assertTrue(sample(0, start + 6_000L).suspended)
-        assertTrue(sample(0, start + 8_000L).suspended)
-        assertFalse(sample(0, start + 9_000L).suspended)
+        assertTrue(sample(-20, start + 6_001L).suspended)
+        assertTrue(sample(0, start + 7_000L).suspended)
+        assertTrue(sample(0, start + 9_000L).suspended)
+        assertFalse(sample(0, start + 10_000L).suspended)
     }
 
     private fun confirmWeak(start: Long = 0L) {
-        for (elapsed in 0L..5_000L step 1_000L) {
+        for (elapsed in 0L..6_000L step 1_000L) {
             assertFalse(sample(-20, start + elapsed).suspended)
         }
-        assertTrue(sample(-20, start + 6_000L).suspended)
+        assertTrue(sample(-20, start + 6_001L).suspended)
     }
 
     private fun sample(raw: Int?, at: Long, now: Long = at, address: String = HEADSET): State =

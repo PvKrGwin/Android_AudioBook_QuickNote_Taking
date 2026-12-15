@@ -47,13 +47,13 @@ Start hands-free listening normally. For confirmed Classic Bluetooth audio route
 
 | Decision | Rule |
 | --- | --- |
-| Pause hands-free listening | Distinct, fresh raw readings remain **strictly below −10 for more than 5 seconds**. |
-| Resume hands-free listening | Distinct, fresh raw readings remain **at or above −5 for at least 3 seconds**. |
+| Pause hands-free listening | Distinct, fresh raw readings remain **strictly below −16 for more than 6 seconds**. |
+| Resume hands-free listening | Distinct, fresh raw readings remain **strictly above −5 for at least 3 seconds**. |
 | Between those thresholds | Keep the confirmed state and reset any unfinished confirmation timer. |
 | Missing, failed, stale, or unidentified readings | Break pending confirmation. Preserve an already confirmed pause until valid recovery or a confirmed route change. |
 
 The guard uses measurement timestamps, not the number of polls. A stale cached
-value cannot complete the five-second condition. Samples older than 2.5 seconds,
+value cannot complete the six-second condition. Samples older than 2.5 seconds,
 or gaps greater than 2.5 seconds, cannot bridge a confirmation interval. The raw
 sentinel-looking values 127 and −128 are not usable confirmation evidence.
 
@@ -105,13 +105,13 @@ without media and during playback. The media sequence was:
 
 That sequence establishes changing responses during playback. The screenshot does
 not establish return/recovery behavior or an exact distance. A policy test uses
-explicitly synthetic one-second spacing for that sequence; it confirms the strict
-away rule only on its final sample. The recovery threshold is an initial setting
+explicitly synthetic one-second spacing for that sequence; it does not confirm the revised
+away rule: the values are not strictly below −16 for more than six continuous seconds. The recovery threshold is an initial setting
 to verify on the phone.
 
 ## Clearer spoken announcements
 
-Version `0.2.1-milestone17.1-bt-guard2` selects the highest reported quality among
+Version `0.2.1-milestone17.1-bt-guard2` and later select the highest reported quality among
 installed offline English voices, preferring the default/locale and lower latency
 when quality is tied. Speech rate is 1.05 and pitch is 1.02, keeping delivery close
 to natural speech with slightly brisker articulation. These are engine requests;
