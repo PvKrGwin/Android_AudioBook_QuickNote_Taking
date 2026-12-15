@@ -24,9 +24,17 @@ and retains older saved samples for unfinished ones. Draft progress is saved
 locally so enrollment can continue later. Test captures a new utterance without
 adding it to the saved templates. Delete explicitly removes both saved and
 draft templates for the selected microphone. Templates are encrypted with an
-Android Keystore AES-GCM key under noBackupFilesDir. Raw enrollment audio is
-not written to a file, submitted to Scrib or uploaded. No automatic retraining
-from recognized commands, media or ambient speech.
+Android Keystore AES-GCM key under noBackupFilesDir. Rider Notes does not
+write raw enrollment audio to a file or upload it. If the local word decoder
+returns blank, fails, or does not match the requested phrase, the same trimmed
+sample is checked once by the already-approved offline Scrib service through
+its existing Binder command stream. This also applies to independent Test.
+No note is created. The existing command lease and 12-second Scrib timeout
+apply; a busy, disabled, unavailable or nonmatching Scrib result never enrolls
+a sample. Quality screening, speaker embedding and consistency checks remain
+mandatory. Cancelling validation or leaving the dialog invalidates late
+callbacks. The UI identifies which decoder verified the word. No automatic
+retraining from recognized commands, media or ambient speech.
 
 ## Experimental live admission
 

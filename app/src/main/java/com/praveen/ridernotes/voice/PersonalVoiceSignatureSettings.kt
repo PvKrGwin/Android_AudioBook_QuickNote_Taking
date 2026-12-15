@@ -110,7 +110,9 @@ private fun VoiceSignatureEnrollmentDialog(threshold: Int, onDismiss: () -> Unit
                         Text("Save completed")
                     }
                 }
-                if (state.recording) TextButton(onClick = { controller?.cancelCapture() }) { Text("Cancel sample") }
+                Text("If the internal recognizer misses the phrase, its short audio sample is checked by your approved offline Scrib app. Rider Notes does not create an enrollment recording or sync it.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (state.recording || state.validating) TextButton(onClick = { controller?.cancelCapture() }) { Text("Cancel sample") }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     items(VoiceSignatureCatalog.phrases, key = { it.id }) { phrase ->
                         val draft = profile?.draft?.get(phrase.id).orEmpty().size
