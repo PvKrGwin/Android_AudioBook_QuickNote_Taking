@@ -15,7 +15,8 @@ internal object WakeListeningPreferences {
         val exitInPocket: Boolean = false,
         val minimumCommandDbfs: Int = DEFAULT_COMMAND_DBFS,
         val personalVoiceEnabled: Boolean = false,
-        val personalVoiceThreshold: Int = VOICE_SIGNATURE_DEFAULT_THRESHOLD
+        val personalVoiceThreshold: Int = VOICE_SIGNATURE_DEFAULT_THRESHOLD,
+        val beamforming: Boolean = false
     ) {
         val threshold: Float get() = if (highSensitivity) 0.15f else 0.25f
     }
@@ -32,6 +33,7 @@ internal object WakeListeningPreferences {
             exitInPocket = it.getBoolean("pause_in_pocket", false),
             minimumCommandDbfs = it.getInt("minimum_command_dbfs", DEFAULT_COMMAND_DBFS)
                 .coerceIn(MIN_COMMAND_DBFS, MAX_COMMAND_DBFS),
+            beamforming = it.getBoolean("beamforming", false),
             personalVoiceEnabled = it.getBoolean("personal_voice_enabled", false),
             personalVoiceThreshold = it.getInt("personal_voice_threshold", VOICE_SIGNATURE_DEFAULT_THRESHOLD)
                 .coerceIn(VOICE_SIGNATURE_MIN_THRESHOLD, VOICE_SIGNATURE_MAX_THRESHOLD)
@@ -45,6 +47,7 @@ internal object WakeListeningPreferences {
             .putBoolean("pause_for_weak_bluetooth", options.pauseForWeakBluetooth)
             .putBoolean("pause_in_pocket", options.exitInPocket)
             .putInt("minimum_command_dbfs", options.minimumCommandDbfs.coerceIn(MIN_COMMAND_DBFS, MAX_COMMAND_DBFS))
+            .putBoolean("beamforming", options.beamforming)
             .putBoolean("personal_voice_enabled", options.personalVoiceEnabled)
             .putInt("personal_voice_threshold", options.personalVoiceThreshold.coerceIn(VOICE_SIGNATURE_MIN_THRESHOLD, VOICE_SIGNATURE_MAX_THRESHOLD))
             .apply()

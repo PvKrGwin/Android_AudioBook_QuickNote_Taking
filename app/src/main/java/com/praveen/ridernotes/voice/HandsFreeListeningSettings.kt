@@ -213,6 +213,12 @@ internal fun HandsFreeListeningSettings(
                 }
                 Text("Phone-speaker AEC/noise suppression and adaptive residual-background rejection. Bluetooth and headphones bypass the speaker-only enhancement. The phone's native echo cancellation quality varies by device.",
                     style = MaterialTheme.typography.bodySmall)
+                ToggleChoice("Experimental beamforming", options.beamforming) {
+                    options = options.copy(beamforming = it)
+                    WakeListeningPreferences.write(context, options)
+                }
+                Text("Checks up to two directions for phone wake phrases. Reduces steady noise even with one mic. Overlapping voices can still get through. May use more battery or cause extra wakes. Restart listening and open Show diagnostics to see the active mode.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text("Minimum command level: ${options.minimumCommandDbfs} dBFS", fontWeight = FontWeight.SemiBold)
                 Slider(
                     value = options.minimumCommandDbfs.toFloat(),
@@ -503,4 +509,3 @@ private fun HandsFreeMediaCommandDiagnostic(state: HandsFreeSession.State) {
         Text(it, style = MaterialTheme.typography.bodySmall)
     }
 }
-

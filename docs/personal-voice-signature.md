@@ -146,3 +146,50 @@ a single very short word. Existing unpersonalized mode remains available.
 The branch uses the pinned offline CAM++ model; see assets/voice-signature/NOTICE.txt
 for attribution and digest. Android build/unit tests are not acoustic or
 device-level validation.
+
+## Preview 11 · Experimental beamforming
+
+In Hands-free > Show settings, enable Experimental beamforming and restart
+listening. It defaults to off. Use Show diagnostics to check the actual input.
+An Android stereo request alone cannot establish two independent mics.
+
+* **Array active** means a single 16 kHz recording reports two direct built-in
+  mic channels. The original wake detector runs on the first channel. The
+  extra pass estimates up to two arrival delays from normalized correlation
+  across short frames, aligns the channels at fractional-sample offsets, then
+  averages them. Reported mic spacing bounds the lag search when available.
+  Reflections can create extra peaks and a delay cannot identify a person.
+* **Array unavailable** explains why the reader switched back to mono for
+  this capture. Processed or changing mappings and sustained duplicate or
+  one-sided silent PCM are examples. **Mono spectral** indicates a single
+  filtered retry, including when no delay peak is reliable.
+* The extra pass estimates persistent power at each frequency over 32 ms
+  windows with a 16 ms hop. It attenuates persistent components with a gain
+  floor of 0.40 and restores gain quickly as energy rises. This can help with
+  a fan or hum in the same direction. It can also attenuate sustained vowels.
+  Speech that overlaps in both time and frequency can remain mixed.
+* Speech activity on either mic schedules short clips in memory. With continuous
+  speech it checks overlapping 3 s windows using only the native wake grammar.
+  The worker allows one clip at a time, normally 2 s apart. A final check can cover new
+  speech after a rolling scan when the room goes quiet. It drops
+  stale results after 3 s, a route change or a change of listening state.
+  It stops at the first accepted wake. If a stronger direction fails its
+  speaker check, a second direction can still succeed.
+* Each direction gets a fresh keyword stream. The matched audio from that
+  same direction is used for the normal enrolled phone speaker check when
+  Personal Voice Signature is enabled. Short complete utterances may also
+  use the local learned-word path with the existing spectral and speaker
+  checks. The original Scrib path remains available on the original input.
+  Default untrained phrases can still wake for anyone. The extra pass cannot
+  issue commands or start an inline Back shortcut.
+* Bluetooth pocket wake, post-cue command routing, enrollment and saved note
+  recordings do not use this processing. The extra CPU and additional local
+  models can increase battery use and latency. Extra trials may increase false
+  wakes. Disable the switch and restart listening to compare.
+
+For an on-device comparison, keep the same wake phrase, microphone position
+and matching threshold. Compare misses and false wakes with the switch off
+and on in quiet, with a fan behind you, with a competing voice off to one
+side, and with the voice directly behind you. Also try the competing voice
+alone. Record the input label and last beam or mono result from diagnostics.
+Check that the Hindolam cue occurs once and the command mic is correct.
