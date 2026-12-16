@@ -80,10 +80,12 @@ remain unchanged when the feature is off. The existing wake spotter is
 still a candidate limitation: an arbitrary new alias cannot by itself add
 a previously undetectable wake phrase to the native model.
 The normal verified wake and retry playback pipeline remains intact. The wake
-acknowledgement uses a 1.2-second musical cue: Ga, Ma, Dha, Ni, upper Ga,
+acknowledgement uses a 1.6-second musical cue: Ga, Ma, Dha, Ni, upper Ga,
 upper Sa. Each note is struck once with a gentle bell-like octave layer.
 The Hindolam swaras are G2 M1 D1 N2 with Sa at D4 (293.665 Hz), an
-octave-below layer on every note, and light reverb within the 1.2-second clip. A failed playback attempt still uses the existing bounded
+octave-below layer on every note, and light reverb within the 1.6-second clip. The first five notes retain their
+original timing and timbre; only the final upper Sa sustain and release are
+extended, allowing its reverb to decay naturally. A failed playback attempt still uses the existing bounded
 retry and fail-closed admission policy. The musical phrase itself is not
 repeated after successful playback.
 The screen-on/off and short retry audio resources remain unchanged. The full

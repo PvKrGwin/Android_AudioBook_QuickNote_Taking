@@ -1,7 +1,7 @@
 package com.praveen.ridernotes.recording
 
 /** Must match the packaged PCM wake acknowledgement. Retry has its own duration. */
-internal const val HANDS_FREE_WAKE_CUE_DURATION_MS = 1_200L
+internal const val HANDS_FREE_WAKE_CUE_DURATION_MS = 1_600L
 
 /**
  * Evidence from one started wake player. A timer alone, start() returning, or

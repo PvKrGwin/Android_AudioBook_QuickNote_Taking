@@ -581,7 +581,7 @@ android {
         minSdk = 28
         targetSdk = 37
         versionCode = 5
-        versionName = "0.2.1-milestone17.2-personal-voice-preview7"
+        versionName = "0.2.1-milestone17.2-personal-voice-preview8"
         ndk {
             abiFilters.addAll(supportedVoiceAbis)
         }
