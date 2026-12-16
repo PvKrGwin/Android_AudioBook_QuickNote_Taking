@@ -55,30 +55,57 @@ their corresponding embeddings. Saved data is replaced only by saving a
 complete draft. No automatic retraining from ambient speech.
 
 
-## Experimental live admission
+## Experimental live admission — additive two-stage preview
 
-The optional setting is off by default. With it enabled, idle wake detection
-requires a verified microphone class and matching saved phrase. The ordinary
-post-wake command, duration and inline Back shortcut require the same candidate
-utterance's embedding for either decoder, so Scrib cannot bypass the check.
-Personalized recognition uses only exact enrolled phrases and learned
-decoder-specific whole-utterance interpretations observed in at least two of
-five confirmed, saved samples for the actual microphone. Generic parser
-aliases do not authorize a personalized command, even when they would be
-recognized with personalization off. The curated phrase label supplies the
-command; ambiguity with another literal command or a competing learned
-meaning requires independent Scrib resolution or retry. The native keyword
-spotter still proposes idle wake/Back candidates with its existing acoustic
-grammar. A normal wake candidate is re-decoded by the enrollment word model
-and, if needed, Scrib before it may play the required cue. Its native label
-alone is not sufficient. The bounded inline Back shortcut captures its
-complete utterance and must match its own saved full-phrase references;
-the catalog includes timed addressed Back phrases. Missing or unavailable
-profile/audio/voice evidence never falls back to generic recognition while
-personalization is enabled. The ordinary decoder and phonetic aliases
-remain unchanged when the feature is off. The existing wake spotter is
-still a candidate limitation: an arbitrary new alias cannot by itself add
-a previously undetectable wake phrase to the native model.
+The optional setting is off by default. The ordinary M17.1 native keyword grammar,
+command parser, and all default phonetic aliases remain available. If a phrase
+is not enrolled for the actual microphone, the default path works without
+speaker verification (including when the profile is absent or unreadable).
+For enrolled command phrases, the confirmed neural speaker signature is checked;
+default aliases remain available and take precedence over a conflicting learned
+mapping. A new decoder-specific alias requires two of five confirmed saved
+samples. Ambiguous learned-only mappings are rejected. Default timed Back/amount
+handling stays intact. Existing saved profiles are not erased.
+
+Idle wake stage 1 is the original lightweight acoustic keyword spotter.
+A native candidate for a saved wake phrase enters stage 2, comparing the
+candidate audio's CAM++ embedding with that microphone's five references.
+It no longer requires a second recognizer to spell the native phrase correctly.
+Missing or insufficient audio is reported, rather than silently discarded.
+
+If the actual microphone has at least one saved wake, a parallel local Silero
+speech-activity gate collects short likely-speech endpoints, with 200 ms
+pre-roll, a bounded 3-second onset-to-speech cap and a 3-second secondary
+attempt interval. Continuous longer speech is rejected until a quiet break.
+Stage 2 re-decodes only such a bounded utterance with the existing local
+recognizer. It performs embedding inference and spectral analysis only
+for a saved default wake, repeated learned alias, or unique close whole-phrase
+spelling variant. Unknown phrases do not authorize arbitrary conversation:
+a novel alias must pass both neural and spectral similarity thresholds.
+A strictly confirmed Scrib-specific alias can additionally trigger a bounded
+Scrib check on the same PCM; the returned interpretation must confirm the same
+wake group. There is no automatic learning from ambient speech. The VAD
+score is a speech-likelihood proxy, not a measurement of range or identity.
+
+Relative spectral power is computed from per-frame normalized six-band
+distributions and decile-trimmed averaging. The comparison uses the median
+reference overlap, excluding absolute RMS and peak from identity matching.
+Native/default wake spectral scores are diagnostic, rather than a new hard
+rejection criterion; novel wake variants need the chosen threshold on both
+scores. Older observations remain readable but their band summaries used the
+previous power-weighted estimator; re-enrollment may help if novel variants
+reject on spectrum. Missing observations disable novel spectral admission,
+not the original native vocabulary. This is not a trained acoustic phrase
+template system, target-speaker separation, or authentication. The fuzzy
+fallback is bounded text proximity in addition to learned aliases, an acoustic
+native model, and speaker evidence; arbitrary misdecoded utterances are not
+guaranteed.
+
+Diagnostics include native decoded frames, speech candidate activity and
+probability, raw secondary words, route, neural/spectral similarity, and reason
+for rejection. Stage-2 processing is bounded and only uses RAM; the same wake cue,
+audio-route preparation, ownership lease and command-admission guards apply.
+
 The normal verified wake and retry playback pipeline remains intact. The wake
 acknowledgement uses a 1.6-second musical cue: Ga, Ma, Dha, Ni, upper Ga,
 upper Sa. Each note is struck once with a gentle bell-like octave layer.
@@ -96,9 +123,8 @@ uses the built-in phone microphone and its references. Post-wake audio uses the
 confirmed Bluetooth headset route and headset references when available, or
 the verified phone microphone and phone references otherwise. Pocket Bluetooth
 wake and commands both use headset references. The inline addressed Back
-shortcut uses its existing idle input. A missing or unreadable profile for the
-actual microphone does not authorize a personalized command; references from
-the other route are not silently substituted.
+shortcut uses its existing idle input. A missing or unreadable profile leaves the original default recognition available;
+references from the other route are not silently substituted.
 
 **Scope of this preview:** commands during an ongoing note recording and its
 continuation replies use the existing recognition pipeline. The catalog

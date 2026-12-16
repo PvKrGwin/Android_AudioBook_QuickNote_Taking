@@ -67,10 +67,10 @@ internal fun PersonalVoiceSignatureSettings(
 ) {
     var show by remember { mutableStateOf(false) }
     Text("Personal Voice Signature (experimental)", fontWeight = FontWeight.SemiBold)
-    ToggleChoice("Verify my wake phrases and commands", options.personalVoiceEnabled) {
+    ToggleChoice("Enhance wake phrases and commands with my voice", options.personalVoiceEnabled) {
         onOptions(options.copy(personalVoiceEnabled = it))
     }
-    Text("Optional, off by default. Uses only saved exact phrases and your repeatedly observed, decoder-specific interpretations for wake, post-wake commands and the Back shortcut, with voice verification. The generic phonetic command aliases are used only when disabled. Commands during an ongoing note are not yet protected. Enroll the microphone you use and full timed Back phrases if needed.",
+    Text("Optional, off by default. All default variants stay available; untrained words use normal recognition. Enrolled words add confirmed personal variants and speaker checks. A bounded speech-triggered second stage can recover enrolled wake words missed by the native spotter. Novel wake variants also need spectral similarity. Commands during an ongoing note retain normal recognition. Enroll each microphone you use.",
         style = MaterialTheme.typography.bodySmall)
     Text("Voice similarity: ${options.personalVoiceThreshold / 100.0}")
     Slider(
@@ -80,7 +80,7 @@ internal fun PersonalVoiceSignatureSettings(
         steps = VOICE_SIGNATURE_MAX_THRESHOLD - VOICE_SIGNATURE_MIN_THRESHOLD - 1,
         enabled = options.personalVoiceEnabled
     )
-    Text("Higher is stricter. Similarity is not a probability, and this feature does not authenticate live speech or remove simultaneous voices. All templates stay encrypted on this phone; no raw enrollment audio is saved or synced.",
+    Text("Higher is stricter. Neural and relative spectral similarity are not probabilities. Brief noise is downweighted, but simultaneous speech cannot reliably be separated. Untrained defaults are not speaker-verified. All templates stay encrypted on this phone; no raw enrollment audio is saved or synced.",
         style = MaterialTheme.typography.bodySmall)
     Button(onClick = { show = true }, enabled = canEnroll) { Text("Enroll / test my phrases") }
     if (show) VoiceSignatureEnrollmentDialog(options.personalVoiceThreshold) { show = false }

@@ -24,9 +24,9 @@ internal fun voiceSignatureKeywordAudio(history: RecentVoiceSamples, timestamps:
 }
 
 /**
- * Optional experimental admission gate. Fail closed: unavailable models,
- * missing route profiles or invalid embeddings never revert to generic
- * recognition. This is not authentication against replay attacks.
+ * Optional experimental verifier for enrolled phrases. The caller separately
+ * preserves the ordinary vocabulary for untrained phrases. This is not
+ * authentication against replay attacks.
  */
 internal class VoiceSignatureVerifier(
     context: Context,
@@ -46,12 +46,17 @@ internal class VoiceSignatureVerifier(
             internal set
     }
 
+    /** Reader-owned lazy cache; never substitute another microphone's profile. */
+    fun profile(route: VoiceSignatureRoute?): VoiceSignatureProfile? = route?.let {
+        profiles.getOrPut(it) { runCatching { store.read(it) } }.getOrNull()
+    }
+
     /** Called off main only, by the capture reader. One extraction per utterance. */
     fun evidence(route: VoiceSignatureRoute?, pcm: FloatArray?): Evidence {
-        if (route == null || pcm == null) return Evidence(route, null, null, "Personal voice · microphone or candidate audio not verified")
-        val stored = profiles.getOrPut(route) { runCatching { store.read(route) } }
-        val profile = stored.getOrNull()
+        if (route == null) return Evidence(null, null, null, "Personal voice · microphone route not verified")
+        val profile = profile(route)
             ?: return Evidence(route, null, null, "Personal voice · saved profile unreadable")
+        if (pcm == null) return Evidence(route, profile, null, "Personal voice · candidate PCM unavailable")
         if (profile.saved.isEmpty()) return Evidence(route, profile, null,
             "Personal voice · no saved enrollment for ${route.displayName}")
         val vector = runCatching { engine.embedding(pcm) }.getOrNull()
@@ -69,6 +74,26 @@ internal class VoiceSignatureVerifier(
         evidence.decisionAccepted = result.accepted
         val score = result.score?.let { String.format(Locale.US, "%.2f", it) } ?: "unavailable"
         return "${result.detail} · ${evidence.route?.displayName.orEmpty()} · ${result.phrase ?: text} · similarity $score / ${threshold / 100.0}"
+    }
+
+    /** Wake-only additional spectral evidence. Known native/default words retain
+     * the neural gate; newly inferred aliases require both scores. */
+    fun verifyWake(evidence: Evidence, group: String, words: String, ids: Set<String>,
+                   audio: FloatArray?, requireSpectrum: Boolean): String {
+        val neural = verify(evidence, group, words, ids)
+        val profile = evidence.profile
+        val spectral = if (profile == null || audio == null) null else runCatching {
+            val trimmed = VoiceSignatureAudio.trimmed(audio) ?: return@runCatching null
+            try {
+                VoiceSignatureSpectralMatch.referenceScore(profile, ids,
+                    VoiceSignatureAcousticAnalyzer.analyze(trimmed).bandFractions)
+            } finally { trimmed.fill(0f) }
+        }.getOrNull()
+        val spectrumText = spectral?.let { String.format(Locale.US, "%.2f", it) } ?: "unavailable"
+        if (requireSpectrum && (spectral == null || spectral < threshold / 100.0))
+            evidence.decisionAccepted = false
+        return "$neural · spectral $spectrumText / ${threshold / 100.0}" +
+            if (requireSpectrum && !evidence.decisionAccepted) " · novel wake rejected" else ""
     }
 
     override fun close() {

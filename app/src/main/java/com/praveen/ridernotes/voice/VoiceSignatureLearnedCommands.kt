@@ -1,9 +1,8 @@
 package com.praveen.ridernotes.voice
 
 /**
- * Personalized recognition is a separate vocabulary. Only an enrolled exact
- * phrase or repeated, saved observations from THIS decoder may authorize it.
- * Generic phonetic aliases remain solely in the ordinary command parser.
+ * Strict learned vocabulary plus an additive hybrid entry point. Defaults retain
+ * priority; a learned alias must never silently remap a known default command.
  */
 internal object VoiceSignatureLearnedCommands {
     data class Resolution(
@@ -87,5 +86,86 @@ internal object VoiceSignatureLearnedCommands {
         if (groups.size != 1 || (known != null && known.group != groups.single()))
             return WakeResolution(conflict = true)
         return WakeResolution(groups.single(), observed.map { it.id }.toSet())
+    }
+
+    /** Defaults first, then confirmed engine-specific aliases. Empty IDs mean
+     * no applicable enrollment: use the ordinary command without a voice gate. */
+    fun resolveHybrid(profile: VoiceSignatureProfile?, engine: VoiceSignatureTextEngine,
+                      words: String, directBack: Boolean, duration: Boolean): Resolution {
+        val normal = when {
+            directBack -> VoiceCommand.parseShortBack(words)
+            duration -> VoiceCommand.parseRewindDuration(words)
+            else -> VoiceCommand.parseAfterWake(words)
+        }
+        if (normal != null) {
+            val group = VoiceSignatureCatalog.commandGroup(normal, duration)
+            val exact = VoiceSignatureCatalog.find(words)
+            val ids = if (exact != null && exact.group == group && commandFor(exact, directBack, duration) == normal) {
+                setOf(exact.id).filter { profile?.saved?.get(it)?.size == VOICE_SIGNATURE_SAMPLES }.toSet()
+            } else {
+                VoiceSignatureCatalog.phrases.filter {
+                    it.group == group && commandFor(it, directBack, duration) == normal &&
+                        profile?.saved?.get(it.id)?.size == VOICE_SIGNATURE_SAMPLES
+                }.map { it.id }.toSet()
+            }
+            return Resolution(normal, ids, group)
+        }
+        return profile?.let { resolve(it, engine, words, directBack, duration) } ?: Resolution(null)
+    }
+
+    data class WakeCandidate(val group: String, val phraseIds: Set<String>, val novel: Boolean)
+
+    fun savedWakeIds(profile: VoiceSignatureProfile?, group: String): Set<String> =
+        VoiceSignatureCatalog.phrases.filter {
+            it.group == group && profile?.saved?.get(it.id)?.size == VOICE_SIGNATURE_SAMPLES
+        }.map { it.id }.toSet()
+
+    fun hasSavedWake(profile: VoiceSignatureProfile?): Boolean =
+        VoiceWakeAddress.entries.any { savedWakeIds(profile, it.wakeKeyword).isNotEmpty() }
+
+    /** Only bounded whole-phrase alternatives may reach speaker/spectral checks.
+     * An arbitrary utterance from the same speaker must never be a wake word. */
+    fun fallbackWake(profile: VoiceSignatureProfile, engine: VoiceSignatureTextEngine,
+                     words: String): WakeCandidate? {
+        val text = key(words) ?: return null
+        if (text.split(' ').size !in 1..4) return null
+        VoiceSignatureCatalog.wakeGroup(text)?.let { group ->
+            val ids = savedWakeIds(profile, group)
+            return if (ids.isEmpty()) null else WakeCandidate(group, ids, false)
+        }
+        val learned = resolveWake(profile, engine, text)
+        if (learned.conflict) return null
+        if (learned.group != null && learned.phraseIds.isNotEmpty())
+            return WakeCandidate(learned.group, learned.phraseIds, true)
+        // Conservative spelling proximity, not an acoustic model. Compare
+        // the whole decoded phrase, not isolated words or arbitrary substrings.
+        val compact = text.replace(" ", "")
+        if (compact.length !in 6..24) return null
+        val ranked = VoiceWakeAddress.entries.mapNotNull { address ->
+            val ids = savedWakeIds(profile, address.wakeKeyword)
+            if (ids.isEmpty()) null else {
+                val distance = address.spokenNames.minOf { name ->
+                    VoiceWakeAddress.noteVariants.minOf { suffix ->
+                        editDistance(compact, "$name $suffix".replace(" ", ""))
+                    }
+                }
+                Triple(address.wakeKeyword, ids, distance)
+            }
+        }.sortedBy { it.third }
+        val best = ranked.firstOrNull() ?: return null
+        if (best.third > 2 || ranked.getOrNull(1)?.third == best.third) return null
+        return WakeCandidate(best.first, best.second, true)
+    }
+
+    private fun editDistance(a: String, b: String): Int {
+        var previous = IntArray(b.length + 1) { it }
+        for (i in a.indices) {
+            val row = IntArray(b.length + 1)
+            row[0] = i + 1
+            for (j in b.indices) row[j + 1] = minOf(row[j] + 1, previous[j + 1] + 1,
+                previous[j] + if (a[i] == b[j]) 0 else 1)
+            previous = row
+        }
+        return previous[b.length]
     }
 }

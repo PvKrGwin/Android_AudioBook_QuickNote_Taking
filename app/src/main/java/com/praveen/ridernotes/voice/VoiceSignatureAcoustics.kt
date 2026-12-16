@@ -47,6 +47,7 @@ internal object VoiceSignatureAcousticAnalyzer {
         val peak = pcm.maxOf { abs(it).toDouble() }
         val powers = DoubleArray(FFT / 2 + 1)
         val pitches = mutableListOf<Double>()
+        val frameBands = mutableListOf<List<Double>>()
         var frames = 0
         for (start in 0..(pcm.size - FRAME) step HOP) {
             val mean = (0 until FRAME).sumOf { pcm[start + it].toDouble() } / FRAME
@@ -60,9 +61,15 @@ internal object VoiceSignatureAcousticAnalyzer {
             val imag = DoubleArray(FFT)
             for (i in 0 until FRAME) real[i] = (pcm[start + i] - mean) * taper[i]
             fft(real, imag)
+            val bands = DoubleArray(6)
             for (i in 1 until powers.size) {
-                powers[i] += real[i] * real[i] + imag[i] * imag[i]
+                val power = real[i] * real[i] + imag[i] * imag[i]
+                powers[i] += power
+                val frequency = i.toDouble() * RATE / FFT
+                bands[edges.indexOfFirst { frequency < it }.coerceAtLeast(0)] += power
             }
+            val frameTotal = bands.sum()
+            if (frameTotal > 1e-12) frameBands += bands.map { it / frameTotal }
         }
         val total = powers.sum()
         require(frames > 0 && total > 1e-12) { "No measurable speech spectrum; record again" }
@@ -70,7 +77,6 @@ internal object VoiceSignatureAcousticAnalyzer {
         var accumulated = 0.0
         var rolloff = 0.0
         var found = false
-        val bands = DoubleArray(6)
         for (i in powers.indices) {
             val frequency = i.toDouble() * RATE / FFT
             val power = powers[i]
@@ -80,8 +86,6 @@ internal object VoiceSignatureAcousticAnalyzer {
                 rolloff = frequency
                 found = true
             }
-            val band = edges.indexOfFirst { frequency < it }.coerceAtLeast(0)
-            bands[band] += power
         }
         pitches.sort()
         val quantiles = if (pitches.size >= 3) listOf(.1, .5, .9).map {
@@ -95,7 +99,7 @@ internal object VoiceSignatureAcousticAnalyzer {
             quantiles,
             weighted / total,
             rolloff,
-            bands.map { (it / total).coerceIn(0.0, 1.0) }
+            VoiceSignatureSpectralMatch.robustBands(frameBands)
         ).also { it.validate() }
     }
 
@@ -165,4 +169,38 @@ internal object VoiceSignatureAcousticAnalyzer {
             len *= 2
         }
     }
+}
+
+/** Relative per-frame power; transient loudness cannot dominate the distribution.
+ * Trim the highest/lowest decile by band, then re-normalize. This is descriptive
+ * timbre evidence, not source separation or a standalone speaker identifier. */
+internal object VoiceSignatureSpectralMatch {
+    fun robustBands(rows: List<List<Double>>): List<Double> {
+        require(rows.isNotEmpty() && rows.all { it.size == 6 })
+        val means = List(6) { band ->
+            val sorted = rows.map { it[band] }.sorted()
+            val trim = sorted.size / 10
+            sorted.subList(trim, sorted.size - trim).average()
+        }
+        val total = means.sum()
+        require(total.isFinite() && total > 0)
+        return means.map { it / total }
+    }
+
+    /** Bhattacharyya overlap of normalized distributions, in [0, 1]. */
+    fun similarity(a: List<Double>, b: List<Double>): Double? {
+        if (a.size != 6 || b.size != 6 ||
+            (a + b).any { !it.isFinite() || it < 0 } || a.sum() <= 0 || b.sum() <= 0) return null
+        val asTotal = a.sum()
+        val bsTotal = b.sum()
+        return a.indices.sumOf { sqrt(a[it] / asTotal * b[it] / bsTotal) }.coerceIn(0.0, 1.0)
+    }
+
+    fun referenceScore(profile: VoiceSignatureProfile, ids: Set<String>, bands: List<Double>): Double? =
+        ids.mapNotNull { id ->
+            val scores = profile.savedObservations[id].orEmpty().mapNotNull { row ->
+                row.acoustics?.bandFractions?.let { similarity(bands, it) }
+            }.sorted()
+            if (scores.size < 3) null else scores[scores.size / 2]
+        }.maxOrNull()
 }
