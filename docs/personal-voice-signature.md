@@ -227,3 +227,33 @@ recording, Stop should pause playback on the first attempt. Count wakes,
 first-attempt commands and unintended wakes separately. Try background
 playback alone and another consenting speaker as controls. Check the
 command decision and the microphone used whenever the app asks again.
+
+## Preview 13 · Waking during continuous background speech
+
+The streaming detector has first priority. An accepted wake closes wake
+admission through the handoff to the command microphone. Only audio after
+the acknowledgement and its output tail can enter the command window.
+An outstanding Scrib alias check no longer blocks streaming detection.
+
+With Experimental beamforming, Higher wake and Stop sensitivity and Personal
+Voice Signature on, a saved phone wake gets additional keyword checks while
+the room is still noisy. These work with mono fallback too. The first check
+can start after 880 ms of buffered audio, including pre-roll. Short checks
+use up to 1.48 s of audio and normally require 720 ms of new input. The
+regular longer scans and endpoint checks continue. If a native hit fails its
+voice check, the app can immediately retry the same name using a snapshot
+ending at that hit. The checks run locally and may increase battery use.
+
+The early detector uses a shorter trailing-blank requirement and the existing
+keyword threshold. It requires a detected keyword, a matching saved phone
+phrase, and both speaker and spectral checks on the detected span with up to
+120 ms on either side. A new transcript, a shortcut or a speaker score alone
+cannot trigger it. A profile without spectral observations can still use the
+ordinary detector. The enhanced worker also handles background transcription
+of complete phone utterances so the microphone reader can keep listening.
+
+To compare, keep the same phone position and PC playback volume. Confirm
+that Saved wakes lists Hey Notes for the phone. Try the series alone, then
+say Hey Notes during uninterrupted dialogue. Look for one cue and a new
+Last accepted wake time. Repeat in quiet. A mono mic still captures both
+voices together and can miss the phrase when they overlap.

@@ -3,7 +3,8 @@ package com.praveen.ridernotes.recording
 /** Short, time-aligned PCM from one AudioRecord only. Reader thread owns the rings. */
 internal class WakeEnhancementWindow {
     class Clip(val primary: FloatArray, val other: FloatArray?, val maxLag: Int, val endpoint: Boolean,
-               val preferOther: Boolean = false) {
+               val preferOther: Boolean = false, val early: Boolean = false,
+               val expectedGroup: String? = null) {
         fun clear() {
             primary.fill(0f)
             other?.fill(0f)
@@ -21,9 +22,11 @@ internal class WakeEnhancementWindow {
     private var quiet = 0
     private var rolling = false
     private var lastAttempt: Long? = null
+    private var lastEarlyEnd = 0L
 
     fun accept(primary: ShortArray, other: ShortArray?, count: Int, maxLag: Int,
-               primaryActivity: RecordingSpeechActivity, now: Long, otherActivity: RecordingSpeechActivity? = null): Clip? {
+               primaryActivity: RecordingSpeechActivity, now: Long, otherActivity: RecordingSpeechActivity? = null,
+               earlyChecks: Boolean = false, enrolledHit: String? = null): Clip? {
         val activity = merge(primaryActivity, if (other == null) null else otherActivity)
         if (count !in 1..primary.size || (other != null && count > other.size) ||
             activity == RecordingSpeechActivity.UNAVAILABLE) {
@@ -39,6 +42,14 @@ internal class WakeEnhancementWindow {
             left[index] = primary[i]
             if (bound > 0) right[index] = other!![i]
         }
+        // Freeze at the detector's frame, even if the room never goes quiet.
+        // A failed native voice check may retry just that name on this snapshot.
+        // KWS itself is sufficient to schedule it if the speech gate missed onset.
+        if (earlyChecks && enrolledHit != null && written >= PAD) {
+            lastEarlyEnd = written
+            return snapshot(maxOf(0L, written - EARLY_LENGTH), endpoint = false,
+                early = true, expectedGroup = enrolledHit)
+        }
         if (activity == RecordingSpeechActivity.NO_SPEECH) {
             if (start < 0) return null
             quiet += count
@@ -48,7 +59,16 @@ internal class WakeEnhancementWindow {
             if (primaryActivity == RecordingSpeechActivity.SPEECH) lastPrimarySpeech = written
             if (activity == RecordingSpeechActivity.SPEECH) lastSpeech = written
             quiet = 0
-            if (written - start < CAPACITY) return null
+            val rollingDue = written - start >= CAPACITY &&
+                (lastAttempt?.let { now - it >= INTERVAL_MS } ?: true)
+            if (!rollingDue) {
+                // This does not consume an endpoint or its rate limit. At most
+                // one short keyword-only trial per hop of *new* speech audio.
+                if (!earlyChecks || written - start < FIRST_CHECK || lastSpeech <= lastEarlyEnd ||
+                    written - lastEarlyEnd < EARLY_HOP) return null
+                lastEarlyEnd = written
+                return snapshot(maxOf(start, written - EARLY_LENGTH), endpoint = false, early = true)
+            }
         }
 
         // Continuous competing speech may never give us an endpoint. In that
@@ -61,7 +81,7 @@ internal class WakeEnhancementWindow {
         val tail = ended && rolling && lastScanEnd > 0 && lastSpeech - lastScanEnd >= 6_400
         val usable = lastSpeech > from && written - from >= PAD &&
             (tail || lastAttempt?.let { now - it >= INTERVAL_MS } ?: true)
-        val preferOther = lag > 0 && lastPrimarySpeech <= from
+        val result = if (usable) snapshot(from, isShort) else null
         if (ended) {
             start = -1L
             lastSpeech = -1L
@@ -74,11 +94,17 @@ internal class WakeEnhancementWindow {
         }
         if (!usable) return null
         lastAttempt = now
+        lastEarlyEnd = written
         if (!ended) lastScanEnd = written
+        return result
+    }
+
+    private fun snapshot(from: Long, endpoint: Boolean, early: Boolean = false, expectedGroup: String? = null): Clip {
         fun copy(buffer: ShortArray) = FloatArray((written - from).toInt()) {
             buffer[((from + it) % CAPACITY).toInt()] / 32768f
         }
-        return Clip(copy(left), if (lag > 0) copy(right) else null, lag, isShort, preferOther)
+        return Clip(copy(left), if (lag > 0) copy(right) else null, lag, endpoint,
+            preferOther = lag > 0 && lastPrimarySpeech <= from, early = early, expectedGroup = expectedGroup)
     }
 
     fun reset() {
@@ -90,6 +116,7 @@ internal class WakeEnhancementWindow {
         lastSpeech = -1L
         lastPrimarySpeech = -1L
         lastScanEnd = 0L
+        lastEarlyEnd = 0L
         quiet = 0
         rolling = false
         // Keep the minimum interval across route changes.
@@ -110,6 +137,9 @@ internal class WakeEnhancementWindow {
 
         private const val PAD = 3_200 // 200 ms before speech and after the last voiced frame
         private const val CAPACITY = 48_000
+        private const val FIRST_CHECK = 14_080 // 880 ms including pre-roll
+        private const val EARLY_LENGTH = 23_680 // 1.48 s with a fresh keyword stream
+        private const val EARLY_HOP = 11_520 // 720 ms
         private const val INTERVAL_MS = 2_000L
     }
 }

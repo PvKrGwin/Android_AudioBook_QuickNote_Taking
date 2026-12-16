@@ -19,10 +19,13 @@ internal data class VoiceSignaturePhrase(val spoken: String, val group: String) 
 internal object VoiceSignatureCatalog {
     private val numbers = linkedMapOf(10 to "ten", 20 to "twenty", 30 to "thirty",
         40 to "forty", 50 to "fifty", 60 to "sixty")
+    private val separators = Regex("[\\p{P}\\s]+")
+    private val numberPatterns = numbers.map { (n, word) -> Regex("\\b$n\\b") to word }
 
     fun normalize(text: String): String {
-        var normalized = text.lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\s]+"), " ").trim()
-        for ((n, word) in numbers) normalized = normalized.replace(Regex("\\b$n\\b"), word)
+        var normalized = text.lowercase(Locale.ROOT).replace(separators, " ").trim()
+        if (normalized.none { it in '0'..'9' }) return normalized
+        for ((pattern, word) in numberPatterns) normalized = normalized.replace(pattern, word)
         return normalized
     }
 
@@ -76,14 +79,17 @@ internal object VoiceSignatureCatalog {
         is VoiceCommand.Rewind -> if (amountOnly) "amount_${command.seconds}" else "rewind_${command.seconds}"
     }
 
-    fun wakeGroup(text: String): String? {
-        val words = normalize(text)
-        return VoiceWakeAddress.entries.firstOrNull { address ->
-            address.spokenNames.any { name ->
-                VoiceWakeAddress.noteVariants.any { suffix -> words == normalize("$name $suffix") }
+    // Index whole phrases once, keeping the first address if two aliases ever coincide.
+    private val wakeGroups = buildMap<String, String> {
+        for (address in VoiceWakeAddress.entries) {
+            for (name in address.spokenNames) for (suffix in VoiceWakeAddress.noteVariants) {
+                val words = normalize("$name $suffix")
+                if (words !in this) put(words, address.wakeKeyword)
             }
-        }?.wakeKeyword
+        }
     }
+
+    fun wakeGroup(text: String): String? = wakeGroups[normalize(text)]
 
     /** Reject a known different phrase even if it executes the same action. */
     fun transcriptMatches(phrase: VoiceSignaturePhrase, text: String): Boolean {

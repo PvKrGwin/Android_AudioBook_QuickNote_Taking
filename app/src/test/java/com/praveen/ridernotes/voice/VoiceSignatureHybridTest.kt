@@ -36,6 +36,27 @@ class VoiceSignatureHybridTest {
             VoiceSignatureTextEngine.LOCAL, "clay", false, false).command)
     }
 
+    @Test fun wakeLookupRequiresOneCompleteAddressAndPreservesEveryAlias() {
+        for (address in VoiceWakeAddress.entries) {
+            for (name in address.spokenNames) for (suffix in VoiceWakeAddress.noteVariants) {
+                val words = "$name $suffix"
+                assertEquals(words, address.wakeKeyword, VoiceSignatureCatalog.wakeGroup(words))
+            }
+        }
+        assertEquals("hey_wake", VoiceSignatureCatalog.wakeGroup("  HEY,\tNOTES! "))
+        assertEquals("tik_tik_wake", VoiceSignatureCatalog.wakeGroup("Tik-Tik… Notes"))
+        listOf("", "HERE WE GO", "Hey", "Notes", "HeyNotes", "say Hey Notes", "Hey Notes stop",
+            "Hey Notes Panda Notes", "Panda Back").forEach { words ->
+            assertNull(words, VoiceSignatureCatalog.wakeGroup(words))
+        }
+    }
+
+    @Test fun normalizationExpandsOnlyStandaloneSupportedNumbers() {
+        assertEquals("rewind ten twenty thirty forty fifty sixty seconds",
+            VoiceSignatureCatalog.normalize(" REWIND 10,20 / 30\t40-50 60 seconds!"))
+        assertEquals("x10 20x 130 40s 500 65", VoiceSignatureCatalog.normalize("X10 20X 130 40s 500 65"))
+    }
+
     @Test fun fallbackOnlyUsesEnrolledWakeGroupsAndBoundedWholePhrase() {
         val profile = train("Rider Notes", "Right note")
         val engine = VoiceSignatureTextEngine.LOCAL

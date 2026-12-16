@@ -9,18 +9,29 @@ import kotlin.math.roundToLong
  * stream that is replaced, not reset in-place. Refuse missing, out-of-order,
  * expired, or impossible timestamps instead of matching unrelated history.
  */
-internal fun voiceSignatureKeywordAudio(history: RecentVoiceSamples, timestamps: FloatArray): FloatArray? {
+internal fun voiceSignatureKeywordAudio(history: RecentVoiceSamples, timestamps: FloatArray,
+                                       tight: Boolean = false): FloatArray? {
     if (timestamps.isEmpty() || timestamps.any { !it.isFinite() || it < 0f }) return null
     if (timestamps.indices.drop(1).any { timestamps[it] < timestamps[it - 1] }) return null
     val first = (timestamps.first() * 16_000.0).roundToLong()
     val last = (timestamps.last() * 16_000.0).roundToLong()
     if (last > history.sampleCount || last - first > 16_000 * 3L) return null
-    val from = (first - 3200L).coerceAtLeast(0L)
-    val end = (last + 4800L).coerceAtMost(history.sampleCount)
+    val from = (first - if (tight) 1_920L else 3_200L).coerceAtLeast(0L)
+    val end = (last + if (tight) 1_920L else 4_800L).coerceAtMost(history.sampleCount)
     if (from < history.sampleCount - 16_000L * 4 || end - from < 3200L) return null
     val tail = history.since(from)
     return try { tail.copyOfRange(0, (end - from).toInt().coerceAtMost(tail.size)) }
     finally { tail.fill(0f) }
+}
+
+/** Call only at the frame that emitted the keyword. An automatic decoder
+ * reset can leave timestamps in range of the ring yet pointing at old speech.
+ * A fresh buffered trial must locate the actual phrase again in that case. */
+internal fun liveKeywordAudio(history: RecentVoiceSamples, timestamps: FloatArray,
+                              tight: Boolean): FloatArray? {
+    val end = timestamps.lastOrNull()?.takeIf { it.isFinite() && it >= 0f } ?: return null
+    if (history.sampleCount - (end * 16_000.0).roundToLong() > 16_000L) return null
+    return voiceSignatureKeywordAudio(history, timestamps, tight)
 }
 
 /**

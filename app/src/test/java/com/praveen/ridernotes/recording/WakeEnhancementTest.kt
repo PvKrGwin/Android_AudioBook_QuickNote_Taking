@@ -8,6 +8,86 @@ class WakeEnhancementTest {
     private val speech = RecordingSpeechActivity.SPEECH
     private val quiet = RecordingSpeechActivity.NO_SPEECH
 
+    @Test fun earlyChecksDoNotWaitForSilenceOrReplaceLongerKeywordChecks() {
+        val window = WakeEnhancementWindow()
+        val checks = mutableListOf<Int>()
+        val regular = mutableListOf<Int>()
+        for (i in 1..125) {
+            val chunk = ShortArray(640) { i.toShort() }
+            val clip = window.accept(chunk, null, 640, 0, speech, 40L * i, earlyChecks = true) ?: continue
+            assertFalse(clip.endpoint)
+            if (clip.early) {
+                checks.add(i)
+                assertEquals(minOf(37, i) * 640, clip.primary.size)
+                assertEquals(i / 32768f, clip.primary.last(), 0f)
+            } else regular.add(i)
+            clip.clear()
+        }
+        assertEquals(listOf(22, 40, 58, 93, 111), checks)
+        assertEquals(listOf(75, 125), regular)
+    }
+
+    @Test fun earlyTrialDoesNotConsumeAnEndpointOrDependOnPriorTranscriptCooldown() {
+        val window = WakeEnhancementWindow()
+        val pcm = ShortArray(640) { 101 }
+        val results = mutableListOf<WakeEnhancementWindow.Clip>()
+        for (i in 1..55) {
+            val activity = if (i in 26..30) quiet else speech
+            window.accept(pcm, null, 640, 0, activity, i * 40L, earlyChecks = true)?.let(results::add)
+        }
+        assertEquals(listOf(true, false, true), results.map { it.early })
+        assertTrue(results[1].endpoint)
+        assertEquals(30 * 640, results[1].primary.size)
+    }
+
+    @Test fun failedNativeCheckFreezesOnlyPastAudioAndCannotChangeTheWakeName() {
+        val window = WakeEnhancementWindow()
+        val before = ShortArray(640) { 200 }
+        repeat(15) { window.accept(before, null, 640, 0, speech, it * 40L, earlyChecks = true) }
+        val clip = window.accept(before, null, 640, 0, speech, 640, earlyChecks = true,
+            enrolledHit = "hey_wake")!!
+        before.fill(900)
+        repeat(90) { window.accept(before, null, 640, 0, speech, 680 + it * 40L, earlyChecks = true) }
+        assertTrue(clip.primary.all { it == 200 / 32768f })
+        assertTrue(clip.early)
+        assertFalse(clip.endpoint)
+        val ids = setOf("hey notes")
+        val span = FloatArray(4800)
+        assertTrue(eligibleEarlyWake(clip, "hey_wake", ids, span))
+        assertFalse(eligibleEarlyWake(clip, "panda_wake", setOf("panda notes"), span))
+        assertFalse(eligibleEarlyWake(clip, "hey_back", ids, span))
+        assertFalse(eligibleEarlyWake(clip, "HERE WE GO", ids, span))
+        assertFalse(eligibleEarlyWake(clip, "hey_wake", emptySet(), span))
+        assertFalse(eligibleEarlyWake(clip, "hey_wake", ids, null))
+        assertFalse(eligibleEarlyWake(clip, "hey_wake", ids, FloatArray(3100)))
+        assertFalse(eligibleEarlyWake(clip, "hey_wake", ids, FloatArray(12000)))
+    }
+
+    @Test fun speculativeChecksCannotDisplaceFrozenHitsOrSurviveReset() {
+        val waiting = WakeClipSlot()
+        fun item(endpoint: Boolean = false, expected: String? = null) =
+            WakeEnhancementWindow.Clip(FloatArray(3200) { .2f }, null, 0, endpoint,
+                early = !endpoint, expectedGroup = expected)
+        val early = item()
+        val endpoint = item(true)
+        val hit = item(expected = "hey_wake")
+        val late = item()
+        var admissions = 0
+        waiting.offer(early) { fail("Superseded early clip") }
+        waiting.offer(endpoint) { fail("Superseded endpoint") }
+        waiting.offer(hit) { admissions++ }
+        waiting.offer(late) { fail("A newer scan cannot replace a native candidate") }
+        assertTrue(listOf(early, endpoint, late).all { it.primary.all { v -> v == 0f } })
+        waiting.runNext()
+        waiting.runNext()
+        assertEquals(1, admissions)
+        val stale = item()
+        waiting.offer(stale) { fail("Result survived reset") }
+        waiting.clear()
+        waiting.runNext()
+        assertTrue(stale.primary.all { it == 0f })
+    }
+
     @Test fun fullSpeechRetryRequiresOnlyOneWakeAndACompleteEndpoint() {
         assertEquals("hey_wake", retryWakeAddress(true, setOf("hey_wake"))?.wakeKeyword)
         assertNull(retryWakeAddress(false, setOf("hey_wake")))

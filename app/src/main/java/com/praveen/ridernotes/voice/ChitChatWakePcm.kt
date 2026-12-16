@@ -12,7 +12,8 @@ internal class ChitChatWakePcm(
     context: Context,
     val threshold: Float,
     private val target: Target = Target.Wake,
-    private val retainMatchAudio: Boolean = false
+    private val retainMatchAudio: Boolean = false,
+    private val earlyWake: Boolean = false
 ) : AutoCloseable {
     enum class Target(internal val assetFileName: String) {
         Wake("chit_chat_wake.txt"),
@@ -32,7 +33,10 @@ internal class ChitChatWakePcm(
                 tokens = "voice-keyword/tokens.txt", numThreads = 1, provider = "cpu", modelType = "zipformer2"
             ),
             maxActivePaths = 24, keywordsFile = "voice-keyword/${target.assetFileName}",
-            keywordsScore = 2.0f, keywordsThreshold = threshold, numTrailingBlanks = 2
+            keywordsScore = 2.0f, keywordsThreshold = threshold,
+            // Only the additional, speaker-verified phone scan can finish on
+            // the first blank. Live wake, shortcuts and recording stay unchanged.
+            numTrailingBlanks = if (earlyWake && target == Target.Wake) 0 else 2
         )
     )
     private var stream = try { spotter.createStream() } catch (error: Throwable) {
@@ -46,22 +50,28 @@ internal class ChitChatWakePcm(
     var lastMatchedText: String? = null
         private set
     private var closed = false
-    // Kotlin timestamps for idle wake refer to this fresh native stream. The
-    // recording-stop stream deliberately resets in-place and is not included.
+    // A native silence reset can restart token times inside a long-lived stream.
+    // Never use an old slice as the speaker evidence for a new detection.
     private val matchHistory = if (retainMatchAudio && target == Target.Wake) RecentVoiceSamples(16_000 * 4) else null
     var lastMatchedAudio: FloatArray? = null
         private set
 
-    fun accept(samples: ShortArray, count: Int): Boolean {
+    fun accept(samples: ShortArray, count: Int, realSamples: Int = count): Boolean {
         lastMatchedKeyword = null
         lastMatchedText = null
         lastMatchedAudio?.fill(0f)
         lastMatchedAudio = null
         if (closed || count <= 0) return false
-        require(count <= samples.size)
+        require(count <= samples.size && realSamples in 0..count)
         val wave = FloatArray(count) { samples[it] / 32768f }
-        matchHistory?.append(wave)
-        stream.acceptWaveform(wave, 16000)
+        try {
+            if (realSamples == count) matchHistory?.append(wave)
+            else if (realSamples > 0 && matchHistory != null) {
+                val real = wave.copyOf(realSamples)
+                try { matchHistory.append(real) } finally { real.fill(0f) }
+            }
+            stream.acceptWaveform(wave, 16000)
+        } finally { wave.fill(0f) }
         while (spotter.isReady(stream)) {
             spotter.decode(stream)
             decodedFrames++
@@ -76,7 +86,7 @@ internal class ChitChatWakePcm(
             }
             if (accepted) {
                 lastMatchedAudio = matchHistory?.let { history ->
-                    voiceSignatureKeywordAudio(history, result.timestamps)
+                    liveKeywordAudio(history, result.timestamps, earlyWake)
                 }
                 lastMatchedKeyword = keyword
                 lastMatchedText = result.tokens.joinToString("").replace('\u2581', ' ').trim()

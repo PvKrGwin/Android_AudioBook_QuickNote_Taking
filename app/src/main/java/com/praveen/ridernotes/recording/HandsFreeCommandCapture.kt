@@ -45,6 +45,8 @@ internal class HandsFreeCommandCapture(
     private val paused = AtomicBoolean(false)
     private val resetRequested = AtomicBoolean(false)
     private val wakeQueued = AtomicBoolean(false)
+    // A speculative Scrib lookup must never reserve the live keyword detector.
+    private val wakeProbePending = AtomicBoolean(false)
     // The microphone reader also owns the detector, including its release.
     private var lastDiagnosticAt = 0L
     private var energy = 0.0
@@ -58,6 +60,8 @@ internal class HandsFreeCommandCapture(
     private var microphoneLabel = "Microphone route pending"
     @Volatile private var scribText = "No Scrib result yet"
     @Volatile private var lastWakePhrase = "No wake phrase detected yet"
+    @Volatile private var lastWakeAt: Long? = null
+    @Volatile private var savedWakeStatus = ""
     @Volatile private var localWords = "No command words decoded yet"
     @Volatile private var localStatus = "Local command recognizer starting"
     @Volatile private var lastScribWords = "No fallback words decoded yet"
@@ -367,17 +371,21 @@ internal class HandsFreeCommandCapture(
         postIfOpen { finishCommand(generation, null) }
     }
 
-    private fun wake(phrase: String, expectedGeneration: Long? = null, expectedEpoch: Long? = null) {
+    // Reader-owned history. Freeze it before handing a candidate to asynchronous Scrib.
+    private fun measuredSpeakerFloor() = if (microphone.speakerPlaybackActive) speakerNoiseFloor.estimate() else null
+
+    private fun wake(phrase: String, expectedGeneration: Long? = null, expectedEpoch: Long? = null,
+                     speakerFloor: Double? = measuredSpeakerFloor()) {
         if (!wakeQueued.compareAndSet(false, true)) return
         val idleGeneration = synchronized(windowLock) { expectedGeneration ?: windowGeneration }
-        // Freeze the recent filtered background estimate at wake detection;
-        // never learn from the acknowledgement or the user's command.
-        val measuredSpeakerFloor = if (microphone.speakerPlaybackActive) speakerNoiseFloor.estimate() else null
         postIfOpen {
-            wakeQueued.set(false)
-            if (synchronized(windowLock) { windowGeneration != idleGeneration ||
-                    (expectedEpoch != null && microphoneRouteRevision != expectedEpoch) }) return@postIfOpen
-            admitWake(phrase, measuredSpeakerFloor)
+            // Hold the single admission until the command turn owns the mic.
+            // A concurrent detector must not see an idle gap before beginWindow.
+            try {
+                if (synchronized(windowLock) { windowGeneration != idleGeneration ||
+                        (expectedEpoch != null && microphoneRouteRevision != expectedEpoch) }) return@postIfOpen
+                admitWake(phrase, speakerFloor)
+            } finally { wakeQueued.set(false) }
         }
     }
 
@@ -386,8 +394,12 @@ internal class HandsFreeCommandCapture(
             // Do not feed the acknowledgement sound into command recognition.
             val generation = beginWindow(false, Long.MAX_VALUE, SystemClock.elapsedRealtime() + 20000L)
                 ?: return
+            cancelPersonalWakeProbe()
             wakeSpeakerFloorDbfs = measuredSpeakerFloor
             lastWakePhrase = phrase
+            lastWakeAt = SystemClock.elapsedRealtime()
+            wakeSpeechStatus = "Wake accepted · command follows the cue"
+            wakeCandidateWords = "Accepted wake · $phrase"
             onWakeDetected(phrase)
             if (!isCurrentWindow(generation)) return
             scheduleWindowExpiry(generation)
@@ -453,8 +465,14 @@ internal class HandsFreeCommandCapture(
         if (personalVoice == null && !enhance) return null
         if (route != cachedWakeRoute) {
             cachedWakeRoute = route
-            hasWakeEnrollment = personalVoice != null &&
-                VoiceSignatureLearnedCommands.hasSavedWake(personalVoice.profile(route))
+            val profile = personalVoice?.profile(route)
+            val saved = VoiceWakeAddress.entries.filter {
+                VoiceSignatureLearnedCommands.savedWakeIds(profile, it.wakeKeyword).isNotEmpty()
+            }
+            hasWakeEnrollment = saved.isNotEmpty()
+            savedWakeStatus = if (personalVoice == null) "" else
+                "Saved wakes · ${route?.displayName ?: "unknown mic"} · " +
+                    saved.joinToString { it.displayName }.ifBlank { "none available" }
             personalWakeSpeech.reset()
             enhancementWindow?.reset()
             personalWakeVad?.accept(samples, 0, eligible = false)
@@ -485,7 +503,8 @@ internal class HandsFreeCommandCapture(
                 otherWakeVad = runCatching { HandsFreeSpeechActivityDetector(appContext) }.getOrNull()
             }
             val second = other?.let { otherWakeVad?.accept(it, count) }
-            enhancementWindow?.accept(samples, other, count, lag, activity, now, second)
+            enhancementWindow?.accept(samples, other, count, lag, activity, now, second,
+                earlyChecks = wakeOptions.highSensitivity && hasWakeEnrollment, enrolledHit = enrolledGroup)
         } else null
         val state = if (hasWakeEnrollment) personalWakeSpeech.detail else "Phone wake"
         wakeSpeechStatus = "Stage 1B · $state · ${detector.diagnostic}"
@@ -503,7 +522,10 @@ internal class HandsFreeCommandCapture(
             // Worker results are drained on the next verified phone PCM frame.
             if (microphone.signatureRoute == VoiceSignatureRoute.PHONE) {
                 enhancementStatus = status
-                if (address != null) wake(address.displayName, generation, epoch)
+                if (address != null) {
+                    personalVoiceStatus = "Enhanced wake accepted · ${address.displayName}"
+                    wake(address.displayName, generation, epoch)
+                }
             }
         }
     }
@@ -511,19 +533,25 @@ internal class HandsFreeCommandCapture(
     /** Stage 2 on a bounded speech endpoint when the primary grammar missed.
      * Decode first; no speaker embedding or spectrum FFT for ordinary talk.
      * The novel path is deliberately restricted to plausible full wake words. */
-    private fun checkSecondaryPersonalWake(audio: FloatArray) {
+    private fun checkSecondaryPersonalWake(audio: FloatArray, decoded: String? = null,
+                                           startedAt: Long = SystemClock.elapsedRealtime()) {
         val verifier = personalVoice ?: return
         val route = microphone.signatureRoute
         val epoch = microphoneRouteRevision
         val generation = synchronized(windowLock) { windowGeneration }
         val profile = verifier.profile(route) ?: return
         if (!idleCandidateCurrent(epoch, generation)) return
-        val startedAt = SystemClock.elapsedRealtime()
         fun current() = idleCandidateCurrent(epoch, generation) &&
             SystemClock.elapsedRealtime() - startedAt < 15_000L
-        personalVoiceStatus = "Stage 2 · decoding bounded speech candidate"
-        postIfOpen { onDiagnostics(commandDiagnostics()) }
-        val text = commandRecognizer?.let { recognizer ->
+        if (decoded == null && enhancement != null && route == VoiceSignatureRoute.PHONE) {
+            enhancement.decodeOriginal(audio, startedAt, eligible = {
+                !resetRequested.get() && current()
+            }) { original, words ->
+                if (microphone.signatureRoute == route) checkSecondaryPersonalWake(original, words, startedAt)
+            }
+            return
+        }
+        val text = decoded ?: commandRecognizer?.let { recognizer ->
             runCatching {
                 recognizer.reset()
                 val pcm = ShortArray(audio.size) { (audio[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
@@ -553,7 +581,7 @@ internal class HandsFreeCommandCapture(
                     return
                 }
             } else {
-                personalVoiceStatus = "Stage 2 rejected · no unambiguous enrolled wake phrase in decoded speech"
+                personalVoiceStatus = "Stage 2 · words did not match a single saved wake"
             }
             postIfOpen { onDiagnostics(commandDiagnostics()) }
             return
@@ -570,45 +598,43 @@ internal class HandsFreeCommandCapture(
      * A real, bounded Scrib result must independently confirm the same group. */
     private fun checkSecondaryScrib(audio: FloatArray, profile: com.praveen.ridernotes.voice.VoiceSignatureProfile,
                                     group: String, epoch: Long, generation: Long, startedAt: Long) {
-        if (!idleCandidateCurrent(epoch, generation) || !wakeQueued.compareAndSet(false, true)) return
+        fun current() = idleCandidateCurrent(epoch, generation) &&
+            SystemClock.elapsedRealtime() - startedAt < 15_000L
+        if (!current() || !wakeProbePending.compareAndSet(false, true)) return
         val copy = audio.copyOf()
-        fun current() = synchronized(windowLock) {
-            !closed.get() && !paused.get() && wakeQueued.get() && commandUntil == 0L &&
-                windowGeneration == generation && microphoneRouteRevision == epoch &&
-                SystemClock.elapsedRealtime() - startedAt < 15_000L &&
-                commandTurn.canWake(SystemClock.elapsedRealtime()) && ControlOwnership.snapshot.lease == null
-        }
+        val speakerFloor = measuredSpeakerFloor()
+        val voiceCheck = personalVoiceStatus
         main.post {
-            fun finish(accepted: Boolean) {
-                val eligible = current()
-                personalWakeProbe?.close()
-                personalWakeProbe = null
-                wakeQueued.set(false)
-                resetRequested.set(true)
-                if (!closed.get()) onDiagnostics(commandDiagnostics())
-                val address = VoiceWakeAddress.entries.firstOrNull { it.wakeKeyword == group }
-                if (accepted && eligible && address != null) wake(address.displayName, generation, epoch)
-            }
             if (!current()) {
                 copy.fill(0f)
-                finish(false)
+                wakeProbePending.set(false)
             } else {
                 lateinit var probe: ScribCommandProbe
                 probe = ScribCommandProbe(appContext) { words ->
                     if (personalWakeProbe !== probe || words == "Scrib: decoding…") return@ScribCommandProbe
+                    cancelPersonalWakeProbe()
+                    if (!current()) return@ScribCommandProbe
                     val candidate = if (isDecodedScribText(words))
                         VoiceSignatureLearnedCommands.fallbackWake(profile, VoiceSignatureTextEngine.SCRIB, words) else null
                     val matched = candidate?.group == group
+                    if (!current()) return@ScribCommandProbe
                     wakeCandidateWords = "Secondary Scrib candidate: $words"
-                    personalVoiceStatus += if (matched) " · Scrib confirmed same wake" else " · Scrib rejected wake"
-                    finish(matched)
+                    personalVoiceStatus = voiceCheck + if (matched) " · Scrib confirmed same wake" else " · Scrib rejected wake"
+                    onDiagnostics(commandDiagnostics())
+                    val address = VoiceWakeAddress.entries.firstOrNull { it.wakeKeyword == group }
+                    if (matched && address != null && current()) wake(address.displayName, generation, epoch, speakerFloor)
                 }
                 personalWakeProbe = probe
-                personalVoiceStatus += " · verifying learned Scrib alias"
+                personalVoiceStatus = "$voiceCheck · verifying learned Scrib alias"
                 onDiagnostics(commandDiagnostics())
                 try { probe.submit(copy) } catch (_: Exception) {
-                    personalVoiceStatus += " · Scrib unavailable"
-                    finish(false)
+                    if (personalWakeProbe === probe) {
+                        cancelPersonalWakeProbe()
+                        if (current()) {
+                            personalVoiceStatus = "$voiceCheck · Scrib unavailable"
+                            onDiagnostics(commandDiagnostics())
+                        }
+                    }
                 } finally { copy.fill(0f) }
             }
         }
@@ -618,8 +644,7 @@ internal class HandsFreeCommandCapture(
         val probe = personalWakeProbe ?: return
         personalWakeProbe = null
         probe.close()
-        wakeQueued.set(false)
-        resetRequested.set(true)
+        wakeProbePending.set(false)
     }
 
     private fun playWakeCue(generation: Long) {
@@ -665,12 +690,14 @@ internal class HandsFreeCommandCapture(
     private fun beginInlineBack(phrase: String) {
         val now = SystemClock.elapsedRealtime()
         val generation = beginWindow(true, now, now + 18000L) ?: return
+        postIfOpen { if (isCurrentWindow(generation)) cancelPersonalWakeProbe() }
         if (!inlineBackAudio.begin()) {
             postIfOpen { finishCommand(generation, null) }
             return
         }
         // No acknowledgement beep or reset here: Back 20 may still be being spoken.
         lastWakePhrase = phrase
+        lastWakeAt = SystemClock.elapsedRealtime()
         wakeCueStatus = "Inline Back shortcut · retaining complete phrase"
         scribText = "Finishing Back phrase"
         postIfOpen {
@@ -1091,6 +1118,7 @@ internal class HandsFreeCommandCapture(
             speakerNoiseFloor.reset()
             commandLevelStatus = "Command level gate waiting · ${wakeOptions.minimumCommandDbfs} dBFS configured"
             inlineBackAudio.reset()
+            enhancement?.discardQueued()
             enhancementWindow?.reset()
             personalWakeSpeech.reset()
             personalWakeVad?.accept(samples, 0, eligible = false)
@@ -1121,7 +1149,7 @@ internal class HandsFreeCommandCapture(
             commandUntil != 0L -> captureCommand(samples, count)
             else -> {
                 val now = SystemClock.elapsedRealtime()
-                if (commandTurn.canWake(now) && (personalVoice == null || !wakeQueued.get())) {
+                if (commandTurn.canWake(now) && !wakeQueued.get()) {
                     if (microphone.speakerPlaybackActive) speakerNoiseFloor.observe(samples, count)
                     else speakerNoiseFloor.reset()
                     if (cooldownObserved) {
@@ -1134,14 +1162,29 @@ internal class HandsFreeCommandCapture(
                     val keyword = active.lastMatchedKeyword
                     val nativeGroup = keyword?.takeIf { matched && VoiceWakeAddress.isWakeKeyword(it) }
                         ?.let { VoiceWakeAddress.fromKeyword(it)?.wakeKeyword }
+                    if (matched) {
+                        val phrase = active.lastMatchedText?.takeIf { it.isNotBlank() }
+                            ?: VoiceWakeAddress.displayForKeyword(keyword) ?: "Wake phrase"
+                        if (VoiceWakeAddress.isBackKeyword(keyword)) beginInlineBack(phrase)
+                        else if (personalVoice == null) wake(phrase)
+                        else checkNativePersonalWake(keyword, phrase, active.lastMatchedAudio)
+                    }
+                    // Stop on the first accepted wake, even if other speech
+                    // continues. Do not start a new endpoint or consume further
+                    // wake PCM while the cue is being admitted on main.
+                    if (wakeQueued.get() || commandUntil != 0L || paused.get()) {
+                        enhancement?.discardQueued()
+                        return
+                    }
                     val batch = observePersonalWakeSpeech(samples, count, now, other, lag, nativeGroup)
                     try {
-                        if (matched) {
-                            val phrase = active.lastMatchedText?.takeIf { it.isNotBlank() }
-                                ?: VoiceWakeAddress.displayForKeyword(keyword) ?: "Wake phrase"
-                            if (VoiceWakeAddress.isBackKeyword(keyword)) beginInlineBack(phrase)
-                            else if (personalVoice == null) wake(phrase)
-                            else checkNativePersonalWake(keyword, phrase, active.lastMatchedAudio)
+                        // Honor a verified keyword before spending time on
+                        // transcription of a possibly unrelated conversation.
+                        enhancement?.drain()
+                        val clip = batch?.enhanced
+                        if (batch != null && clip != null && !wakeQueued.get() && commandUntil == 0L) {
+                            tryEnhancedWake(clip, now)
+                            batch.enhanced = null // Worker owns the audio now.
                         }
                         if (batch?.secondary != null && !wakeQueued.get() && commandUntil == 0L) {
                             // A native hit belongs only to its own VAD endpoint. Keep
@@ -1150,12 +1193,6 @@ internal class HandsFreeCommandCapture(
                             if (group == null) checkSecondaryPersonalWake(batch.secondary)
                             else checkNativePersonalWake(group, VoiceWakeAddress.displayForKeyword(group) ?: group,
                                 batch.secondary, completeUtterance = true)
-                        }
-                        enhancement?.drain()
-                        val clip = batch?.enhanced
-                        if (batch != null && clip != null && !wakeQueued.get() && commandUntil == 0L) {
-                            tryEnhancedWake(clip, now)
-                            batch.enhanced = null // Worker owns the audio now.
                         }
                     } finally {
                         batch?.secondary?.fill(0f)
@@ -1194,9 +1231,13 @@ internal class HandsFreeCommandCapture(
         main.post { if (!closed.get()) action() }
     }
 
-    private fun commandDiagnostics(): String = "Last wake words: $lastWakePhrase\nWake cue: $wakeCueStatus\n" +
-        (if (enhancementStatus.isEmpty()) "" else "$enhancementStatus\n") +
-        "$commandLevelStatus\n$wakeSpeechStatus\n$wakeCandidateWords\n$personalVoiceStatus\nLocal words: $localWords\n$localStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
+    private fun commandDiagnostics(): String {
+        val age = lastWakeAt?.let { " · ${(SystemClock.elapsedRealtime() - it) / 1000}s ago" }.orEmpty()
+        return "Last accepted wake · $lastWakePhrase$age\nLast wake cue · $wakeCueStatus\n" +
+            (if (savedWakeStatus.isEmpty()) "" else "$savedWakeStatus\n") +
+            (if (enhancementStatus.isEmpty()) "" else "$enhancementStatus\n") +
+            "$commandLevelStatus\n$wakeSpeechStatus\n$wakeCandidateWords\n$personalVoiceStatus\nLocal words: $localWords\n$localStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
+    }
 
 }
 
