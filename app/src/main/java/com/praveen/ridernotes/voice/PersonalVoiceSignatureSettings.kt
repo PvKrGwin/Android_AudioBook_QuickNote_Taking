@@ -70,7 +70,7 @@ internal fun PersonalVoiceSignatureSettings(
     ToggleChoice("Verify my wake phrases and commands", options.personalVoiceEnabled) {
         onOptions(options.copy(personalVoiceEnabled = it))
     }
-    Text("Optional, off by default. Verifies enrolled phrases before note recording, including the wake phrase, command and Back shortcut. Commands during an ongoing note are not yet protected. An untrained phrase or unavailable profile is rejected when enabled; enroll the phone and headset microphones you use.",
+    Text("Optional, off by default. Uses only saved exact phrases and your repeatedly observed, decoder-specific interpretations for wake, post-wake commands and the Back shortcut, with voice verification. The generic phonetic command aliases are used only when disabled. Commands during an ongoing note are not yet protected. Enroll the microphone you use and full timed Back phrases if needed.",
         style = MaterialTheme.typography.bodySmall)
     Text("Voice similarity: ${options.personalVoiceThreshold / 100.0}")
     Slider(

@@ -61,23 +61,29 @@ The optional setting is off by default. With it enabled, idle wake detection
 requires a verified microphone class and matching saved phrase. The ordinary
 post-wake command, duration and inline Back shortcut require the same candidate
 utterance's embedding for either decoder, so Scrib cannot bypass the check.
-Only the recognized action's saved phrase references may authorize a command;
-a known, untrained exact phrase is rejected. Learned decoder-specific whole
-utterance aliases are eligible for normal post-wake commands and rewind
-amounts only after the same interpretation is observed in at least two of
-five confirmed, saved samples for the microphone. The existing command stage,
-phrase-specific speaker match and similarity threshold still apply. Conflicts
-with a different built-in action or multiple learned actions require independent
-Scrib resolution or retry, not a guessed command. If the local personalized
-check fails, Scrib can independently resolve the same utterance; it cannot
-bypass voice verification. The native wake keyword trigger and addressed
-inline Back grammar are not expanded by these learned aliases. No available
-embedding/profile/route means reject rather than fall back to generic matching.
+Personalized recognition uses only exact enrolled phrases and learned
+decoder-specific whole-utterance interpretations observed in at least two of
+five confirmed, saved samples for the actual microphone. Generic parser
+aliases do not authorize a personalized command, even when they would be
+recognized with personalization off. The curated phrase label supplies the
+command; ambiguity with another literal command or a competing learned
+meaning requires independent Scrib resolution or retry. The native keyword
+spotter still proposes idle wake/Back candidates with its existing acoustic
+grammar. A normal wake candidate is re-decoded by the enrollment word model
+and, if needed, Scrib before it may play the required cue. Its native label
+alone is not sufficient. The bounded inline Back shortcut captures its
+complete utterance and must match its own saved full-phrase references;
+the catalog includes timed addressed Back phrases. Missing or unavailable
+profile/audio/voice evidence never falls back to generic recognition while
+personalization is enabled. The ordinary decoder and phonetic aliases
+remain unchanged when the feature is off. The existing wake spotter is
+still a candidate limitation: an arbitrary new alias cannot by itself add
+a previously undetectable wake phrase to the native model.
 The normal verified wake and retry playback pipeline remains intact. The wake
 acknowledgement uses a 1.2-second musical cue: Ga, Ma, Dha, Ni, upper Ga,
 upper Sa. Each note is struck once with a gentle bell-like octave layer.
-The swara variants remain equal-tempered G3 M1 D2 N3 with Sa at D4
-(293.665 Hz). A failed playback attempt still uses the existing bounded
+The Hindolam swaras are G2 M1 D1 N2 with Sa at D4 (293.665 Hz), an
+octave-below layer on every note, and light reverb within the 1.2-second clip. A failed playback attempt still uses the existing bounded
 retry and fail-closed admission policy. The musical phrase itself is not
 repeated after successful playback.
 The screen-on/off and short retry audio resources remain unchanged. The full

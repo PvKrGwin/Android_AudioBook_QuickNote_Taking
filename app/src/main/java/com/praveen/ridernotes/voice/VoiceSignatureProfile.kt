@@ -50,6 +50,11 @@ internal object VoiceSignatureCatalog {
         for (address in VoiceWakeAddress.entries) {
             val name = address.displayName.removeSuffix(" Notes")
             addGroup("rewind_request", "$name Back")
+            // Full shortcut utterances need their own trained references; the
+            // generic short-Back grammar may not fill in untrained durations.
+            for ((n, word) in numbers) {
+                addGroup("rewind_$n", "$name Back $word", "$name Back $word seconds")
+            }
             addGroup("stop", "${address.displayName} Stop", "${address.displayName} End")
             addGroup("exit", "${address.displayName} Exit")
         }
