@@ -27,6 +27,7 @@ jobs:
         run: |
           python scripts/render_rider_startup.py
           python scripts/refine_startup_finale.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
+          python scripts/refine_startup_mridangam.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
           python - <<'PY'
           import hashlib, pathlib, numpy as np
           from scipy.io.wavfile import read
@@ -39,7 +40,7 @@ jobs:
           assert np.max(np.abs(y[194000:207000])) > .15
           assert np.max(np.abs(y[209000:224000])) > .15
           print("PCM SHA256:",hashlib.sha256(p.read_bytes()).hexdigest())
-          assert hashlib.sha256(p.read_bytes()).hexdigest()=="f158f7b1c97251ccad1f8251ad9f2ea681582b45b5a281fdbcde3d779f9944e4", "Generated cue differs from audition"
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=="3432a46d19e192d3e2d2dbc084b8335785f2b5d9a1ccb5fa54d63ce278d39e22", "Generated cue differs from audition"
           PY
       - name: Commit generated audio to staging branch
         id: commit
@@ -93,9 +94,14 @@ jobs:
       - name: Fast-forward development branch only if unchanged
         shell: bash
         run: |
+          git fetch origin refs/heads/assets-m17.2-kadanakutuhalam-startup
+          test "$(git rev-parse FETCH_HEAD)" = "$(git rev-parse HEAD)" || { echo "Newer startup candidate exists; skipping stale promotion."; exit 0; }
           git fetch origin refs/heads/milestone-17.2-personal-voice-signature
           current=$(git rev-parse FETCH_HEAD)
           if [ "$current" = "$(git rev-parse HEAD)" ]; then exit 0; fi
-          test "$current" = "1112fa5cbe3948c2853408937ffcd7be3c565fa0" || { echo "Development branch advanced; manual review required."; exit 1; }
+          case "$current" in
+            1112fa5cbe3948c2853408937ffcd7be3c565fa0|7b389f50eea73e11fcc116eeb58a253d7c47a5b3) ;;
+            *) echo "Development branch advanced; manual review required."; exit 1 ;;
+          esac
           git merge-base --is-ancestor "$current" HEAD
           git push origin HEAD:refs/heads/milestone-17.2-personal-voice-signature
