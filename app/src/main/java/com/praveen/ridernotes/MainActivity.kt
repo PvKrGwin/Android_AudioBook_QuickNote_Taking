@@ -2404,7 +2404,8 @@ private fun DetectorScreen(
     var headerEntrancePlayed by rememberSaveable { mutableStateOf(false) }
     var logoEntrancePlayed by rememberSaveable { mutableStateOf(false) }
     var starFlourishPlayed by rememberSaveable { mutableStateOf(false) }
-    val headerEntrance = rememberBrandEntrance(headerEntrancePlayed, { headerEntrancePlayed = true })
+    val headerEntrance = rememberBrandEntrance(headerEntrancePlayed, { headerEntrancePlayed = true },
+        startupMusicEnabled = readingSettings.startupMusic)
     val starFlourish = rememberBrandEntrance(
         starFlourishPlayed, { starFlourishPlayed = true }, durationMillis = 5_200
     )
@@ -3256,6 +3257,11 @@ private fun DetectorScreen(
                                     ToggleChoice("Tap vibration", readingSettings.tapVibration) { enabled ->
                                         readingPreferences.update { it.copy(tapVibration = enabled) }
                                     }
+                                    ToggleChoice("Startup music", readingSettings.startupMusic) { enabled ->
+                                        readingPreferences.update { it.copy(startupMusic = enabled) }
+                                    }
+                                    Text("Play the Kadanakutuhalam theme with the opening animation. Skipped during other audio or recording.",
+                                        style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }

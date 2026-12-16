@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -42,6 +43,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.praveen.ridernotes.R
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.exp
@@ -50,19 +52,23 @@ import kotlin.math.sin
 /**
  * One finite clock per entrance. The caller owns its saveable played flag outside lazy items.
  * Claim before animating so rotation, scrolling and returning from permissions cannot replay it.
- * A paused or disposed entrance settles immediately; no media, microphone or ongoing frame loop.
+ * A paused or disposed entrance settles immediately. The optional opening music is
+ * a finite child of this same resumed lifecycle, never an ambient/background loop.
  */
 @Composable
 internal fun rememberBrandEntrance(
     alreadyPlayed: Boolean,
     onStarted: () -> Unit,
-    durationMillis: Int = 3_000
+    durationMillis: Int = 3_000,
+    startupMusicEnabled: Boolean = false
 ): State<Float> {
     val owner = LocalLifecycleOwner.current
     val progress = remember {
         Animatable(if (alreadyPlayed || !ValueAnimator.areAnimatorsEnabled()) 1f else 0f)
     }
     val onStart by rememberUpdatedState(onStarted)
+    val musicEnabled by rememberUpdatedState(startupMusicEnabled)
+    val app = LocalContext.current.applicationContext
     // Deliberately not keyed by alreadyPlayed: claiming the entrance must not cancel its tween.
     LaunchedEffect(owner, progress) {
         var claimed = alreadyPlayed
@@ -72,6 +78,7 @@ internal fun rememberBrandEntrance(
                 onStart()
                 try {
                     if (ValueAnimator.areAnimatorsEnabled()) {
+                        if (musicEnabled) launch { playRiderStartupMusic(app) { musicEnabled } }
                         progress.animateTo(1f, tween(durationMillis, easing = LinearEasing))
                     }
                 } finally {

@@ -1,0 +1,7 @@
+# Optional Kadanakutuhalam entrance cue
+
+The local Home checkbox **Startup music** defaults to on. It is independent of tap sounds and haptics, and stored only in local appearance preferences. The existing header entrance's one-shot lifecycle starts the music concurrently; the animation timing is unchanged and the UI is usable immediately. The existing saved entrance flag prevents replay on recomposition, scrolling, tab changes and configuration replacement. Reduced-motion mode skips the cue together with the entrance. A call, existing media, recording, hands-free session or control lease suppresses startup playback; focus loss, a new voice operation, disabling the option or leaving the foreground stops it. No microphone, global volume, route or synchronization behavior is changed.
+
+The original modeled instruments (veena, strings, drone, mridangam, ghatam, morsing) and backing rhythm are retained. Lead akshara = 180 ms; Sa, Ri, rest, Ma, rest, Dha (2), Ni, rest, Ga, Pa, rest, upper Sa. Final Sa starts at 2.172 s and sustains during the existing percussion finale. Two separate Sa/2-tuned morsing strokes follow the main four-second mix. Complete stereo cue = 4.85 s, 48 kHz, 16-bit. No live instrument recordings are used.
+
+The reproducible rendering source is stored under scripts. The staging workflow generates the raw resource, validates the PCM, builds Android and runs existing tests before fast-forwarding the M17.2 development branch. It must not overwrite an intervening change.
