@@ -7,7 +7,7 @@ permissions:
   contents: write
 concurrency:
   group: m17-2-startup-asset
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -85,3 +85,52 @@ jobs:
           name: RiderNotes-M17.2-Startup-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+  integrate-approved-startup:
+    needs: [render, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.render.outputs.sha }}
+          fetch-depth: 0
+      - name: Integrate only the tested startup files
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.render.outputs.sha }}
+          EXPECTED_DEV: "1112fa5cbe3948c2853408937ffcd7be3c565fa0"
+        run: |
+          set -euo pipefail
+          git fetch origin refs/heads/assets-m17.2-kadanakutuhalam-startup
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE" || { echo "A newer candidate exists; refusing stale integration."; exit 1; }
+          git fetch origin refs/heads/milestone-17.2-personal-voice-signature
+          current=$(git rev-parse FETCH_HEAD)
+          test "$current" = "$EXPECTED_DEV" || { echo "Development branch advanced; manual review required."; exit 1; }
+          git merge-base --is-ancestor "$current" "$CANDIDATE"
+          files=(
+            "app/build.gradle.kts"
+            "app/src/main/java/com/praveen/ridernotes/MainActivity.kt"
+            "app/src/main/java/com/praveen/ridernotes/appearance/ReadingPreferences.kt"
+            "app/src/main/java/com/praveen/ridernotes/appearance/RiderBrandMotion.kt"
+            "app/src/main/java/com/praveen/ridernotes/appearance/RiderStartupMusic.kt"
+            "app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav"
+            "app/src/test/java/com/praveen/ridernotes/appearance/RiderStartupMusicTest.kt"
+            "docs/startup-music.md"
+            "scripts/render_rider_startup.py"
+            "scripts/refine_startup_finale.py"
+            "scripts/refine_startup_mridangam.py"
+            "scripts/extend_startup_sa.py"
+            "scripts/extend_startup_morsing.py"
+          )
+          git checkout --detach "$current"
+          git checkout "$CANDIDATE" -- "${files[@]}"
+          git diff --cached --exit-code "$CANDIDATE" -- "${files[@]}"
+          if git diff --cached --name-only | grep -q '^\.github/workflows/'; then
+            echo "Workflow changes are forbidden in this integration."
+            exit 1
+          fi
+          echo "5c4d798d8faf3b111a876ec2274b5068231d33362266c8df597def23f80009dd  app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav" | sha256sum --check
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Integrate approved Kadanakutuhalam startup music and independent preference"
+          git push origin HEAD:refs/heads/milestone-17.2-personal-voice-signature
+          echo "Integrated validated startup at $(git rev-parse HEAD)"
