@@ -62,11 +62,11 @@ internal suspend fun playRiderStartupMusic(context: Context, enabled: () -> Bool
             while (!prepared && !finished && enabled() && !busy()) delay(25)
             prepared && !finished
         } == true
-        if (!ready || !safeToStart() || player.duration !in 4_900..5_000) return
+        if (!ready || !safeToStart() || player.duration !in 5_100..5_200) return
         focusHeld = manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         if (!focusHeld || finished || !safeToStart()) return
         player.start()
-        withTimeoutOrNull(5_500L) {
+        withTimeoutOrNull(5_800L) {
             while (!finished && enabled() && !busy() && audible()) delay(50)
         }
     } catch (cancelled: CancellationException) {

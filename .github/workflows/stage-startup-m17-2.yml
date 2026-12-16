@@ -22,26 +22,27 @@ jobs:
           python-version: "3.13"
       - name: Install pinned offline rendering dependencies
         run: python -m pip install numpy==2.3.5 scipy==1.17.0
-      - name: Render and validate the 4.95 second stereo cue
+      - name: Render and validate the 5.15 second stereo cue
         shell: bash
         run: |
           python scripts/render_rider_startup.py
           python scripts/refine_startup_finale.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
           python scripts/refine_startup_mridangam.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
           python scripts/extend_startup_sa.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
+          python scripts/extend_startup_sa_more200.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
           python - <<'PY'
           import hashlib, pathlib, numpy as np
           from scipy.io.wavfile import read
           p=pathlib.Path("app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav")
           rate,x=read(p)
-          assert rate==48000 and x.dtype==np.int16 and x.shape==(237600,2), (rate,x.shape,x.dtype)
+          assert rate==48000 and x.dtype==np.int16 and x.shape==(247200,2), (rate,x.shape,x.dtype)
           y=x.astype(float)/32768
           assert .85 < np.max(np.abs(y)) < .99
           assert np.max(np.abs(y[-48:])) < .01
-          assert np.max(np.abs(y[198800:211800])) > .15
-          assert np.max(np.abs(y[213800:228800])) > .15
+          assert np.max(np.abs(y[208400:221400])) > .15
+          assert np.max(np.abs(y[223400:238400])) > .15
           print("PCM SHA256:",hashlib.sha256(p.read_bytes()).hexdigest())
-          assert hashlib.sha256(p.read_bytes()).hexdigest()=="f25ff93a92cedae9de40431e0f004bac43bd3cc83815223f78e521e7bad43e55", "Generated cue differs from audition"
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=="fb5fc707494124e534eab212310d48a6ff55109a6e6153186723629c5bce7ee5", "Generated cue differs from audition"
           PY
       - name: Commit generated audio to staging branch
         id: commit

@@ -3,6 +3,7 @@ import sys
 import hashlib
 import numpy as np
 import scipy.signal as sig
+from scipy.ndimage import minimum_filter1d, uniform_filter1d
 from scipy.io.wavfile import read, write
 from pathlib import Path
 
@@ -53,7 +54,7 @@ def enhance(source, target):
     # The first original Ghum/Morsing pulse is at 4.045; the second is 310 ms later.
     # Four subdivisions bridge them, with the final Tom exactly on pulse two.
     for i,(kind,at,gain) in enumerate([
-        ('ta',.045,.32),('ri',.1225,.304),('ki',.200,.288),('ta',.2775,.336),('tom',.355,.48)
+        ('ta',.045,.64),('ri',.1225,.608),('ki',.200,.576),('ta',.2775,.672),('tom',.355,.96)
     ]):
         x=stroke(kind,2701+i)
         pos=round(at*sr); size=min(len(x),len(add)-pos)
@@ -69,15 +70,22 @@ def enhance(source, target):
     # ONLY the new drum layer, never the existing music, to avoid clipping.
     nonzero=np.abs(wet)>1e-10
     bound=np.where(wet>0,.96-tail,.96+tail)
-    scale=min(1.,np.min(bound[nonzero]/np.abs(wet[nonzero])))
-    mixed=tail+scale*wet
+    cap=np.ones_like(wet)
+    cap[nonzero]=np.clip(bound[nonzero]/np.abs(wet[nonzero]),0,1)
+    # Stereo-linked short lookahead limiting on the added layer only. A 6-ms
+    # minimum window and 3-ms averaging keep gain below every sample's cap,
+    # so isolated peaks don't reduce the entire rhythmic phrase.
+    cap=np.min(cap,axis=1)
+    scale=uniform_filter1d(minimum_filter1d(cap,size=289,mode='nearest'),size=145,mode='nearest')
+    scale=np.clip(scale,0,1)
+    mixed=tail+scale[:,None]*wet
     revised=pcm.copy()
     revised[4*sr:]=np.round(mixed*32768).astype(np.int16)
     assert np.array_equal(revised[:4*sr],pcm[:4*sr])
     assert np.max(np.abs(revised.astype(float)))<32767
     assert np.max(np.abs(revised[-48:].astype(float)))<328
     write(target,sr,revised)
-    print('duration',len(revised)/sr,'peak dBFS',20*np.log10(np.max(np.abs(revised.astype(float)))/32768),'drum mix scale',scale,'first 4 s unchanged',np.array_equal(revised[:4*sr],pcm[:4*sr]))
+    print('duration',len(revised)/sr,'peak dBFS',20*np.log10(np.max(np.abs(revised.astype(float)))/32768),'minimum drum gain',float(scale.min()),'effective drum gain vs previous',float(2*np.linalg.norm(scale[:,None]*wet)/np.linalg.norm(wet)),'first 4 s unchanged',np.array_equal(revised[:4*sr],pcm[:4*sr]))
     print('SHA256',hashlib.sha256(Path(target).read_bytes()).hexdigest())
 
 if __name__=='__main__':

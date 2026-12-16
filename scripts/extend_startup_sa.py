@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from scipy.io.wavfile import read, write
 
-SOURCE_SHA = '75b1c8b9a65710ed3e5e7b63aa38c3307577cf648b7d63fc2796c559e54c87ce'
+SOURCE_SHA = '6e0035a06a8c5f3842f7c57ce8c4eddf09f9f80c0faf0ca6ad24fd6d045f98'
 
 
 def extend_sa(source, target):
