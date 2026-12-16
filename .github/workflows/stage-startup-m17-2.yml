@@ -29,7 +29,7 @@ jobs:
           python scripts/refine_startup_finale.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
           python scripts/refine_startup_mridangam.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
           python scripts/extend_startup_sa.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
-          python scripts/extend_startup_sa_more200.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
+          python scripts/extend_startup_morsing.py app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav app/src/main/res/raw/cue_rider_startup_kadanakutuhalam.wav
           python - <<'PY'
           import hashlib, pathlib, numpy as np
           from scipy.io.wavfile import read
@@ -39,10 +39,10 @@ jobs:
           y=x.astype(float)/32768
           assert .85 < np.max(np.abs(y)) < .99
           assert np.max(np.abs(y[-48:])) < .01
-          assert np.max(np.abs(y[208400:221400])) > .15
-          assert np.max(np.abs(y[223400:238400])) > .15
+          assert np.max(np.abs(y[198800:211800])) > .15
+          assert np.max(np.abs(y[213800:228800])) > .15
           print("PCM SHA256:",hashlib.sha256(p.read_bytes()).hexdigest())
-          assert hashlib.sha256(p.read_bytes()).hexdigest()=="fb5fc707494124e534eab212310d48a6ff55109a6e6153186723629c5bce7ee5", "Generated cue differs from audition"
+          assert hashlib.sha256(p.read_bytes()).hexdigest()=="5c4d798d8faf3b111a876ec2274b5068231d33362266c8df597def23f80009dd", "Generated cue differs from audition"
           PY
       - name: Commit generated audio to staging branch
         id: commit
