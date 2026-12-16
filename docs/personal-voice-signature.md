@@ -298,3 +298,36 @@ For a comparison, leave the phone still, say Hey Notes with the PC paused,
 then try with dialogue playing. Check the two rows separately. A candidate
 means the recognizer proposed a wake. Last accepted wake shows whether it
 passed. In mono, check the voice line and expect direction to be unavailable.
+
+## Preview 15 · Does each word sound like me?
+
+Enable **Personal Voice Signature** and save at least one complete phrase
+with the phone microphone. Existing saved phone phrases work. Start hands-free
+listening, open **Show diagnostics**, then say “Hey Notes”. In **Word source
+estimates**, check **My voice match** under the last wake candidate and
+the latest speech comparison separately. This works with a mono phone mic.
+
+Each timed word gets its own comparison to the saved phone voice. The arrow
+row still compares the two words to each other. For example, both words of
+someone else's speech can sound similar to one another and score poorly
+against your saved voice. The estimates cannot identify a PC or separate
+simultaneous voices. Check **Last accepted wake** to see if the app woke up.
+
+* The monitor uses the existing local speaker model once per usable word.
+  It normalizes the five samples of each saved phone phrase, averages them
+  and normalizes that mean. It reports the median cosine similarity to these
+  phrase means, independent of the recognized text. Drafts and headset
+  samples are excluded. Closing diagnostics discards the cached means.
+* Scores range from −1 to 1. They measure similarity and have no calibrated
+  probability interpretation. The experimental labels are **Strong match**
+  at 0.70 or higher, **Weak match** at 0.20 or lower for clips of at least
+  400 ms, and **Unclear** in between or with insufficient evidence. Under
+  300 ms the word is **Too short**. Failed audio checks yield no score.
+* **Full phrase** is a separate measurement using the continuous span of
+  two to four timed words. The monitor skips it if the transcript is
+  truncated, has gaps between word clips or is too short. It never uses the
+  phrase score to fill in missing word scores.
+
+These live estimates leave enrollment, wake and command decisions unchanged.
+For a quick check, compare your voice alone, PC dialogue alone and both
+together with the phone in the same position. Overlap can distort any score.

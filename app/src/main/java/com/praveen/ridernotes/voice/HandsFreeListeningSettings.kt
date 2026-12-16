@@ -452,7 +452,7 @@ private fun WakeSourceReadout(startedAt: Long) {
     if (report.speech.isNotBlank()) {
         Text("Last speech comparison\n${report.speech}", style = MaterialTheme.typography.bodySmall)
     }
-    Text("Up to four words per phrase. Higher scores mean more similar voices. Short words can be unclear. Two voices can share a direction.",
+    Text("My voice compares up to four words with saved phone samples. Scores show similarity from −1 to 1. Short words and overlapping voices can be unclear. Two voices can share a direction.",
         style = MaterialTheme.typography.bodySmall)
 }
 
