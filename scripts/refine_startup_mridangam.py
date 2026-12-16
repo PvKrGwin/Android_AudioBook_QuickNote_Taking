@@ -53,7 +53,7 @@ def enhance(source, target):
     # The first original Ghum/Morsing pulse is at 4.045; the second is 310 ms later.
     # Four subdivisions bridge them, with the final Tom exactly on pulse two.
     for i,(kind,at,gain) in enumerate([
-        ('ta',.045,.20),('ri',.1225,.19),('ki',.200,.18),('ta',.2775,.21),('tom',.355,.30)
+        ('ta',.045,.32),('ri',.1225,.304),('ki',.200,.288),('ta',.2775,.336),('tom',.355,.48)
     ]):
         x=stroke(kind,2701+i)
         pos=round(at*sr); size=min(len(x),len(add)-pos)
