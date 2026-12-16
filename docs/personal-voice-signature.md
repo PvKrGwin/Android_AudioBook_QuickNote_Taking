@@ -74,10 +74,12 @@ bypass voice verification. The native wake keyword trigger and addressed
 inline Back grammar are not expanded by these learned aliases. No available
 embedding/profile/route means reject rather than fall back to generic matching.
 The normal verified wake and retry playback pipeline remains intact. The wake
-acknowledgement uses a 1.5-second musical cue: Ga Ga, Ma Ma, Dha Dha, Ni Ni,
-upper Ga upper Ga, upper Sa upper Sa. The paired strikes have a gentle
-bell-like octave layer. In the absence of a specified swara variant, the
-synthesis uses equal-tempered G3 M1 D2 N3 with Sa at D4 (293.665 Hz).
+acknowledgement uses a 1.2-second musical cue: Ga, Ma, Dha, Ni, upper Ga,
+upper Sa. Each note is struck once with a gentle bell-like octave layer.
+The swara variants remain equal-tempered G3 M1 D2 N3 with Sa at D4
+(293.665 Hz). A failed playback attempt still uses the existing bounded
+retry and fail-closed admission policy. The musical phrase itself is not
+repeated after successful playback.
 The screen-on/off and short retry audio resources remain unchanged. The full
 wake chime and output-tail clearance must still finish before command admission.
 The profile is read lazily per microphone and cached per capture; no continuous
