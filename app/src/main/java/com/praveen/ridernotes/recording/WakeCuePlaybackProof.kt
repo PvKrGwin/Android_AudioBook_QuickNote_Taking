@@ -1,5 +1,8 @@
 package com.praveen.ridernotes.recording
 
+/** Must match the packaged PCM wake acknowledgement. Retry has its own duration. */
+internal const val HANDS_FREE_WAKE_CUE_DURATION_MS = 1_500L
+
 /**
  * Evidence from one started wake player. A timer alone, start() returning, or
  * an old completion is not sufficient to admit a command.
@@ -10,7 +13,7 @@ internal class WakeCuePlaybackProof(
     private val expectedRouteId: Int?,
     private val requireRoute: Boolean,
     private val routeEpoch: Long,
-    private val expectedDurationMs: Long = 2_000L
+    private val expectedDurationMs: Long = HANDS_FREE_WAKE_CUE_DURATION_MS
 ) {
     private var outputId: Int? = null
     private var progressed = false

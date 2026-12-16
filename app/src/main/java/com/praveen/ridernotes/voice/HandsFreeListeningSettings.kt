@@ -435,7 +435,7 @@ private fun HandsFreeSectionToggle(
 private fun HandsFreeCommandList(contentColor: Color = MaterialTheme.colorScheme.primary) {
     var showVariants by rememberSaveable { mutableStateOf(false) }
     Text("Commands", fontWeight = FontWeight.SemiBold)
-    Text("Say a wake phrase, wait for the two-second musical wake chime to finish, then a command. Two short descending beeps mean repeat just the command after the alert; no new wake phrase needed.", style = MaterialTheme.typography.bodySmall)
+    Text("Say a wake phrase, wait for the 1.5-second musical wake chime to finish, then a command. Two short descending beeps mean repeat just the command after the alert; no new wake phrase needed.", style = MaterialTheme.typography.bodySmall)
     Text("Wake phrases", fontWeight = FontWeight.SemiBold)
     Text(VoiceWakeAddress.entries.joinToString(" · ") { it.displayName }, style = MaterialTheme.typography.bodySmall)
     Text("After the beep", fontWeight = FontWeight.SemiBold)

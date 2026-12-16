@@ -74,12 +74,21 @@ bypass voice verification. The native wake keyword trigger and addressed
 inline Back grammar are not expanded by these learned aliases. No available
 embedding/profile/route means reject rather than fall back to generic matching.
 The normal verified wake and retry playback pipeline remains intact. The wake
-acknowledgement uses a two-second musical variation of the existing Bluetooth
-screen-off chime, with two successive melodic phrases and boosted level.
+acknowledgement uses a 1.5-second musical cue: Ga Ga, Ma Ma, Dha Dha, Ni Ni,
+upper Ga upper Ga, upper Sa upper Sa. The paired strikes have a gentle
+bell-like octave layer. In the absence of a specified swara variant, the
+synthesis uses equal-tempered G3 M1 D2 N3 with Sa at D4 (293.665 Hz).
 The screen-on/off and short retry audio resources remain unchanged. The full
 wake chime and output-tail clearance must still finish before command admission.
 The profile is read lazily per microphone and cached per capture; no continuous
-speaker-embedding inference while waiting for a wake phrase.
+speaker-embedding inference while waiting for a wake phrase. Normal idle wake
+uses the built-in phone microphone and its references. Post-wake audio uses the
+confirmed Bluetooth headset route and headset references when available, or
+the verified phone microphone and phone references otherwise. Pocket Bluetooth
+wake and commands both use headset references. The inline addressed Back
+shortcut uses its existing idle input. A missing or unreadable profile for the
+actual microphone does not authorize a personalized command; references from
+the other route are not silently substituted.
 
 **Scope of this preview:** commands during an ongoing note recording and its
 continuation replies use the existing recognition pipeline. The catalog
