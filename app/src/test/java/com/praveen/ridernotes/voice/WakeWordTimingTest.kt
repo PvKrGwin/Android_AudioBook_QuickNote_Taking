@@ -32,8 +32,14 @@ class WakeWordTimingTest {
             floatArrayOf(2.5f, 4.5f), floatArrayOf(1.05f, 4.5f), floatArrayOf(4.5f, 4.3f),
             floatArrayOf(4.5f, 4.5f), floatArrayOf(4.5f, 5f), floatArrayOf(-.2f, 4.75f),
             floatArrayOf(Float.NaN, 4.5f), floatArrayOf(4.5f, Float.POSITIVE_INFINITY))) {
-            assertTrue(WakeWordTiming.words(tokens, times, 80_000L).isEmpty())
+            assertTrue(times.contentToString(), WakeWordTiming.words(tokens, times, 80_000L).isEmpty())
         }
+    }
+
+    @Test fun skipComparisonsAcrossAnExtendedBreakEvenInOneDecoderResult() {
+        val tokens = arrayOf("▁HEY", "▁NOTES")
+        assertEquals(2, WakeWordTiming.words(tokens, floatArrayOf(.25f, 1.25f), 24_000L).size)
+        assertTrue(WakeWordTiming.words(tokens, floatArrayOf(.25f, 1.26f), 24_000L).isEmpty())
     }
 
     @Test fun unmarkedOrAmbiguousTokensNeverCreateInventedWords() {

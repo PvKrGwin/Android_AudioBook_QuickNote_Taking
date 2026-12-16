@@ -37,7 +37,9 @@ internal object WakeWordTiming {
             if (token.isEmpty()) return emptyList()
             val starts = token.first() == '\u2581' || token.first() == ' '
             val previous = groups.lastOrNull()
-            if (previous != null && at <= previous.last) return emptyList()
+            // Widely separated emissions can belong to unrelated speakers or
+            // to separate utterances in the same decoder window.
+            if (previous != null && at - previous.last !in 1..RATE) return emptyList()
             if (starts) {
                 if (previous != null && previous.text.isEmpty()) return emptyList()
                 groups.add(Pieces(at))

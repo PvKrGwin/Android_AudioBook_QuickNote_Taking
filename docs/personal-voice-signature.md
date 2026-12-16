@@ -264,7 +264,8 @@ Start listening and expand Show diagnostics **before** speaking. Word source
 estimates compares adjacent words in the last phone wake candidate and in a
 separate recent speech result. Each comparison covers up to four words from
 one decoder result. The app uses approximate word boundaries from local token
-times. It never pairs different microphone routes or compares the wake with
+times. A gap over one second between consecutive token emissions rules out
+the comparison. It never pairs different microphone routes or compares the wake with
 a later Bluetooth command. Missing timestamps, very short words, an internal
 decoder reset, or opening the panel mid-phrase can leave insufficient audio.
 
