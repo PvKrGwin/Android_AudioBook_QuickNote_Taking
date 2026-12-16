@@ -78,6 +78,7 @@ internal class WakeEnhancementWorker(
                 context, options.personalVoiceThreshold).also { verifier = it } else null
             val profile = check?.profile(phone)
             var rejected: String? = null
+            val detected = mutableSetOf<String>()
             // A native match replaces the stream. Feed 40 ms chunks so an
             // early shortcut or rejected voice cannot discard a later wake.
             val frame = ShortArray(640)
@@ -88,6 +89,7 @@ internal class WakeEnhancementWorker(
                     pcm.copyInto(frame, 0, offset, offset + count)
                     if (!detector.accept(frame, count)) continue
                     val keyword = detector.lastMatchedKeyword
+                    if (keyword != null) detected.add(keyword)
                     if (!VoiceWakeAddress.isWakeKeyword(keyword)) {
                         rejected = "Shortcut ignored"
                         continue
@@ -103,7 +105,18 @@ internal class WakeEnhancementWorker(
                     rejected = detail
                 }
             } finally { frame.fill(0) }
-            if (rejected != null) return null to rejected
+            if (rejected != null) {
+                // A failed token slice must not veto the same complete utterance.
+                // No other direction, rolling window or inline shortcut can supply it.
+                val address = retryWakeAddress(endpoint, detected) ?: return null to rejected
+                if (check == null || !current()) return null to rejected
+                val ids = VoiceSignatureLearnedCommands.savedWakeIds(profile, address.wakeKeyword)
+                if (ids.isEmpty()) return null to rejected
+                val evidence = check.evidence(phone, audio)
+                val detail = check.verifyWake(evidence, address.wakeKeyword, address.displayName, ids, audio,
+                    requireSpectrum = false)
+                return address.takeIf { evidence.decisionAccepted } to "Full speech retry · $detail"
+            }
             // Only complete short utterances are eligible for learned or close
             // spellings. An overlapping slice of conversation never qualifies.
             if (!endpoint || check == null || profile == null || !current() ||
@@ -146,4 +159,11 @@ internal class WakeEnhancementWorker(
         }
         executor.shutdown()
     }
+}
+
+/** A single unambiguous native wake in this complete clip may reuse its label. */
+internal fun retryWakeAddress(endpoint: Boolean, detected: Set<String>): VoiceWakeAddress? {
+    if (!endpoint) return null
+    val only = detected.singleOrNull() ?: return null
+    return VoiceWakeAddress.fromKeyword(only)?.takeIf { VoiceWakeAddress.isWakeKeyword(only) }
 }

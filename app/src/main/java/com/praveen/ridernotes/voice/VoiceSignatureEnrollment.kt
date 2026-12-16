@@ -12,7 +12,6 @@ import com.praveen.ridernotes.recording.ControlOwnership
 import com.praveen.ridernotes.recording.HandsFreeMicrophone
 import com.praveen.ridernotes.recording.HandsFreeSession
 import java.util.concurrent.Executors
-import java.util.Locale
 
 /**
  * Foreground, explicitly requested sample capture. Reuses the verified
@@ -387,10 +386,12 @@ internal class VoiceSignatureEnrollment(
             val result = runCatching {
                 kotlin.check(!disposed && !check.cancelled) { "Enrollment closed" }
                 if (job.testing) {
+                    val spectrum = if (job.phrase.group.endsWith("_wake"))
+                        VoiceSignatureSpectralMatch.referenceScore(job.profile, setOf(job.phrase.id),
+                            sample.acoustics.bandFractions) else null
                     val decision = VoiceSignatureMatch.verify(job.profile, job.phrase.group, job.phrase.spoken,
-                        sample.embedding, job.threshold)
-                    val score = decision.score?.let { String.format(Locale.US, "%.2f", it) } ?: "unavailable"
-                    job.profile to "${decision.detail} · similarity $score · test did not change saved samples."
+                        sample.embedding, job.threshold, knownWakeSpectrum = spectrum)
+                    job.profile to "${decision.detail} · ${decision.scores()} / ${job.threshold / 100.0} · saved samples unchanged."
                 } else {
                     val next = job.profile.withSample(job.phrase.id, sample.embedding, observation)
                     kotlin.check(!disposed && !check.cancelled) { "Enrollment closed" }

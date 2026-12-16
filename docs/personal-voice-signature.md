@@ -75,8 +75,9 @@ Missing or insufficient audio is reported, rather than silently discarded.
 
 If the actual microphone has at least one saved wake, a parallel local Silero
 speech-activity gate collects short likely-speech endpoints, with 200 ms
-pre-roll, a bounded 3-second onset-to-speech cap and a 3-second secondary
-attempt interval. Continuous longer speech is rejected until a quiet break.
+pre-roll, a bounded 3-second onset-to-speech cap and a 3-second interval
+for secondary decoding. An enrolled native hit can retry speaker matching
+on the same complete utterance after a 1-second minimum interval. Continuous longer speech is rejected until a quiet break.
 Stage 2 re-decodes only such a bounded utterance with the existing local
 recognizer. It performs embedding inference and spectral analysis only
 for a saved default wake, repeated learned alias, or unique close whole-phrase
@@ -90,9 +91,8 @@ score is a speech-likelihood proxy, not a measurement of range or identity.
 Relative spectral power is computed from per-frame normalized six-band
 distributions and decile-trimmed averaging. The comparison uses the median
 reference overlap, excluding absolute RMS and peak from identity matching.
-Native/default wake spectral scores are diagnostic, rather than a new hard
-rejection criterion; novel wake variants need the chosen threshold on both
-scores. Older observations remain readable but their band summaries used the
+A passing median for a native or default wake does not require spectral
+evidence. Novel wake variants need the chosen threshold on both scores. Older observations remain readable but their band summaries used the
 previous power-weighted estimator; re-enrollment may help if novel variants
 reject on spectrum. Missing observations disable novel spectral admission,
 not the original native vocabulary. This is not a trained acoustic phrase
@@ -193,3 +193,37 @@ and on in quiet, with a fan behind you, with a competing voice off to one
 side, and with the voice directly behind you. Also try the competing voice
 alone. Record the input label and last beam or mono result from diagnostics.
 Check that the Hindolam cue occurs once and the command mic is correct.
+
+## Preview 12 · Missed wakes and quiet commands
+
+* When the keyword spotter detects an enrolled phrase but cannot provide
+  usable token audio or the voice check fails, the app can check the same
+  short utterance once more. It keeps the detected name through the end
+  of speech. The retry requires one unambiguous native wake in that clip
+  and still checks the speaker. Changes of microphone clear the pending
+  name. The optional mono or directional pass retries only complete clips
+  from that same direction. It never uses an arbitrary slice of conversation.
+* The usual speaker score is the median of five cosine similarities. For
+  an exact one-word command or a known wake with spectral overlap of at
+  least 0.92, a median within 0.08 below the configured threshold and at
+  least 0.40 qualifies for one more comparison. The app compares the same
+  speaker embedding with the normalized mean of those five references.
+  That score must meet the configured threshold. A learned or fuzzy wake
+  still needs the original median and spectral checks. These experimental
+  limits can change both missed and unintended wakes.
+* Quiet commands that already passed the live sound check can use the
+  effective command level for trimming when the usual trim fails. The
+  200 ms sound requirement and enrolled speaker check still apply. The
+  change leaves enrollment, idle wake trimming and inline Back unchanged.
+* Show diagnostics pairs the last decoded command with its acceptance or
+  rejection and the voice check details. A new wake clears the old command.
+  Acceptance means the command passed recognition. The separate media
+  diagnostic shows what the player did.
+
+For an on-device check, keep the same phone position, headset and saved
+profiles. Try ten separate calls each for Hey Notes and Panda Notes, and
+wait for the entire wake cue before saying Stop. With media playing and no
+recording, Stop should pause playback on the first attempt. Count wakes,
+first-attempt commands and unintended wakes separately. Try background
+playback alone and another consenting speaker as controls. Check the
+command decision and the microphone used whenever the app asks again.

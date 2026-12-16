@@ -80,7 +80,7 @@ internal fun PersonalVoiceSignatureSettings(
         steps = VOICE_SIGNATURE_MAX_THRESHOLD - VOICE_SIGNATURE_MIN_THRESHOLD - 1,
         enabled = options.personalVoiceEnabled
     )
-    Text("Higher is stricter. Neural and relative spectral similarity are not probabilities. Brief noise is downweighted, but simultaneous speech cannot reliably be separated. Untrained defaults are not speaker-verified. All templates stay encrypted on this phone; no raw enrollment audio is saved or synced.",
+    Text("Higher is stricter. For a close match on a known wake phrase or an exact one-word command, the app can also compare your voice with the average of all five samples. Both methods use this threshold. Spectral similarity alone cannot confirm a speaker. Samples stay encrypted on this phone. Raw enrollment audio is never saved or synced.",
         style = MaterialTheme.typography.bodySmall)
     Button(onClick = { show = true }, enabled = canEnroll) { Text("Enroll / test my phrases") }
     if (show) VoiceSignatureEnrollmentDialog(options.personalVoiceThreshold) { show = false }

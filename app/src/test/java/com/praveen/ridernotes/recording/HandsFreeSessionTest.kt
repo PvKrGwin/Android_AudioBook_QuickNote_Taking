@@ -9,6 +9,19 @@ import org.junit.Test
 
 class HandsFreeSessionTest {
     @Test
+    fun commandVerdictSurvivesIdleStatusButNeverAppearsUnderANewWake() {
+        val state = HandsFreeSession.State(lastWakePhrase = "Panda Notes", lastCommand = "Stop.",
+            lastCommandEngine = "Scrib fallback", lastCommandDecodeMs = 2676L, lastCommandDecision = "Rejected")
+        assertEquals("Rejected", state.ended("Stopped").lastCommandDecision)
+        val next = state.newWake("Hey Notes")
+        assertEquals("Hey Notes", next.lastWakePhrase)
+        assertNull(next.lastCommand)
+        assertNull(next.lastCommandEngine)
+        assertNull(next.lastCommandDecodeMs)
+        assertNull(next.lastCommandDecision)
+    }
+
+    @Test
     fun reminderIsScheduledThirtyMinutesAfterArming() {
         val idle = HandsFreeSession.State()
         assertFalse(idle.isActive)

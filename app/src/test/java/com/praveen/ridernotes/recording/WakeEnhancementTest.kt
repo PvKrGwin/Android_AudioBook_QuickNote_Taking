@@ -8,6 +8,15 @@ class WakeEnhancementTest {
     private val speech = RecordingSpeechActivity.SPEECH
     private val quiet = RecordingSpeechActivity.NO_SPEECH
 
+    @Test fun fullSpeechRetryRequiresOnlyOneWakeAndACompleteEndpoint() {
+        assertEquals("hey_wake", retryWakeAddress(true, setOf("hey_wake"))?.wakeKeyword)
+        assertNull(retryWakeAddress(false, setOf("hey_wake")))
+        assertNull(retryWakeAddress(true, setOf("hey_wake", "panda_wake")))
+        assertNull(retryWakeAddress(true, setOf("hey_back")))
+        assertNull(retryWakeAddress(true, setOf("hey_wake", "hey_back")))
+        assertNull(retryWakeAddress(true, emptySet()))
+    }
+
     @Test fun bothChannelsHaveIdenticalPreRollAndEndpointsAfterRingWrap() {
         val window = WakeEnhancementWindow()
         val clips = mutableListOf<WakeEnhancementWindow.Clip>()

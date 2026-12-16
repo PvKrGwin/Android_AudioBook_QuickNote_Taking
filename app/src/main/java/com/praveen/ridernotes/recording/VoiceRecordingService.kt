@@ -953,9 +953,9 @@ class VoiceRecordingService : Service() {
                     HandsFreeSession.recordWakePhrase(words)
                 }
             },
-            onCommandDecoded = { words, engine, decodeMs ->
+            onCommandDecoded = { words, engine, decodeMs, decision ->
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
-                    HandsFreeSession.recordCommandWords(words, engine, decodeMs)
+                    HandsFreeSession.recordCommandWords(words, engine, decodeMs, decision)
                 }
             },
             onFailure = { message ->

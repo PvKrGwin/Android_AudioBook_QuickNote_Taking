@@ -52,35 +52,34 @@ internal class VoiceSignatureVerifier(
     }
 
     /** Called off main only, by the capture reader. One extraction per utterance. */
-    fun evidence(route: VoiceSignatureRoute?, pcm: FloatArray?): Evidence {
+    fun evidence(route: VoiceSignatureRoute?, pcm: FloatArray?, admittedCommandDbfs: Double? = null): Evidence {
         if (route == null) return Evidence(null, null, null, "Personal voice · microphone route not verified")
         val profile = profile(route)
             ?: return Evidence(route, null, null, "Personal voice · saved profile unreadable")
         if (pcm == null) return Evidence(route, profile, null, "Personal voice · candidate PCM unavailable")
         if (profile.saved.isEmpty()) return Evidence(route, profile, null,
             "Personal voice · no saved enrollment for ${route.displayName}")
-        val vector = runCatching { engine.embedding(pcm) }.getOrNull()
+        val vector = runCatching { engine.embedding(pcm, admittedCommandDbfs) }.getOrNull()
         return Evidence(route, profile, vector,
             if (vector != null) "Personal voice evidence ready" else "Personal voice · insufficient audio or model unavailable")
     }
 
     /** Pure matching can run with a returned decoder result, including Scrib. */
-    fun verify(evidence: Evidence?, group: String, text: String, candidateIds: Set<String>? = null): String {
+    fun verify(evidence: Evidence?, group: String, text: String, candidateIds: Set<String>? = null,
+               knownWakeSpectrum: Double? = null): String {
         if (evidence == null) return "Personal voice · candidate evidence missing"
         evidence.decisionAccepted = false
         val profile = evidence.profile ?: return evidence.detail
         val vector = evidence.embedding ?: return evidence.detail
-        val result = VoiceSignatureMatch.verify(profile, group, text, vector, threshold, candidateIds)
+        val result = VoiceSignatureMatch.verify(profile, group, text, vector, threshold, candidateIds, knownWakeSpectrum)
         evidence.decisionAccepted = result.accepted
-        val score = result.score?.let { String.format(Locale.US, "%.2f", it) } ?: "unavailable"
-        return "${result.detail} · ${evidence.route?.displayName.orEmpty()} · ${result.phrase ?: text} · similarity $score / ${threshold / 100.0}"
+        return "${result.detail} · ${evidence.route?.displayName.orEmpty()} · ${result.phrase ?: text} · ${result.scores()} / ${threshold / 100.0}"
     }
 
     /** Wake-only additional spectral evidence. Known native/default words retain
      * the neural gate; newly inferred aliases require both scores. */
     fun verifyWake(evidence: Evidence, group: String, words: String, ids: Set<String>,
                    audio: FloatArray?, requireSpectrum: Boolean): String {
-        val neural = verify(evidence, group, words, ids)
         val profile = evidence.profile
         val spectral = if (profile == null || audio == null) null else runCatching {
             val trimmed = VoiceSignatureAudio.trimmed(audio) ?: return@runCatching null
@@ -89,10 +88,12 @@ internal class VoiceSignatureVerifier(
                     VoiceSignatureAcousticAnalyzer.analyze(trimmed).bandFractions)
             } finally { trimmed.fill(0f) }
         }.getOrNull()
+        val neural = verify(evidence, group, words, ids, knownWakeSpectrum = spectral.takeUnless { requireSpectrum })
         val spectrumText = spectral?.let { String.format(Locale.US, "%.2f", it) } ?: "unavailable"
         if (requireSpectrum && (spectral == null || spectral < threshold / 100.0))
             evidence.decisionAccepted = false
-        return "$neural · spectral $spectrumText / ${threshold / 100.0}" +
+        val rule = if (requireSpectrum) " / ${threshold / 100.0}" else ""
+        return "$neural · spectral $spectrumText$rule" +
             if (requireSpectrum && !evidence.decisionAccepted) " · novel wake rejected" else ""
     }
 

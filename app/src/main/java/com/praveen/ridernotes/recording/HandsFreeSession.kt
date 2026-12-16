@@ -20,6 +20,7 @@ internal object HandsFreeSession {
         val lastWakePhrase: String? = null,
         val lastCommandEngine: String? = null,
         val lastCommandDecodeMs: Long? = null,
+        val lastCommandDecision: String? = null,
         val lastMediaCommandDiagnostic: String? = null,
         val lastVoiceStopSource: String? = null,
         val controlOwner: ControlOwner? = null,
@@ -33,6 +34,11 @@ internal object HandsFreeSession {
         val isActive: Boolean get() = startedAtElapsedMs != 0L
         val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
         val expiresAtElapsedMs: Long get() = HandsFreeSessionLifetime.deadline(startedAtElapsedMs)
+
+        fun newWake(words: String): State = copy(
+            lastWakePhrase = words.trim(), lastCommand = null, lastCommandEngine = null,
+            lastCommandDecodeMs = null, lastCommandDecision = null
+        )
 
         fun ended(message: String?): State = copy(
             startedAtElapsedMs = 0L,
@@ -130,7 +136,8 @@ internal object HandsFreeSession {
     fun updateDiagnostics(details: String, command: String? = null) {
         val session = state.value
         if (session.isActive) current.value = session.copy(
-            diagnostics = details, lastCommand = command ?: session.lastCommand
+            diagnostics = details, lastCommand = command ?: session.lastCommand,
+            lastCommandDecision = if (command == null) session.lastCommandDecision else null
         )
     }
 
@@ -142,15 +149,16 @@ internal object HandsFreeSession {
 
     @MainThread
     fun recordWakePhrase(words: String) {
-        if (words.isNotBlank()) current.value = state.value.copy(lastWakePhrase = words.trim())
+        if (words.isNotBlank()) current.value = state.value.newWake(words)
     }
 
     @MainThread
-    fun recordCommandWords(words: String, engine: String, decodeMs: Long? = null) {
+    fun recordCommandWords(words: String, engine: String, decodeMs: Long? = null, decision: String? = null) {
         if (words.isBlank()) return
         current.value = state.value.copy(
             lastCommand = words.trim(),
             lastCommandEngine = engine,
+            lastCommandDecision = decision,
             lastCommandDecodeMs = decodeMs?.coerceAtLeast(0L)
         )
     }

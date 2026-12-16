@@ -497,6 +497,7 @@ private fun HandsFreeCommandList(contentColor: Color = MaterialTheme.colorScheme
 private fun HandsFreeRecognitionSummary(state: HandsFreeSession.State) {
     Text("Last wake words: " + (state.lastWakePhrase ?: "None detected"))
     Text("Last command words: " + (state.lastCommand ?: "None decoded"))
+    state.lastCommandDecision?.let { Text("Command decision · $it") }
     state.lastCommandEngine?.let { Text("Command engine: $it") }
     state.lastCommandDecodeMs?.let { Text("Final decode after speech capture: $it ms") }
     state.lastVoiceStopSource?.let { Text("Last voice stop: $it") }

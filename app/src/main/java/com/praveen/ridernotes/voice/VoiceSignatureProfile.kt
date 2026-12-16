@@ -215,7 +215,27 @@ internal object VoiceSignatureMatch {
             else (scores[scores.size / 2 - 1] + scores[scores.size / 2]) / 2
     }
 
-    data class Decision(val accepted: Boolean, val score: Double?, val phrase: String?, val detail: String)
+    data class Decision(val accepted: Boolean, val score: Double?, val phrase: String?, val detail: String,
+                        val centroid: Double? = null) {
+        fun scores(): String {
+            fun format(n: Double) = String.format(Locale.US, "%.3f", n)
+            return "median " + (score?.let { format(it) } ?: "unavailable") +
+                (centroid?.let { " · centroid " + format(it) } ?: "")
+        }
+    }
+
+    /** Compare against the normalized mean of all five references. Normalizing
+     * each first prevents a louder or differently scaled vector from dominating.
+     * Never choose a single best reference or mix words or microphones. */
+    private fun centroidScore(candidate: FloatArray, samples: List<FloatArray>): Double? {
+        val sum = FloatArray(candidate.size)
+        for (reference in samples) {
+            val unit = normalized(reference) ?: return null
+            if (unit.size != sum.size) return null
+            for (i in sum.indices) sum[i] += unit[i]
+        }
+        return cosine(candidate, normalized(sum) ?: return null)
+    }
 
     fun verify(
         profile: VoiceSignatureProfile,
@@ -223,7 +243,8 @@ internal object VoiceSignatureMatch {
         transcript: String,
         embedding: FloatArray?,
         thresholdPercent: Int,
-        candidateIds: Set<String>? = null
+        candidateIds: Set<String>? = null,
+        knownWakeSpectrum: Double? = null
     ): Decision {
         val candidates = if (candidateIds == null) VoiceSignatureCatalog.candidates(group, transcript)
             else VoiceSignatureCatalog.phrases.filter { it.group == group && it.id in candidateIds }
@@ -236,8 +257,21 @@ internal object VoiceSignatureMatch {
         val best = scores.maxByOrNull { it.second }
             ?: return Decision(false, null, null, "No saved enrollment for this phrase")
         val threshold = thresholdPercent.coerceIn(VOICE_SIGNATURE_MIN_THRESHOLD, VOICE_SIGNATURE_MAX_THRESHOLD) / 100.0
-        val accepted = best.second >= threshold
-        return Decision(accepted, best.second, best.first,
-            if (accepted) "Personal voice matched" else "Personal voice did not match")
+        if (best.second >= threshold) return Decision(true, best.second, best.first, "Personal voice matched")
+
+        // A short word can vary considerably across takes. Only retry a close
+        // median for one unambiguous phrase. Learned spellings, shortcuts and
+        // arbitrary text cannot opt into this via their similarity alone.
+        val phrase = candidates.singleOrNull()
+        val knownWake = group.endsWith("_wake") && knownWakeSpectrum != null && knownWakeSpectrum in .92..1.0
+        val shortCommand = !group.endsWith("_wake") && phrase != null && ' ' !in phrase.id &&
+            VoiceSignatureCatalog.normalize(transcript) == phrase.id
+        val centroid = if (phrase != null && (knownWake || shortCommand) &&
+            best.second >= maxOf(.40, threshold - .08)) {
+            centroidScore(embedding, profile.saved.getValue(phrase.id))
+        } else null
+        val matched = centroid != null && centroid >= threshold
+        return Decision(matched, best.second, best.first,
+            if (matched) "Personal voice matched by phrase centroid" else "Personal voice did not match", centroid)
     }
 }
