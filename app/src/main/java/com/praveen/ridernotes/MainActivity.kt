@@ -542,7 +542,7 @@ class MainActivity : ComponentActivity() {
                     quickTileSetupStatus = quickTileSetupStatus,
                     onAddQuickTile = ::addQuickSettingsTile,
                     handsFreeStatus = {
-                        HandsFreeListeningBanner(handsFree) { HandsFreeSession.end(this@MainActivity) }
+                        HandsFreeListeningBanner(handsFree) { HandsFreeSession.endFromBanner(this@MainActivity) }
                     },
                     voiceModeSettings = {
                         HandsFreeListeningSettings(

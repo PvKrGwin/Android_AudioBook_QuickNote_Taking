@@ -106,6 +106,8 @@ class VoiceRecordingService : Service() {
     }
     private var handsFreeForeground = false
     private var handsFreeStartedAt = 0L
+    private val handsFreeEnableCue = HandsFreeEnableCue()
+    private var handsFreeEndChimePlaying = false
     private var handsFreeCapture: HandsFreeCommandCapture? = null
     private var afterHandsFreeCaptureClosed: (() -> Unit)? = null
     private var handsFreeRecording = false
@@ -347,12 +349,14 @@ class VoiceRecordingService : Service() {
                     it.name == intent.getStringExtra(EXTRA_HANDS_FREE_END_REASON)
                 } ?: HandsFreeEndReason.USER
                 if (HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) {
-                    endHandsFreeListening(reason.message)
+                    endHandsFreeListening(reason.message, manualChime = reason.shouldChime(
+                        expectedStartedAt, HandsFreeSession.state.value.startedAtElapsedMs))
                 } else if (expectedStartedAt > 0L && handsFreeStartedAt == 0L) {
                     // END can beat ARM to the service. Invalidate only the session
                     // it addressed, leaving a newer accepted session untouched.
                     HandsFreeSession.finish(reason.message, expectedStartedAt)
-                    stopIdleHandsFreeService()
+                    // A second tap must not interrupt the first tap's microphone drain or chime.
+                    if (afterHandsFreeCaptureClosed == null && !handsFreeEndChimePlaying) stopIdleHandsFreeService()
                 }
             }
             ACTION_EXTEND -> recordingLease?.takeIf { validRecordingIntent(intent, it, ControlAction.EXTEND) }
@@ -459,7 +463,9 @@ class VoiceRecordingService : Service() {
             HandsFreeSession.finish("A recording is already active.", session.startedAtElapsedMs)
             return
         }
+        cancelHandsFreeEndChime()
         handsFreeStartedAt = session.startedAtElapsedMs
+        handsFreeEnableCue.arm(handsFreeStartedAt)
         handsFreeReminderAt = session.reminderAtElapsedMs
         scheduleHandsFreeExpiration(handsFreeStartedAt)
         try {
@@ -886,9 +892,11 @@ class VoiceRecordingService : Service() {
         if (isPocketBluetoothListening()) beginPocketBluetoothHandoff(
             handsFreeAudioState.selectedBluetoothAddress ?: handsFreeBluetoothHandoff.address)
         lateinit var capture: HandsFreeCommandCapture
+        handsFreeEnableCue.openingMicrophone()
         capture = HandsFreeCommandCapture(
             this,
             preferBluetoothWake = isPocketBluetoothListening(),
+            startPaused = handsFreeEnableCue.pending(handsFreeStartedAt),
             onInternalAudioChanged = internalAudioObserver(),
             onResult = { result, lease ->
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L &&
@@ -926,13 +934,13 @@ class VoiceRecordingService : Service() {
             },
             onReady = {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
+                    handsFreeEnableCue.microphoneReady()
                     if (capture.preferBluetoothWake) clearPocketBluetoothHandoff()
-                    if (handsFreeGuardReasons.isNotEmpty() || handsFreeEnvironmentSuspended) {
+                    if (handsFreeGuardReasons.isNotEmpty() || handsFreeEnvironmentSuspended ||
+                        handsFreeEnableCue.pending(handsFreeStartedAt)) {
                         resumeHandsFreeCommands()
                     } else if (ControlOwnership.snapshot.lease == null) {
-                        HandsFreeSession.updateMessage("Say Chit-Chat Notes, Tik-Tik Notes, Panda Notes, Hey Notes or Rider Notes.")
-                        updateNotification(if (capture.preferBluetoothWake)
-                            "Bluetooth wake listening · standalone notes" else "Hands-free · say your wake phrase")
+                        showHandsFreeReady(capture)
                         if (handsFreeReminderPending && capture.pauseForAnnouncement()) announceHandsFreeReminder(capture)
                     } else reconcileControlOwnership()
                 }
@@ -983,6 +991,12 @@ class VoiceRecordingService : Service() {
             handsFreeCapture = null
             endHandsFreeListening("Hands-free microphone could not start.")
         }
+    }
+
+    private fun showHandsFreeReady(capture: HandsFreeCommandCapture) {
+        HandsFreeSession.updateMessage("Say Chit-Chat Notes, Tik-Tik Notes, Panda Notes, Hey Notes or Rider Notes.")
+        updateNotification(if (capture.preferBluetoothWake)
+            "Bluetooth wake listening · standalone notes" else "Hands-free · say your wake phrase")
     }
 
     private fun canHandleHandsFreeCommand(): Boolean {
@@ -1244,7 +1258,21 @@ class VoiceRecordingService : Service() {
             closeHandsFreeCapture { if (hasLiveHandsFreeSession()) resumeHandsFreeCommands() }
             return
         }
-        if (handsFreeReminderPending) announceHandsFreeReminder(capture) else capture.continueListening()
+        if (handsFreeEnableCue.pending(handsFreeStartedAt)) {
+            // Until the first ready callback the reader stays paused. A transient
+            // owner can defer this cue without admitting speech or losing it.
+            val lease = handsFreeEnableCue.take(handsFreeStartedAt) {
+                ControlOwnership.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT)
+            } ?: return
+            handsFreeCommandLease = lease
+            HandsFreeSession.updateMessage("Wait for the announcement to finish, then say your wake phrase.")
+            announcement.playResource(R.raw.cue_hands_free_enabled) {
+                if (handsFreeCapture === capture && ControlOwnership.isCurrent(lease) && hasLiveHandsFreeSession()) {
+                    showHandsFreeReady(capture)
+                    finishHandsFreeCommand(lease)
+                }
+            }
+        } else if (handsFreeReminderPending) announceHandsFreeReminder(capture) else capture.continueListening()
     }
 
     private fun announceHandsFreeReminder(capture: HandsFreeCommandCapture) {
@@ -1282,6 +1310,7 @@ class VoiceRecordingService : Service() {
     private fun finishHandsFreeSession(message: String?, cancelAcceptedPlayback: Boolean = false) {
         val startedAt = handsFreeStartedAt
         if (startedAt == 0L) return
+        handsFreeEnableCue.clear()
         handsFreeStartedAt = 0L
         stopHandsFreeAvailability()
         handsFreeReminderAt = 0L
@@ -1306,7 +1335,10 @@ class VoiceRecordingService : Service() {
         HandsFreeSession.finish(message, startedAt)
     }
 
-    private fun endHandsFreeListening(message: String, lowBattery: Boolean = false, cancelAcceptedPlayback: Boolean = false) {
+    private fun endHandsFreeListening(
+        message: String, lowBattery: Boolean = false, cancelAcceptedPlayback: Boolean = false,
+        manualChime: Boolean = false
+    ) {
         if (handsFreeStartedAt == 0L) return
         finishHandsFreeSession(message, cancelAcceptedPlayback)
         if (recordedNotePlaybackLease != null) {
@@ -1326,10 +1358,24 @@ class VoiceRecordingService : Service() {
         closeHandsFreeCapture {
             if (lowBattery && ControlOwnership.snapshot.lease == null) {
                 announcement.playResource(R.raw.cue_hands_free_low_battery, ::stopIdleHandsFreeService)
+            } else if (manualChime && !serviceDestroyed && !HandsFreeSession.state.value.isActive &&
+                ControlOwnership.snapshot.lease == null && !RecordingController.isRecordingOrStarting &&
+                !RecordingController.isFinishingRecording && !CallControlGateway.hasOngoingCall(this)) {
+                handsFreeEndChimePlaying = true
+                announcement.playResource(R.raw.cue_hands_free_disabled) {
+                    handsFreeEndChimePlaying = false
+                    stopIdleHandsFreeService()
+                }
             } else {
                 stopIdleHandsFreeService()
             }
         }
+    }
+
+    private fun cancelHandsFreeEndChime() {
+        if (!handsFreeEndChimePlaying) return
+        handsFreeEndChimePlaying = false
+        announcement.cancel()
     }
 
     private fun stopIdleHandsFreeService() {
@@ -1343,6 +1389,7 @@ class VoiceRecordingService : Service() {
 
     private fun startRecordingFlow(lease: ControlLease, topic: Boolean, useVoiceControl: Boolean, assistantSessionId: String?) {
         if (!isCurrentRecording(lease) || recordingFlowRequestedAtElapsedMs != 0L || stopping) return
+        cancelHandsFreeEndChime()
         bindRecordingCallbacks(lease)
         recordingExitRequest.bind(lease)
         topicOnly = topic

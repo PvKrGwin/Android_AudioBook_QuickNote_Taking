@@ -1,6 +1,9 @@
 Rider Notes voice command feedback
 
-The feedback clips were synthesized with Piper en_GB-alba-medium, then trimmed and level-adjusted.
+The hands-free enable prompt was synthesized with CMU Flite (cmu_us_slt) via FFmpeg.
+The hands-free end chime uses two original synthesized tones.
+
+The other speech clips were synthesized with Piper en_GB-alba-medium, then trimmed and level-adjusted.
 Model card: https://huggingface.co/rhasspy/piper-voices/raw/main/en/en_GB/alba/medium/MODEL_CARD
 
 Alba speech corpus: Cassia Valentini-Botinhao and Junichi Yamagishi (2019), University of Edinburgh.

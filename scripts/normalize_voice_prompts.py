@@ -53,6 +53,7 @@ PROCESSING_PROFILE = {
 # Speech assets only: no wake/stop beeps, Bluetooth melodies, taps, sync chimes,
 # delete effects, scene music, or recorded user audio may enter this workflow.
 SPOKEN_PROMPTS = (
+    "cue_hands_free_enabled.wav",
     "cue_hands_free_low_battery.wav",
     "cue_hands_free_pausing.wav",
     "cue_hands_free_playing.wav",

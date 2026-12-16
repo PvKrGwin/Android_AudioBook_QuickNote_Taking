@@ -17,6 +17,38 @@
   "scope": "Bundled spoken prompts only; no system volume or user-audio changes",
   "prompts": [
     {
+      "file": "cue_hands_free_enabled.wav",
+      "method": "speech-presence EQ and oversampled peak limiting",
+      "input_gain_db": -0.29,
+      "limiter_ceiling_db": -1.2,
+      "measured_increase_lu": -0.33,
+      "before": {
+        "integrated_lufs": -13.67,
+        "true_peak_dbtp": -4.42,
+        "sample_peak_dbfs": -4.4258,
+        "rms_dbfs": -13.3267,
+        "clipped_samples": 0,
+        "frames": 41463,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "468ab4908e87289ccf31cd78170043f0957eb82743cdf0f4acbe671c513c6962"
+      },
+      "after": {
+        "integrated_lufs": -14.0,
+        "true_peak_dbtp": -4.01,
+        "sample_peak_dbfs": -4.054,
+        "rms_dbfs": -13.6867,
+        "clipped_samples": 0,
+        "frames": 41463,
+        "sample_rate": 22050,
+        "channels": 1,
+        "sample_width": 2,
+        "sha256": "e80a737451a518e55dda5ee5adec40b255a476589117a3d0f0ed5d3cb539c65f"
+      },
+      "generation": "Hands free mode, enabled. CMU Flite cmu_us_slt via FFmpeg, with 120 ms of leading audio for output startup."
+    },
+    {
       "file": "cue_hands_free_low_battery.wav",
       "method": "speech-presence EQ and oversampled peak limiting",
       "input_gain_db": 3.58,

@@ -180,6 +180,18 @@ listening, Enable microphone and End listening remain available without expandin
 The action row wraps on narrow screens and at large font sizes, and the existing
 tactile/gold-star button feedback remains.
 
+After **Start listening**, the first working microphone triggers “Hands-free
+mode enabled” once. Wait for the announcement to finish before saying the
+wake phrase. Wake detection pauses during the prompt. Changing microphones,
+resuming after a note or returning from a temporary suspension does not repeat
+the announcement. Failed starts stay silent.
+
+Tapping **End listening** on the in-app banner plays a short descending
+two-note chime after the wake microphone closes. The app skips the chime
+during calls, recordings or competing audio operations. The notification
+action, spoken **Exit** and automatic stops retain their existing feedback.
+Both new cues are bundled and respect the current output volume.
+
 **Show commands** opens a concise command list, with **Hide commands** to collapse
 it. The list includes wake phrases, recording and standalone recording, playback,
 volume, rewind and its supported amounts, Exit, and answers to the recording

@@ -37,12 +37,14 @@ internal class HandsFreeCommandCapture(
     private val onWakeDetected: (String) -> Unit = {},
     private val onCommandDecoded: (String, String, Long, String) -> Unit = { _, _, _, _ -> },
     val preferBluetoothWake: Boolean = false,
+    startPaused: Boolean = false,
     private val onInternalAudioChanged: (Boolean) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
-    private val paused = AtomicBoolean(false)
+    // The first microphone can report readiness without admitting the enable prompt.
+    private val paused = AtomicBoolean(startPaused)
     private val resetRequested = AtomicBoolean(false)
     private val wakeQueued = AtomicBoolean(false)
     // A speculative Scrib lookup must never reserve the live keyword detector.

@@ -9,6 +9,60 @@ import org.junit.Test
 
 class HandsFreeSessionTest {
     @Test
+    fun enableCueNeedsTheCurrentReadyMicrophoneAndMayPlayOnlyOncePerSession() {
+        val cue = HandsFreeEnableCue()
+        val lease = ControlLease("enable", ControlOwner.HANDS_FREE)
+        cue.arm(10L)
+        cue.openingMicrophone()
+        assertNull(cue.take(10L) { error("Input reserved before microphone ready") })
+        cue.microphoneReady()
+        assertNull(cue.take(9L) { error("Stale session") })
+        assertEquals(lease, cue.take(10L) { lease })
+        assertFalse(cue.pending(10L))
+        cue.openingMicrophone()
+        cue.microphoneReady()
+        assertNull(cue.take(10L) { error("Repeated after route change or note") })
+        cue.arm(20L)
+        assertNull(cue.take(20L) { error("New start inherited old readiness") })
+        cue.microphoneReady()
+        assertEquals(lease, cue.take(20L) { lease })
+    }
+
+    @Test
+    fun deferredEnableSurvivesContentionButCannotUseAClosedMicrophone() {
+        val cue = HandsFreeEnableCue()
+        val lease = ControlLease("enable", ControlOwner.HANDS_FREE)
+        cue.arm(10L)
+        cue.microphoneReady()
+        assertNull(cue.take(10L) { null })
+        assertTrue(cue.pending(10L))
+        cue.openingMicrophone()
+        assertNull(cue.take(10L) { error("Replacement microphone still starting") })
+        cue.microphoneReady()
+        assertEquals(lease, cue.take(10L) { lease })
+    }
+
+    @Test
+    fun stoppingBeforeReadinessDiscardsTheEnableCue() {
+        val cue = HandsFreeEnableCue()
+        cue.arm(10L)
+        cue.clear()
+        cue.microphoneReady()
+        assertNull(cue.take(10L) { error("Late callback after stop") })
+        assertFalse(cue.pending(0L))
+    }
+
+    @Test
+    fun onlyTheLiveBannerStopChimes() {
+        for (reason in HandsFreeEndReason.entries) {
+            assertEquals(reason == HandsFreeEndReason.BANNER, reason.shouldChime(17L, 17L))
+            assertFalse(reason.shouldChime(17L, 0L))
+            assertFalse(reason.shouldChime(17L, 18L))
+            assertFalse(reason.shouldChime(0L, 0L))
+        }
+    }
+
+    @Test
     fun commandVerdictSurvivesIdleStatusButNeverAppearsUnderANewWake() {
         val state = HandsFreeSession.State(lastWakePhrase = "Panda Notes", lastCommand = "Stop.",
             lastCommandEngine = "Scrib fallback", lastCommandDecodeMs = 2676L, lastCommandDecision = "Rejected")

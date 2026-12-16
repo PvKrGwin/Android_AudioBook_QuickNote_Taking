@@ -103,6 +103,10 @@ internal object HandsFreeSession {
     fun end(context: Context) = requestEnd(context, HandsFreeEndReason.USER, invalidateImmediately = false)
 
     @MainThread
+    fun endFromBanner(context: Context) =
+        requestEnd(context, HandsFreeEndReason.BANNER, invalidateImmediately = false)
+
+    @MainThread
     fun endOnAppOpen(context: Context) =
         requestEnd(context, HandsFreeEndReason.APP_OPEN, invalidateImmediately = true)
 
