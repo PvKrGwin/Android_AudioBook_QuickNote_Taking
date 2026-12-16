@@ -257,3 +257,43 @@ that Saved wakes lists Hey Notes for the phone. Try the series alone, then
 say Hey Notes during uninterrupted dialogue. Look for one cue and a new
 Last accepted wake time. Repeat in quiet. A mono mic still captures both
 voices together and can miss the phrase when they overlap.
+
+## Preview 14 · Comparing words in live diagnostics
+
+Start listening and expand Show diagnostics **before** speaking. Word source
+estimates compares adjacent words in the last phone wake candidate and in a
+separate recent speech result. Each comparison covers up to four words from
+one decoder result. The app uses approximate word boundaries from local token
+times. It never pairs different microphone routes or compares the wake with
+a later Bluetooth command. Missing timestamps, very short words, an internal
+decoder reset, or opening the panel mid-phrase can leave insufficient audio.
+
+* With a verified pair of phone microphones, the app estimates the arrival
+  delay separately for each word using 20 ms frames. It requires a distinct
+  correlation peak in at least four frames and agreement across at least 75%
+  of active frames. Delay differences up to 0.75 samples suggest similar
+  directions. Differences of at least two samples suggest different directions.
+  Intermediate or inconsistent measurements are unclear. Mono cannot supply
+  direction. Two people can share one direction. Echo and movement can change it.
+* With Personal Voice Signature on, a separate local CAM++ comparison can
+  also run in mono. The score is cosine similarity between the two word
+  segments, from -1 to 1. It is not a probability or a comparison against
+  the saved speaker. A score of 0.70 or more suggests similar voices. A score
+  of 0.20 or less suggests a possible voice change only when both segments
+  span at least 400 ms. Segments under 300 ms or failing the normal audio
+  quality check supply no score. These are experimental display thresholds.
+  Short speech, a competing voice and mixed playback can all mislead them.
+
+The panel compares original phone channels even when an enhanced detector
+found the words. It cannot identify a person or tell whether sound came
+from a PC. These estimates never admit or reject a wake or a command.
+Analysis only runs with live diagnostics open and the app resumed. It keeps
+up to seven seconds of phone wake audio in a RAM ring for delayed local
+results. Closing the panel clears the ring, discards pending displays and
+releases the local analysis worker. Word vectors and temporary clips are
+cleared after use. This feature does not save, send or enroll audio.
+
+For a comparison, leave the phone still, say Hey Notes with the PC paused,
+then try with dialogue playing. Check the two rows separately. A candidate
+means the recognizer proposed a wake. Last accepted wake shows whether it
+passed. In mono, check the voice line and expect direction to be unavailable.

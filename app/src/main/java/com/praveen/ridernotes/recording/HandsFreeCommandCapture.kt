@@ -54,6 +54,9 @@ internal class HandsFreeCommandCapture(
     private var peak = 0
     private var sessionPeak = 0
     private val wakeOptions = WakeListeningPreferences.read(context)
+    private val sourceSession = HandsFreeSession.state.value.startedAtElapsedMs
+    private var sourceStream = Any()
+    private val sourceMonitor get() = WakeSourceMonitor.active?.takeIf { it.session == sourceSession }
     private val personalVoice = if (wakeOptions.personalVoiceEnabled)
         VoiceSignatureVerifier(appContext, wakeOptions.personalVoiceThreshold) else null
     @Volatile private var personalVoiceStatus = if (personalVoice != null) "Personal voice signature on · waiting for a candidate" else "Personal voice signature off"
@@ -514,11 +517,12 @@ internal class HandsFreeCommandCapture(
 
     private fun tryEnhancedWake(clip: WakeEnhancementWindow.Clip, capturedAt: Long) {
         val worker = checkNotNull(enhancement)
+        val source = sourceMonitor?.anchor(sourceStream)
         val epoch = microphoneRouteRevision
         val generation = synchronized(windowLock) { windowGeneration }
         worker.submit(clip, capturedAt, eligible = {
             !resetRequested.get() && idleCandidateCurrent(epoch, generation)
-        }) { status, address ->
+        }) { status, address, timing ->
             // Worker results are drained on the next verified phone PCM frame.
             if (microphone.signatureRoute == VoiceSignatureRoute.PHONE) {
                 enhancementStatus = status
@@ -526,6 +530,7 @@ internal class HandsFreeCommandCapture(
                     personalVoiceStatus = "Enhanced wake accepted · ${address.displayName}"
                     wake(address.displayName, generation, epoch)
                 }
+                if (timing != null) source?.compare(timing, keyword = true)
             }
         }
     }
@@ -544,10 +549,14 @@ internal class HandsFreeCommandCapture(
         fun current() = idleCandidateCurrent(epoch, generation) &&
             SystemClock.elapsedRealtime() - startedAt < 15_000L
         if (decoded == null && enhancement != null && route == VoiceSignatureRoute.PHONE) {
+            val source = sourceMonitor?.anchor(sourceStream)
             enhancement.decodeOriginal(audio, startedAt, eligible = {
                 !resetRequested.get() && current()
-            }) { original, words ->
-                if (microphone.signatureRoute == route) checkSecondaryPersonalWake(original, words, startedAt)
+            }) { original, words, timing ->
+                if (microphone.signatureRoute == route) {
+                    checkSecondaryPersonalWake(original, words, startedAt)
+                    source?.compare(timing, keyword = false)
+                }
             }
             return
         }
@@ -557,7 +566,9 @@ internal class HandsFreeCommandCapture(
                 val pcm = ShortArray(audio.size) { (audio[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
                 try {
                     recognizer.accept(pcm, pcm.size)
-                    recognizer.finish().trim()
+                    recognizer.finish().trim().also {
+                        sourceMonitor?.anchor(sourceStream)?.compare(recognizer.finalWords(pcm.size), keyword = false)
+                    }
                 } finally { pcm.fill(0) }
             }.getOrElse { error ->
                 disableLocalRecognizer(error)
@@ -890,6 +901,7 @@ internal class HandsFreeCommandCapture(
         onFailure = { message -> postIfOpen { onFailure(message) } },
         onClosed = {
             main.post { endWindow() }
+            sourceMonitor?.reset(sourceStream)
             inlineBackAudio.close()
             runCatching { personalWakeVad?.close() }
             runCatching { otherWakeVad?.close() }
@@ -1110,6 +1122,8 @@ internal class HandsFreeCommandCapture(
         if (closed.get() || paused.get()) return
         val active = detector ?: return
         if (resetRequested.getAndSet(false)) {
+            sourceMonitor?.reset(sourceStream)
+            sourceStream = Any()
             active.reset()
             commandRecognizer?.let { recognizer -> runCatching { recognizer.reset() }.onFailure(::disableLocalRecognizer) }
             commandAudio.clear()
@@ -1158,6 +1172,8 @@ internal class HandsFreeCommandCapture(
                             onWakeStatus("Waiting for Chit-Chat Notes, Tik-Tik Notes, Panda Notes, Hey Notes or Rider Notes.") }
                     }
                     inlineBackAudio.accept(samples, count)
+                    if (microphone.signatureRoute == VoiceSignatureRoute.PHONE)
+                        sourceMonitor?.append(sourceStream, samples, other, count, lag, personalVoice != null)
                     val matched = active.accept(samples, count)
                     val keyword = active.lastMatchedKeyword
                     val nativeGroup = keyword?.takeIf { matched && VoiceWakeAddress.isWakeKeyword(it) }
@@ -1168,6 +1184,8 @@ internal class HandsFreeCommandCapture(
                         if (VoiceWakeAddress.isBackKeyword(keyword)) beginInlineBack(phrase)
                         else if (personalVoice == null) wake(phrase)
                         else checkNativePersonalWake(keyword, phrase, active.lastMatchedAudio)
+                        if (nativeGroup != null)
+                            sourceMonitor?.anchor(sourceStream)?.compare(active.lastTimedWords, keyword = true)
                     }
                     // Stop on the first accepted wake, even if other speech
                     // continues. Do not start a new endpoint or consume further

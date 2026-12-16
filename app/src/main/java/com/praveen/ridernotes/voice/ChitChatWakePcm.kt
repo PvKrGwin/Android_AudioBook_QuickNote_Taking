@@ -49,6 +49,9 @@ internal class ChitChatWakePcm(
         private set
     var lastMatchedText: String? = null
         private set
+    private var realStreamSamples = 0L
+    var lastTimedWords: TimedWakeWords? = null
+        private set
     private var closed = false
     // A native silence reset can restart token times inside a long-lived stream.
     // Never use an old slice as the speaker evidence for a new detection.
@@ -59,10 +62,12 @@ internal class ChitChatWakePcm(
     fun accept(samples: ShortArray, count: Int, realSamples: Int = count): Boolean {
         lastMatchedKeyword = null
         lastMatchedText = null
+        lastTimedWords = null
         lastMatchedAudio?.fill(0f)
         lastMatchedAudio = null
         if (closed || count <= 0) return false
         require(count <= samples.size && realSamples in 0..count)
+        if (target == Target.Wake) realStreamSamples += realSamples
         val wave = FloatArray(count) { samples[it] / 32768f }
         try {
             if (realSamples == count) matchHistory?.append(wave)
@@ -85,6 +90,9 @@ internal class ChitChatWakePcm(
                     keyword == VoiceWakeAddress.RECORDING_EXIT_COMMAND_KEYWORD
             }
             if (accepted) {
+                if (target == Target.Wake) lastTimedWords = runCatching {
+                    TimedWakeWords.read(result.tokens, result.timestamps, realStreamSamples)
+                }.getOrNull()
                 lastMatchedAudio = matchHistory?.let { history ->
                     liveKeywordAudio(history, result.timestamps, earlyWake)
                 }
@@ -108,6 +116,7 @@ internal class ChitChatWakePcm(
         // state. Audio from the preceding cue/window must not leak into a later wake.
         if (!closed) replaceStream()
         decodedFrames = 0
+        lastTimedWords = null
         lastMatchedKeyword = null
         lastMatchedText = null
         lastMatchedAudio?.fill(0f)
@@ -118,6 +127,7 @@ internal class ChitChatWakePcm(
         val next = spotter.createStream()
         val previous = stream
         stream = next
+        realStreamSamples = 0L
         matchHistory?.clear()
         previous.release()
     }

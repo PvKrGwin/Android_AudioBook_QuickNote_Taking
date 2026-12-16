@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import com.praveen.ridernotes.voice.ChitChatWakePcm
 import com.praveen.ridernotes.voice.CommandWindowPcm
+import com.praveen.ridernotes.voice.TimedWakeWords
 import com.praveen.ridernotes.voice.VoiceSignatureLearnedCommands
 import com.praveen.ridernotes.voice.VoiceSignatureRoute
 import com.praveen.ridernotes.voice.VoiceSignatureTextEngine
@@ -55,7 +56,7 @@ internal class WakeEnhancementWorker(
      * The mic reader stays available for the next streaming keyword. Only a
      * current reader frame may use the transcript and its own original PCM. */
     fun decodeOriginal(audio: FloatArray, capturedAt: Long, eligible: () -> Boolean,
-                       result: (FloatArray, String) -> Unit) {
+                       result: (FloatArray, String, TimedWakeWords?) -> Unit) {
         fun current() = !closed.get() && SystemClock.elapsedRealtime() - capturedAt < 3_000L && eligible()
         if (!current() || transcript.get() != null || !decoding.compareAndSet(false, true)) return
         val copy = audio.copyOf()
@@ -64,10 +65,10 @@ internal class WakeEnhancementWorker(
             try {
                 if (!current()) return@execute
                 val pcm = ShortArray(copy.size) { (copy[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
-                val text = try { decode(pcm, pcm.size) } finally { pcm.fill(0) }
+                val decoded = try { decode(pcm, pcm.size) } finally { pcm.fill(0) }
                 if (current()) {
                     transferred = transcript.compareAndSet(null,
-                        Transcript(copy) { if (current()) result(copy, text) })
+                        Transcript(copy) { if (current()) result(copy, decoded.first, decoded.second) })
                 }
             } catch (_: Throwable) {
                 runCatching { decoder?.close() }
@@ -79,16 +80,17 @@ internal class WakeEnhancementWorker(
         }
     }
 
-    private fun decode(pcm: ShortArray, size: Int): String {
+    private fun decode(pcm: ShortArray, size: Int): Pair<String, TimedWakeWords?> {
         val local = decoder ?: CommandWindowPcm(context).also { decoder = it }
         return try {
             local.accept(pcm, size)
-            local.finish().trim()
+            val text = local.finish().trim()
+            text to if (WakeSourceMonitor.active != null) local.finalWords(size) else null
         } finally { local.reset() }
     }
 
     fun submit(clip: WakeEnhancementWindow.Clip, capturedAt: Long, eligible: () -> Boolean,
-               result: (String, VoiceWakeAddress?) -> Unit) {
+               result: (String, VoiceWakeAddress?, TimedWakeWords?) -> Unit) {
         val lifetime = if (clip.early) 1_500L else 3_000L
         fun current() = !closed.get() && SystemClock.elapsedRealtime() - capturedAt < lifetime && eligible()
         if (!current()) {
@@ -106,10 +108,11 @@ internal class WakeEnhancementWorker(
             try {
                 val reports = mutableListOf<String>()
                 var accepted: VoiceWakeAddress? = null
+                var timing: TimedWakeWords? = null
                 WakeEnhancementPass.run(clip, ::current) { audio, lag ->
                     val source = if (lag == null) "Mono spectral" else
                         String.format(Locale.ROOT, "Beam %+.1f samples", lag)
-                    val (address, detail) = match(audio, clip, ::current)
+                    val (address, detail) = match(audio, clip, ::current) { timing = it }
                     val pass = if (clip.early) " · early" else ""
                     reports.add("$source$pass · $detail")
                     accepted = address
@@ -117,12 +120,12 @@ internal class WakeEnhancementWorker(
                 }
                 if (current() && reports.isNotEmpty()) {
                     val message = reports.joinToString("\n")
-                    pending.set { if (current()) result(message, accepted) }
+                    pending.set { if (current()) result(message, accepted, timing) }
                 }
             } catch (error: Throwable) {
                 releaseModels()
                 val reason = error.javaClass.simpleName
-                pending.set { if (current()) result("Enhanced wake unavailable ($reason) · original detector active", null) }
+                pending.set { if (current()) result("Enhanced wake unavailable ($reason) · original detector active", null, null) }
             } finally {
                 clip.clear()
                 busy.set(false)
@@ -131,7 +134,7 @@ internal class WakeEnhancementWorker(
     }
 
     private fun match(audio: FloatArray, clip: WakeEnhancementWindow.Clip,
-                      current: () -> Boolean): Pair<VoiceWakeAddress?, String> {
+                      current: () -> Boolean, onWords: (TimedWakeWords?) -> Unit): Pair<VoiceWakeAddress?, String> {
         val endpoint = clip.endpoint && !clip.early
         val detector = if (clip.early) {
             earlySpotter ?: ChitChatWakePcm(context, options.threshold,
@@ -164,6 +167,10 @@ internal class WakeEnhancementWorker(
                         continue
                     }
                     val address = VoiceWakeAddress.fromKeyword(keyword) ?: continue
+                    // This stream may have replaced an earlier one on a hit.
+                    // Align to the original clip end, excluding flush silence.
+                    val remaining = (audio.size - offset - count).coerceAtLeast(0)
+                    onWords(detector.lastTimedWords?.let { it.copy(samples = it.samples + remaining) })
                     val ids = VoiceSignatureLearnedCommands.savedWakeIds(profile, address.wakeKeyword)
                     if (clip.early && !eligibleEarlyWake(clip, keyword, ids, detector.lastMatchedAudio)) {
                         rejected = "No matching saved wake with usable audio"
@@ -194,9 +201,10 @@ internal class WakeEnhancementWorker(
             // spellings. An overlapping slice of conversation never qualifies.
             if (!endpoint || check == null || profile == null || !current() ||
                 !VoiceSignatureLearnedCommands.hasSavedWake(profile)) return null to "No wake phrase"
-            val words = decode(pcm, audio.size)
+            val (words, timing) = decode(pcm, audio.size)
             val candidate = VoiceSignatureLearnedCommands.fallbackWake(profile, VoiceSignatureTextEngine.LOCAL, words)
                 ?: return null to "Decoded words did not match a saved wake"
+            onWords(timing)
             val learned = VoiceWakeAddress.entries.firstOrNull { it.wakeKeyword == candidate.group }
                 ?: return null to "Unknown wake"
             if (!current()) return null to "Expired"

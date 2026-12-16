@@ -67,6 +67,15 @@ internal class CommandWindowPcm(context: Context) : AutoCloseable {
         return transcript
     }
 
+    /** Optional diagnostics only, before resetting the completed local stream. */
+    fun finalWords(realSamples: Int): TimedWakeWords? {
+        if (closed || !finished || realSamples <= 0) return null
+        return runCatching {
+            val result = recognizer.getResult(stream)
+            TimedWakeWords.read(result.tokens, result.timestamps, realSamples.toLong())
+        }.getOrNull()
+    }
+
     fun reset() {
         if (closed) return
         val next = recognizer.createStream()

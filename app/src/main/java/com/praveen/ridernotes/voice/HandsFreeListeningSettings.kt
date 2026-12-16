@@ -25,6 +25,7 @@ import androidx.compose.material3.Slider
 import kotlin.math.roundToInt
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +57,7 @@ import com.praveen.ridernotes.recording.HandsFreeSession
 import com.praveen.ridernotes.recording.HandsFreeSuspensionReason
 import com.praveen.ridernotes.recording.ControlOwner
 import com.praveen.ridernotes.recording.HeadsetSignalDiagnostic
+import com.praveen.ridernotes.recording.WakeSourceMonitor
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -397,6 +399,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                     if (showCommands) HandsFreeCommandList(contentColor)
                     if (showDiagnostics) {
                         Text("Diagnostics", fontWeight = FontWeight.SemiBold)
+                        WakeSourceReadout(state.startedAtElapsedMs)
                         Text("Status: " + (state.message ?: "Starting"), style = MaterialTheme.typography.bodySmall)
                         state.availabilityDetails?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         HandsFreeRecognitionSummary(state)
@@ -417,6 +420,40 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
             }
         }
     }
+}
+
+@Composable
+private fun WakeSourceReadout(startedAt: Long) {
+    val context = LocalContext.current.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var monitor by remember(startedAt) { mutableStateOf<WakeSourceMonitor?>(null) }
+    DisposableEffect(lifecycle, startedAt) {
+        fun stop() {
+            monitor?.close()
+            monitor = null
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> if (monitor == null) monitor = WakeSourceMonitor.open(context, startedAt)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_DESTROY -> stop()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); stop() }
+    }
+    val current = monitor ?: return
+    val report by current.report.collectAsState()
+    Text("Word source estimates", fontWeight = FontWeight.SemiBold)
+    Text(report.mode, style = MaterialTheme.typography.bodySmall)
+    if (report.keyword.isNotBlank()) {
+        Text("Last wake candidate\n${report.keyword}", style = MaterialTheme.typography.bodySmall)
+    }
+    if (report.speech.isNotBlank()) {
+        Text("Last speech comparison\n${report.speech}", style = MaterialTheme.typography.bodySmall)
+    }
+    Text("Up to four words per phrase. Higher scores mean more similar voices. Short words can be unclear. Two voices can share a direction.",
+        style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
