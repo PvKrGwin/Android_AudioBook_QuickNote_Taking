@@ -91,6 +91,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -1302,7 +1303,8 @@ fun TopicLibraryScreen(
                         )
                         .then(feedback.motion(cardShape, pressedScale = .985f))
                 ) {
-                    Column(Modifier.padding(horizontal = mode.padding.dp, vertical = (mode.padding / 2).dp),
+                    val verticalInset = if (expanded) mode.padding / 2 else mode.padding / 4
+                    Column(Modifier.padding(horizontal = mode.padding.dp, vertical = verticalInset.dp),
                         verticalArrangement = Arrangement.spacedBy(mode.gap.dp)) {
                         TopicPointHeader(
                             pointNumber = displayIndex + 1,
@@ -1318,6 +1320,7 @@ fun TopicLibraryScreen(
                         ) {
                             Checkbox(
                                 checked = placement.id in selectedPlacementIds,
+                                modifier = Modifier.size(pointControlSize),
                                 onCheckedChange = { checked ->
                                     selectedPlacementIds = if (checked) {
                                         selectedPlacementIds + placement.id
@@ -1555,6 +1558,14 @@ fun TopicLibraryScreen(
     }
 }
 
+// Keep adjacent controls 48dp apart, including the gap. A phone-width row
+// has a checkbox, four actions and room for a numbered heading and star.
+private val pointControlSize = 44.dp
+private val pointControlGap = 4.dp
+
+internal fun pointHeaderNeedsControlRow(width: Dp, fontScale: Float): Boolean =
+    width < pointControlSize * 5 + pointControlGap * 3 + 86.dp * fontScale
+
 @Composable
 private fun TopicPointHeader(
     pointNumber: Int,
@@ -1566,23 +1577,23 @@ private fun TopicPointHeader(
     heading: @Composable RowScope.() -> Unit
 ) {
     val controls: @Composable () -> Unit = {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(pointControlGap), verticalAlignment = Alignment.CenterVertically) {
             ReadingAction(
                 label = if (expanded) "▴" else "▾",
                 onClick = onExpand,
                 description = if (expanded) "Collapse point $pointNumber" else "Expand point $pointNumber",
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(pointControlSize)
             )
             if (onOptions != null) {
                 PointMoveArrow(pointNumber, up = true, onClick = onMoveUp)
                 PointMoveArrow(pointNumber, up = false, onClick = onMoveDown)
-                ReadingAction("⋮", onClick = onOptions, description = "Topic point options", modifier = Modifier.size(48.dp))
+                ReadingAction("⋮", onClick = onOptions, description = "Topic point options", modifier = Modifier.size(pointControlSize))
             }
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Keep a useful heading width even with large text. All four targets stay together.
-        if (onOptions != null && maxWidth < 272.dp + 112.dp * LocalDensity.current.fontScale) {
+        if (onOptions != null && pointHeaderNeedsControlRow(maxWidth, LocalDensity.current.fontScale)) {
             Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = heading)
                 Box(Modifier.align(Alignment.End).horizontalScroll(rememberScrollState())) { controls() }
@@ -1603,7 +1614,7 @@ private fun PointMoveArrow(pointNumber: Int, up: Boolean, onClick: (() -> Unit)?
     TextButton(
         onClick = { onClick?.invoke() },
         enabled = onClick != null,
-        modifier = Modifier.size(48.dp).semantics {
+        modifier = Modifier.size(pointControlSize).semantics {
             contentDescription = if (up) "Move point $pointNumber up" else "Move point $pointNumber down"
         },
         shape = CircleShape,
@@ -1611,10 +1622,10 @@ private fun PointMoveArrow(pointNumber: Int, up: Boolean, onClick: (() -> Unit)?
         contentPadding = PaddingValues(0.dp)
     ) {
         val tint = LocalContentColor.current
-        Canvas(Modifier.size(20.dp)) {
+        Canvas(Modifier.size(15.dp)) {
             val tip = Offset(center.x, size.height * (if (up) .12f else .88f))
             val wingY = tip.y + size.height * (if (up) .31f else -.31f)
-            val stroke = 2.dp.toPx()
+            val stroke = 1.65.dp.toPx()
             drawLine(tint, tip, Offset(center.x, size.height - tip.y), stroke, StrokeCap.Round)
             drawLine(tint, tip, Offset(size.width * .19f, wingY), stroke, StrokeCap.Round)
             drawLine(tint, tip, Offset(size.width * .81f, wingY), stroke, StrokeCap.Round)

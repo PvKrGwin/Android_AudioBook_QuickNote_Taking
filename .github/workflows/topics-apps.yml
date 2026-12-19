@@ -1,9 +1,9 @@
-name: M17.1 Topics mobile and PC
+name: M17 Topics mobile and PC
 
 on:
   workflow_dispatch:
   push:
-    branches: [milestone-17.1-openwakeword]
+    branches: [milestone-17.1-openwakeword, milestone-17.2-personal-voice-signature]
     paths:
       - "app/src/main/java/com/praveen/ridernotes/topics/**"
       - "app/src/test/java/com/praveen/ridernotes/topics/**"
@@ -35,7 +35,7 @@ jobs:
         run: gradle :app:testDebugUnitTest :desktopApp:test :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: RiderNotes-Android-M17.1-Topics
+          name: ${{ github.ref_name == 'milestone-17.2-personal-voice-signature' && 'RiderNotes-Android-M17.2-Topics' || 'RiderNotes-Android-M17.1-Topics' }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
       - name: Build and verify Windows portable app
@@ -59,6 +59,6 @@ jobs:
           Write-Host "Verified packaged RiderNotesPC.exe and bundled runtime startup"
       - uses: actions/upload-artifact@v4
         with:
-          name: RiderNotesPC-M17.1-Topics-Portable
+          name: ${{ github.ref_name == 'milestone-17.2-personal-voice-signature' && 'RiderNotesPC-M17.2-Topics-Portable' || 'RiderNotesPC-M17.1-Topics-Portable' }}
           path: desktopApp/build/compose/binaries/main/app/RiderNotesPC
           if-no-files-found: error

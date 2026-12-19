@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -3917,7 +3918,7 @@ private fun TopicsScreen(
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    DesktopScrollRow("Topic filter actions scrollbar", horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TopicActionStrip("Topic filter actions scrollbar") {
                         OutlinedButton(onClick = { showFilterColorDialog = true }) {
                             Text(filterColor?.let { "🎨 ${it.lowercase().replaceFirstChar { value -> value.uppercase() }}" } ?: "🎨 Filter by colour")
                         }
@@ -3934,23 +3935,24 @@ private fun TopicsScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    DesktopScrollRow(
-                        "Topic selection actions scrollbar",
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    TopicActionStrip("Topic selection actions scrollbar") {
+                        val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = .68f)
+                        val actionColors = ButtonDefaults.outlinedButtonColors(disabledContentColor = muted)
                         Text("Selected points: ${selectedPlacementIds.size}", fontSize = 12.sp)
                         OutlinedButton(
+                            colors = actionColors,
                             enabled = placements.isNotEmpty() && selectedPlacementIds.size != placements.size,
                             onClick = { selectedPlacementIds = placements.mapTo(mutableSetOf()) { it.id } },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                         ) { Text("Select all", fontSize = 12.sp) }
                         OutlinedButton(
+                            colors = actionColors,
                             enabled = selectedPlacementIds.isNotEmpty(),
                             onClick = { selectedPlacementIds = emptySet() },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                         ) { Text("Clear", fontSize = 12.sp) }
                         OutlinedButton(
+                            colors = actionColors,
                             enabled = selectedPlacementIds.isNotEmpty(),
                             onClick = {
                                 onChanged(BackupEditor.updatePlacements(snapshot, selectedPlacementIds, important = true))
@@ -3959,6 +3961,7 @@ private fun TopicsScreen(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                         ) { Text("★ Star", fontSize = 12.sp) }
                         OutlinedButton(
+                            colors = actionColors,
                             enabled = selectedPlacementIds.isNotEmpty(),
                             onClick = {
                                 onChanged(BackupEditor.updatePlacements(snapshot, selectedPlacementIds, important = false))
@@ -3967,6 +3970,7 @@ private fun TopicsScreen(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                         ) { Text("Unstar", fontSize = 12.sp) }
                         OutlinedButton(
+                            colors = actionColors,
                             enabled = selectedPlacementIds.isNotEmpty(),
                             onClick = { showBulkColorDialog = true },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
@@ -3974,7 +3978,11 @@ private fun TopicsScreen(
                         Button(
                             enabled = selectedPlacementIds.isNotEmpty(),
                             onClick = { pendingPointDeleteIds = selectedPlacementIds },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFC62828),
+                                disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .06f),
+                                disabledContentColor = muted
+                            ),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                         ) { Text("🗑 Delete", fontSize = 12.sp) }
                     }
@@ -4171,6 +4179,25 @@ private fun DesktopRichTextField(
             }) {
                 Text(if (textColor == color) "✓ $name" else name, color = pcStatusColor(color, androidx.compose.ui.graphics.lerp(color, Color.White, .70f)), fontSize = 11.sp)
             }
+        }
+    }
+}
+
+// Place the backdrop inside the scroller so only the controls cover the artwork.
+@Composable
+internal fun TopicActionStrip(label: String, content: @Composable RowScope.() -> Unit) {
+    DesktopScrollRow(label) {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content
+            )
         }
     }
 }
