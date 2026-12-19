@@ -127,8 +127,11 @@ internal data class VoiceSignatureObservation(
     val scrib: String? = null,
     val acoustics: VoiceSignatureAcoustics? = null
 ) {
-    fun text(engine: VoiceSignatureTextEngine): String? =
-        if (engine == VoiceSignatureTextEngine.LOCAL) local else scrib
+    fun text(engine: VoiceSignatureTextEngine): String? = when (engine) {
+        VoiceSignatureTextEngine.LOCAL -> local
+        VoiceSignatureTextEngine.SCRIB -> scrib
+        VoiceSignatureTextEngine.GOOGLE -> null // No Google aliases are collected during enrollment.
+    }
 
     fun validate() {
         require(listOfNotNull(local, scrib).all { it.length <= 2048 }) {
@@ -138,7 +141,7 @@ internal data class VoiceSignatureObservation(
     }
 }
 
-internal enum class VoiceSignatureTextEngine { LOCAL, SCRIB }
+internal enum class VoiceSignatureTextEngine { LOCAL, SCRIB, GOOGLE }
 
 /** Separate draft and saved maps. Clearing a draft is never destructive to the live profile. */
 internal data class VoiceSignatureProfile(

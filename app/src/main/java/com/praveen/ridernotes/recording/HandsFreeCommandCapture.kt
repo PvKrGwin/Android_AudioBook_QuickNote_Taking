@@ -11,6 +11,9 @@ import com.praveen.ridernotes.media.MediaControlGateway
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.ChitChatWakePcm
 import com.praveen.ridernotes.voice.CommandWindowPcm
+import com.praveen.ridernotes.voice.CommandFallbacks
+import com.praveen.ridernotes.voice.CommandRecovery
+import com.praveen.ridernotes.voice.GoogleCommandProbe
 import com.praveen.ridernotes.voice.VoiceWakeAddress
 import com.praveen.ridernotes.voice.VoiceSignatureRoute
 import com.praveen.ridernotes.voice.VoiceSignatureVerifier
@@ -93,18 +96,28 @@ internal class HandsFreeCommandCapture(
     private var turnExpiry: Runnable? = null
     private var cooldownObserved = false // Reader-thread-owned.
     private var scribProbe: ScribCommandProbe? = null // Main-thread-owned, one per submission.
+    private var googleProbe: GoogleCommandProbe? = null
+    @Volatile private var googleStatus = when {
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S -> "Google on-device · Android 12+ required"
+        wakeOptions.googleCommands -> "Google on-device · standby for missed commands"
+        else -> "Google on-device · off"
+    }
     private var personalWakeProbe: ScribCommandProbe? = null // Main-thread-owned, bounded secondary candidate.
-    private val enhancement = if (wakeOptions.beamforming && !preferBluetoothWake)
+    // A verified array is optional. Even a single phone channel can retry a
+    // quiet utterance on the worker without interrupting the native stream.
+    private val enhancement = if (!preferBluetoothWake)
         WakeEnhancementWorker(appContext, wakeOptions) else null
     private val enhancementWindow = enhancement?.let { WakeEnhancementWindow() }
     @Volatile private var enhancementStatus = when {
-        !wakeOptions.beamforming -> ""
-        preferBluetoothWake -> "Beamforming bypassed · Bluetooth wake"
+        preferBluetoothWake -> "Bluetooth wake · direction unavailable"
+        !wakeOptions.beamforming -> "Phone wake · single channel · direction off"
         else -> "Enhanced wake · waiting for likely speech"
     }
     // The baseline gate always receives the original channel. A second
     // independent gate can rescue a wake when the first mic is occluded.
     private var otherWakeVad: HandsFreeSpeechActivityDetector? = null
+    private val primarySpeech = WakeSpeechWindow()
+    private val otherSpeech = WakeSpeechWindow()
     private var otherWakeVadAttempted = false
     private val personalWakeSpeech = PersonalWakeSpeechCandidate()
     private var personalWakeVad: HandsFreeSpeechActivityDetector? = null
@@ -115,15 +128,13 @@ internal class HandsFreeCommandCapture(
         "Stage 1 · native keyword detector" else "Standard native wake detection"
     @Volatile private var wakeCandidateWords = "No secondary wake candidate yet"
     private val commandAudio = RecentVoiceSamples(16000 * 4)
-    private val commandSoundAdmission = CommandSoundAdmission()
+    private val commandBoundary = CommandSpeechBoundary()
     private val speakerNoiseFloor = SpeakerResidualNoiseFloor()
     @Volatile private var wakeSpeakerFloorDbfs: Double? = null
     private var admittedCommandDbfs: Double? = null
-    private var utteranceEndDbfs = -44.4
     @Volatile private var commandLevelStatus = "Command level gate waiting for wake acknowledgement"
     private val inlineBackAudio = InlineBackCommandCapture()
     private var speechStart = -1L
-    private var quiet = 0
     private var expiry: Runnable? = null
 
     /** This timer remains live while a retry/question cue has paused capture. */
@@ -256,6 +267,7 @@ internal class HandsFreeCommandCapture(
         val voiceEvidence = personalVoice?.evidence(microphone.signatureRoute, samples,
             admittedCommandDbfs = if (directBack) null else admittedCommandDbfs)
         val decodeStartedAt = SystemClock.elapsedRealtime()
+        var gainRetry = false
         val text = commandRecognizer?.let { recognizer ->
             runCatching {
                 if (directBack) {
@@ -266,7 +278,25 @@ internal class HandsFreeCommandCapture(
                     val pcm = ShortArray(samples.size) { (samples[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
                     recognizer.accept(pcm, pcm.size)
                 }
-                recognizer.finish().trim()
+                val original = recognizer.finish().trim()
+                if (directBack) return@runCatching original
+                val local = VoiceSignatureLearnedCommands.resolveHybrid(voiceEvidence?.profile,
+                    VoiceSignatureTextEngine.LOCAL, original, false, awaitingRewindDuration)
+                // Never reinterpret a valid command or a conflicting learned
+                // alias. Retry only this complete recording, never a prefix.
+                if (local.command != null || local.conflict) return@runCatching original
+                val levelled = CommandRecovery.normalizedPcm(samples, admittedCommandDbfs)
+                    ?: return@runCatching original
+                try {
+                    recognizer.reset()
+                    recognizer.accept(levelled, levelled.size)
+                    val second = recognizer.finish().trim()
+                    if (CommandRecovery.literal(second, awaitingRewindDuration) == null) original
+                    else {
+                        gainRetry = true
+                        second
+                    }
+                } finally { levelled.fill(0) }
             }.getOrElse { error ->
                 disableLocalRecognizer(error)
                 ""
@@ -282,27 +312,54 @@ internal class HandsFreeCommandCapture(
         localStatus = when {
             personalVoice != null -> "Local words decoded · checking default and learned vocabulary"
             command != null -> "Local command accepted · final decode ${decodeMs} ms"
-            commandRecognizer != null -> "Local words were not a complete command · trying Scrib fallback"
+            commandRecognizer != null -> "Local words were not a complete command · trying fallback"
             else -> localStatus
         }
-        postIfOpen {
-            if (!isCurrentWindow(generation) || !submitted) return@postIfOpen
-            val verified = if (personalVoice == null) command else
-                verifyPersonalCommand(text, voiceEvidence, directBack, VoiceSignatureTextEngine.LOCAL)
-            if (text.isNotBlank()) reportCommand(text, "Local", decodeMs, verified)
-            onDiagnostics(commandDiagnostics())
-            if (verified != null) finishCommand(generation, verified)
-            else submitScribFallback(generation, samples, directBack, voiceEvidence)
+        main.post {
+            try {
+                if (!isCurrentWindow(generation) || !submitted) return@post
+                val verified = if (personalVoice == null) command else
+                    verifyPersonalCommand(text, voiceEvidence, directBack, VoiceSignatureTextEngine.LOCAL)
+                val label = if (gainRetry) "Local · quiet retry" else "Local"
+                if (text.isNotBlank()) reportCommand(text, label, decodeMs, verified)
+                onDiagnostics(commandDiagnostics())
+                if (verified != null) finishCommand(generation, verified)
+                else submitFallbacks(generation, samples, directBack, voiceEvidence)
+            } finally { samples.fill(0f) }
         }
     }
 
-    private fun submitScribFallback(generation: Long, samples: FloatArray, directBack: Boolean,
-                                    voiceEvidence: VoiceSignatureVerifier.Evidence?) {
+    private fun submitFallbacks(generation: Long, samples: FloatArray, directBack: Boolean,
+                                voiceEvidence: VoiceSignatureVerifier.Evidence?) {
         if (!isCurrentWindow(generation)) return
         // A callback belongs to exactly this window. Closing/recreating the probe also
         // prevents its old 12-second lease from swallowing a later request.
         scribProbe?.close()
+        googleProbe?.close()
+        googleProbe = null
         val decodeStartedAt = SystemClock.elapsedRealtime()
+        val useGoogle = wakeOptions.googleCommands && !directBack &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+        val fallbacks = CommandFallbacks(useGoogle)
+        if (useGoogle) {
+            googleStatus = "Google on-device · checking this command"
+            val google = GoogleCommandProbe(appContext)
+            googleProbe = google
+            google.submit(samples) result@{ words, status ->
+                if (!isCurrentWindow(generation) || !submitted || googleProbe !== google) return@result
+                googleProbe = null
+                val literal = words?.let { CommandRecovery.literal(it, awaitingRewindDuration) }
+                val verified = if (literal == null || words == null || personalVoice == null) literal else
+                    verifyPersonalCommand(words, voiceEvidence, false, VoiceSignatureTextEngine.GOOGLE)
+                googleStatus = if (words == null) status else
+                    "Google on-device · $words · " + if (verified == null) "rejected" else "accepted"
+                if (words != null) reportCommand(words, "Google on-device",
+                    SystemClock.elapsedRealtime() - decodeStartedAt, verified)
+                onDiagnostics(commandDiagnostics())
+                if (fallbacks.shouldFinish(VoiceSignatureTextEngine.GOOGLE, verified))
+                    finishCommand(generation, verified)
+            }
+        }
         val probe = ScribCommandProbe(appContext) { text ->
             if (!isCurrentWindow(generation) || !submitted) return@ScribCommandProbe
             scribText = text
@@ -324,7 +381,8 @@ internal class HandsFreeCommandCapture(
                 reportCommand(text, "Scrib fallback", decodeMs, verified)
             }
             onDiagnostics(commandDiagnostics())
-            finishCommand(generation, verified)
+            if (fallbacks.shouldFinish(VoiceSignatureTextEngine.SCRIB, verified))
+                finishCommand(generation, verified)
         }
         scribProbe = probe
         probe.submit(samples)
@@ -438,6 +496,10 @@ internal class HandsFreeCommandCapture(
         wakeCandidateWords = if (completeUtterance) "Native wake · full speech retry · $phrase"
             else "Native candidate: $phrase"
         if (ids.isEmpty()) {
+            if (wakeOptions.requiresEnrolledWake) {
+                personalVoiceStatus = "Saved wakes only · enroll ${address.displayName} on the current microphone"
+                return
+            }
             personalVoiceStatus = "Native wake accepted · default vocabulary, no enrollment for this microphone"
             if (idleCandidateCurrent(epoch, generation)) wake(address.displayName, generation, epoch)
             return
@@ -477,8 +539,11 @@ internal class HandsFreeCommandCapture(
             hasWakeEnrollment = saved.isNotEmpty()
             savedWakeStatus = if (personalVoice == null) "" else
                 "Saved wakes · ${route?.displayName ?: "unknown mic"} · " +
-                    saved.joinToString { it.displayName }.ifBlank { "none available" }
+                    saved.joinToString { it.displayName }.ifBlank { "none available" } +
+                    (if (wakeOptions.requiresEnrolledWake) " · saved wakes only" else "")
             personalWakeSpeech.reset()
+            primarySpeech.reset()
+            otherSpeech.reset()
             enhancementWindow?.reset()
             personalWakeVad?.accept(samples, 0, eligible = false)
             otherWakeVad?.accept(samples, 0, eligible = false)
@@ -496,7 +561,7 @@ internal class HandsFreeCommandCapture(
             wakeSpeechStatus = "Stage 1 · speech activity unavailable · native keywords remain active"
             return null
         }
-        val activity = detector.accept(samples, count)
+        val activity = primarySpeech.classify(detector, samples, count)
         val enrolledGroup = nativeGroup?.takeIf { group ->
             VoiceSignatureLearnedCommands.savedWakeIds(personalVoice?.profile(route), group).isNotEmpty()
         }
@@ -507,11 +572,12 @@ internal class HandsFreeCommandCapture(
                 otherWakeVadAttempted = true
                 otherWakeVad = runCatching { HandsFreeSpeechActivityDetector(appContext) }.getOrNull()
             }
-            val second = other?.let { otherWakeVad?.accept(it, count) }
+            val second = other?.let { pcm -> otherWakeVad?.let { otherSpeech.classify(it, pcm, count) } }
             enhancementWindow?.accept(samples, other, count, lag, activity, now, second,
                 earlyChecks = wakeOptions.highSensitivity && hasWakeEnrollment, enrolledHit = enrolledGroup)
         } else null
-        val state = if (hasWakeEnrollment) personalWakeSpeech.detail else "Phone wake"
+        val state = if (hasWakeEnrollment) personalWakeSpeech.detail else
+            "Phone wake · exact phrases only for text recovery · save Hey Notes to check your voice"
         wakeSpeechStatus = "Stage 1B · $state · ${detector.diagnostic}"
         return if (candidate == null && enhanced == null) null
             else SpeechBatch(candidate, personalWakeSpeech.endpointWakeGroup, enhanced)
@@ -766,6 +832,9 @@ internal class HandsFreeCommandCapture(
         cancelPersonalWakeProbe()
         scribProbe?.close()
         scribProbe = null
+        if (googleProbe != null) googleStatus = "Google on-device · window closed"
+        googleProbe?.close()
+        googleProbe = null
         resetRequested.set(true)
         expiry?.let(main::removeCallbacks)
         expiry = null
@@ -786,7 +855,15 @@ internal class HandsFreeCommandCapture(
     }
 
     private fun captureCommand(samples: ShortArray, count: Int) {
-        if (submitted || SystemClock.elapsedRealtime() < commandAfter) return
+        if (submitted) return
+        val afterCue = SystemClock.elapsedRealtime() >= commandAfter
+        // Prepare the model while the cue is playing, without feeding any of
+        // its samples. A shared reader resets it before each mode change.
+        if (!personalWakeVadAttempted) {
+            personalWakeVadAttempted = true
+            personalWakeVad = runCatching { HandsFreeSpeechActivityDetector(appContext) }.getOrNull()
+        }
+        if (!afterCue || resetRequested.get() || paused.get() || closed.get()) return
         val answerLease = synchronized(windowLock) { windowLease }
         fun noteAnswer() {
             answerLease?.let { commandTurn.noteRewindAnswer(it, SystemClock.elapsedRealtime()) }
@@ -795,25 +872,27 @@ internal class HandsFreeCommandCapture(
         val wave = FloatArray(count) { samples[it] / 32768f }
         commandAudio.append(wave)
         val rms = sqrt(wave.sumOf { (it * it).toDouble() } / count)
-        val dbfs = 20 * log10(rms.coerceAtLeast(0.000001))
         // Preserve the conservative Back-answer silence rule: audible but
         // rejected sound is not positive evidence of a silent response.
         if (rms >= 0.006) noteAnswer()
 
         val floor = wakeSpeakerFloorDbfs.takeIf { microphone.speakerPlaybackActive }
         val levels = commandSoundLevels(wakeOptions.minimumCommandDbfs.toDouble(), floor)
+        val first = commandBoundary.observe(samples, count, levels) { frame ->
+            personalWakeVad?.commandFrameProbability(frame)
+        }
+        if (awaitingRewindDuration && commandBoundary.answerEnergy) noteAnswer()
         if (speechStart < 0) {
             commandLevelStatus = "Waiting for qualified speech · configured ${wakeOptions.minimumCommandDbfs} dBFS · " +
                 "effective ${levels.admissionDbfs.toInt()} dBFS" +
                 (floor?.let { " · speaker residual floor ${it.toInt()} dBFS" } ?: "")
-            val first = commandSoundAdmission.observe(samples, count, levels.admissionDbfs) ?: return
+            if (first == null) return
             // The gate counts real sample duration, not callback count. Replay
             // the bounded pre-roll once so quiet initial syllables are retained.
             speechStart = (first - 3200L).coerceAtLeast(0L)
             admittedCommandDbfs = levels.admissionDbfs
-            utteranceEndDbfs = levels.endpointDbfs
             noteAnswer()
-            commandLevelStatus = "Command speech admitted · threshold ${levels.admissionDbfs.toInt()} dBFS · preserving complete utterance"
+            commandLevelStatus = "Command admitted · ${if (commandBoundary.speechSupported) "Silero speech" else "level rise"} · threshold ${levels.admissionDbfs.toInt()} dBFS"
             commandRecognizer?.let { recognizer ->
                 runCatching {
                     recognizer.reset()
@@ -836,13 +915,12 @@ internal class HandsFreeCommandCapture(
                 }.onFailure(::disableLocalRecognizer)
             }
         }
-        if (dbfs >= utteranceEndDbfs) {
-            noteAnswer()
-            quiet = 0
-        } else quiet += count
-        when (commandUtteranceDecision(commandAudio.sampleCount - speechStart, quiet)) {
+        when (commandUtteranceDecision(commandAudio.sampleCount - speechStart, commandBoundary.quietSamples)) {
             CommandUtteranceDecision.Complete -> submitAudio(commandAudio.since(speechStart), directBack = false)
-            CommandUtteranceDecision.TooLong -> rejectIncompleteCommand(directBack = false)
+            CommandUtteranceDecision.TooLong -> {
+                commandLevelStatus = "Command rejected · no 500 ms speech break before the capture limit"
+                rejectIncompleteCommand(directBack = false)
+            }
             CommandUtteranceDecision.KeepListening -> Unit
         }
     }
@@ -860,7 +938,7 @@ internal class HandsFreeCommandCapture(
     private val microphone: HandsFreeMicrophone = HandsFreeMicrophone(
         context,
         onPcm = { pcm, size -> accept(pcm, size) },
-        onStereoWake = if (enhancement == null) null else { left, right, size, lag ->
+        onStereoWake = if (enhancement == null || !wakeOptions.beamforming) null else { left, right, size, lag ->
             accept(left, size, right, lag)
         },
         echoCancelled = wakeOptions.echoCancelled,
@@ -1129,7 +1207,7 @@ internal class HandsFreeCommandCapture(
             active.reset()
             commandRecognizer?.let { recognizer -> runCatching { recognizer.reset() }.onFailure(::disableLocalRecognizer) }
             commandAudio.clear()
-            commandSoundAdmission.reset()
+            commandBoundary.reset()
             admittedCommandDbfs = null
             speakerNoiseFloor.reset()
             commandLevelStatus = "Command level gate waiting · ${wakeOptions.minimumCommandDbfs} dBFS configured"
@@ -1137,10 +1215,11 @@ internal class HandsFreeCommandCapture(
             enhancement?.discardQueued()
             enhancementWindow?.reset()
             personalWakeSpeech.reset()
+            primarySpeech.reset()
+            otherSpeech.reset()
             personalWakeVad?.accept(samples, 0, eligible = false)
             otherWakeVad?.accept(samples, 0, eligible = false)
             speechStart = -1L
-            quiet = 0
             energy = 0.0
             sampleCount = 0L
             peak = 0
@@ -1183,7 +1262,9 @@ internal class HandsFreeCommandCapture(
                     if (matched) {
                         val phrase = active.lastMatchedText?.takeIf { it.isNotBlank() }
                             ?: VoiceWakeAddress.displayForKeyword(keyword) ?: "Wake phrase"
-                        if (VoiceWakeAddress.isBackKeyword(keyword)) beginInlineBack(phrase)
+                        if (VoiceWakeAddress.isBackKeyword(keyword)) {
+                            if (!wakeOptions.requiresEnrolledWake) beginInlineBack(phrase)
+                        }
                         else if (personalVoice == null) wake(phrase)
                         else checkNativePersonalWake(keyword, phrase, active.lastMatchedAudio)
                         if (nativeGroup != null)
@@ -1256,7 +1337,7 @@ internal class HandsFreeCommandCapture(
         return "Last accepted wake · $lastWakePhrase$age\nLast wake cue · $wakeCueStatus\n" +
             (if (savedWakeStatus.isEmpty()) "" else "$savedWakeStatus\n") +
             (if (enhancementStatus.isEmpty()) "" else "$enhancementStatus\n") +
-            "$commandLevelStatus\n$wakeSpeechStatus\n$wakeCandidateWords\n$personalVoiceStatus\nLocal words: $localWords\n$localStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
+            "$commandLevelStatus\n$wakeSpeechStatus\n$wakeCandidateWords\n$personalVoiceStatus\nLocal words: $localWords\n$localStatus\n$googleStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
     }
 
 }

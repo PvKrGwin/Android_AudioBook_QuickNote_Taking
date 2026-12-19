@@ -2,7 +2,7 @@ package com.praveen.ridernotes.recording
 
 /** Each trial gets its own enhanced audio. Never combine evidence across directions. */
 internal object WakeEnhancementPass {
-    fun run(clip: WakeEnhancementWindow.Clip, current: () -> Boolean,
+    fun run(clip: WakeEnhancementWindow.Clip, current: () -> Boolean, filter: Boolean = true,
             check: (FloatArray, Double?) -> Boolean): Boolean {
         val beams = mutableListOf<WakeBeamformer.Beam>()
         try {
@@ -10,7 +10,7 @@ internal object WakeEnhancementPass {
             clip.other?.let { beams.addAll(WakeBeamformer.beams(clip.primary, it, clip.maxLag)) }
             fun tryOne(samples: FloatArray, lag: Double?): Boolean {
                 if (!current()) return false
-                val filtered = WakeSpectralFilter.enhance(samples)
+                val filtered = if (filter) WakeSpectralFilter.enhance(samples) else samples.copyOf()
                 return try { current() && check(filtered, lag) } finally { filtered.fill(0f) }
             }
             if (beams.isEmpty()) {

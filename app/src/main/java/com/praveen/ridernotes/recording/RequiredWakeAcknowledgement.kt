@@ -2,6 +2,7 @@ package com.praveen.ridernotes.recording
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
@@ -47,6 +48,7 @@ internal class RequiredWakeAcknowledgement(
         var proof: WakeCuePlaybackProof? = null
         var internalAudio = false
         var output = "output route not reported"
+        var headphoneOutput = false
     }
 
     fun play(
@@ -144,7 +146,15 @@ internal class RequiredWakeAcknowledgement(
                                 }
                                 if (player.isPlaying) {
                                     val output = if (Build.VERSION.SDK_INT >= 28) player.routedDevice else null
-                                    if (output != null) a.output = output.productName.toString()
+                                    if (output != null) {
+                                        a.output = output.productName.toString()
+                                        a.headphoneOutput = when (output.type) {
+                                            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                                            AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                                            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET -> true
+                                            else -> false
+                                        }
+                                    }
                                     if (a.proof?.observe(player.currentPosition.toLong(), output?.id, s.routeEpoch()) != true) {
                                         fail("Wake audio output route changed")
                                         return
@@ -181,7 +191,7 @@ internal class RequiredWakeAcknowledgement(
                                 s.onResult(true, details)
                             } else retryOrFail(s, "Wake route changed after playback")
                         }
-                    }, OUTPUT_TAIL_MS)
+                    }, wakeOutputTailMs(a.headphoneOutput))
                 }
             }
             requireNotNull(app.resources.openRawResourceFd(s.cue.resourceId)).use { source ->
@@ -229,6 +239,5 @@ internal class RequiredWakeAcknowledgement(
         const val PREPARE_TIMEOUT_MS = 2_500L
         const val PLAY_TIMEOUT_MS = 4_000L
         const val POLL_MS = 100L
-        const val OUTPUT_TAIL_MS = 120L
     }
 }

@@ -70,8 +70,15 @@ internal fun PersonalVoiceSignatureSettings(
     ToggleChoice("Enhance wake phrases and commands with my voice", options.personalVoiceEnabled) {
         onOptions(options.copy(personalVoiceEnabled = it))
     }
-    Text("Optional, off by default. All default variants stay available; untrained words use normal recognition. Enrolled words add confirmed personal variants and speaker checks. A bounded speech-triggered second stage can recover enrolled wake words missed by the native spotter. Novel wake variants also need spectral similarity. Commands during an ongoing note retain normal recognition. Enroll each microphone you use.",
+    Text("Save five samples of a phrase for the microphone you use. Saved phrases use speaker checks. With higher sensitivity on, Rider Notes can also retry a soft interruption between Hey and Notes. Commands during a recording keep their usual recognition.",
         style = MaterialTheme.typography.bodySmall)
+    if (options.personalVoiceEnabled) {
+        ToggleChoice("Only my saved wake phrases", options.savedWakesOnly) {
+            onOptions(options.copy(savedWakesOnly = it))
+        }
+        Text("Enable after saving your wake phrase. Only matching voices on the enrolled microphone can wake the app. A microphone with no saved wakes will stay idle. This turns off the one-step Back shortcut. After the beep you can still say Back and a number.",
+            style = MaterialTheme.typography.bodySmall)
+    }
     Text("Voice similarity: ${options.personalVoiceThreshold / 100.0}")
     Slider(
         value = options.personalVoiceThreshold.toFloat(),

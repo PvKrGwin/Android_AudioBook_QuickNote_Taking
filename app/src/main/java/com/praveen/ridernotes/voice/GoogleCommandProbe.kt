@@ -27,7 +27,51 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun englishCommandClient(): SpeechRecognizer =
+    SpeechRecognition.getClient(speechRecognizerOptions {
+        locale = Locale.US
+        preferredMode = SpeechRecognizerOptions.Mode.MODE_BASIC
+    })
+
+internal enum class CommandModelState(val message: String) {
+    AVAILABLE("English (US) model ready"),
+    MISSING("English (US) model available to download"),
+    INSTALLING("English (US) model download in progress"),
+    UNSUPPORTED("English (US) on-device model unavailable. Local recognition and Scrib remain active."),
+    RETRY("Could not confirm model availability. Check again when connected.")
+}
+
+/** Settings only. The recognizer used during hands-free turns cannot download. */
+@RequiresApi(Build.VERSION_CODES.S)
+internal suspend fun checkCommandModel(install: Boolean): CommandModelState = withContext(Dispatchers.IO) {
+    try {
+        withTimeoutOrNull(if (install) 180_000L else 5_000L) {
+            englishCommandClient().use { client ->
+                val initial = client.checkStatus()
+                val status = if (install && initial == FeatureStatus.DOWNLOADABLE) {
+                    client.download().collect { }
+                    client.checkStatus()
+                } else initial
+                when (status) {
+                    FeatureStatus.AVAILABLE -> CommandModelState.AVAILABLE
+                    FeatureStatus.DOWNLOADABLE -> CommandModelState.MISSING
+                    FeatureStatus.DOWNLOADING -> CommandModelState.INSTALLING
+                    else -> CommandModelState.UNSUPPORTED
+                }
+            }
+        } ?: CommandModelState.RETRY
+    } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
+        CommandModelState.RETRY
+    } catch (_: LinkageError) {
+        CommandModelState.UNSUPPORTED
+    }
+}
 
 /**
  * One already-ended command from the existing microphone. No listening
@@ -80,11 +124,7 @@ internal class GoogleCommandProbe(context: Context) : AutoCloseable {
 
     @RequiresApi(Build.VERSION_CODES.S)
     private suspend fun recognize(audio: FloatArray): Pair<String?, String> {
-        val options = speechRecognizerOptions {
-            locale = Locale.US
-            preferredMode = SpeechRecognizerOptions.Mode.MODE_BASIC
-        }
-        SpeechRecognition.getClient(options).use { client ->
+        englishCommandClient().use { client ->
             when (client.checkStatus()) {
                 FeatureStatus.AVAILABLE -> Unit
                 FeatureStatus.DOWNLOADABLE -> return null to "English (US) model not installed"

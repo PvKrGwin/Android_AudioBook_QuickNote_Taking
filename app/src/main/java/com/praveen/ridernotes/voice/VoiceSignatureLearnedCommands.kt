@@ -77,6 +77,7 @@ internal object VoiceSignatureLearnedCommands {
     fun resolveWake(profile: VoiceSignatureProfile, engine: VoiceSignatureTextEngine,
                     words: String): WakeResolution {
         val text = key(words) ?: return WakeResolution()
+        if (hasInsertedWord(text)) return WakeResolution(conflict = true)
         val observed = VoiceSignatureCatalog.phrases.filter {
             it.group.endsWith("_wake") && matches(profile, engine, text, it)
         }
@@ -123,6 +124,24 @@ internal object VoiceSignatureLearnedCommands {
     fun hasSavedWake(profile: VoiceSignatureProfile?): Boolean =
         VoiceWakeAddress.entries.any { savedWakeIds(profile, it.wakeKeyword).isNotEmpty() }
 
+    /** A complete, literal name only. The extra transcript path must not
+     * turn any alias, suffix, or sound-alike in conversation into a wake. */
+    fun literalWake(words: String): VoiceWakeAddress? {
+        val text = key(words) ?: return null
+        return VoiceWakeAddress.entries.singleOrNull { key(it.displayName) == text }
+    }
+
+    // "Hey no notes" is only two edits from "Hey notes". Never erase extra
+    // words by spelling similarity or a decoder-specific alias.
+    private fun hasInsertedWord(text: String): Boolean {
+        val tokens = text.split(' ')
+        return tokens.size > 2 && tokens.last() in VoiceWakeAddress.noteVariants &&
+            VoiceSignatureCatalog.wakeGroup(text) == null &&
+            VoiceWakeAddress.entries.any { address -> address.spokenNames.any { name ->
+                text.startsWith("$name ") && tokens.size > name.count { it == ' ' } + 2
+            } }
+    }
+
     /** Only bounded whole-phrase alternatives may reach speaker/spectral checks.
      * An arbitrary utterance from the same speaker must never be a wake word. */
     fun fallbackWake(profile: VoiceSignatureProfile, engine: VoiceSignatureTextEngine,
@@ -133,6 +152,7 @@ internal object VoiceSignatureLearnedCommands {
             val ids = savedWakeIds(profile, group)
             return if (ids.isEmpty()) null else WakeCandidate(group, ids, false)
         }
+        val tokens = text.split(' ')
         val learned = resolveWake(profile, engine, text)
         if (learned.conflict) return null
         if (learned.group != null && learned.phraseIds.isNotEmpty())
@@ -143,14 +163,15 @@ internal object VoiceSignatureLearnedCommands {
         if (compact.length !in 6..24) return null
         val ranked = VoiceWakeAddress.entries.mapNotNull { address ->
             val ids = savedWakeIds(profile, address.wakeKeyword)
-            if (ids.isEmpty()) null else {
-                val distance = address.spokenNames.minOf { name ->
-                    VoiceWakeAddress.noteVariants.minOf { suffix ->
-                        editDistance(compact, "$name $suffix".replace(" ", ""))
-                    }
+            if (ids.isEmpty()) return@mapNotNull null
+            val distance = address.spokenNames.filter { name ->
+                tokens.size <= name.count { it == ' ' } + 2
+            }.minOfOrNull { name ->
+                VoiceWakeAddress.noteVariants.minOf { suffix ->
+                    editDistance(compact, "$name $suffix".replace(" ", ""))
                 }
-                Triple(address.wakeKeyword, ids, distance)
-            }
+            } ?: return@mapNotNull null
+            Triple(address.wakeKeyword, ids, distance)
         }.sortedBy { it.third }
         val best = ranked.firstOrNull() ?: return null
         if (best.third > 2 || ranked.getOrNull(1)?.third == best.third) return null

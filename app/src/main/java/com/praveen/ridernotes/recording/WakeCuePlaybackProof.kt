@@ -3,6 +3,11 @@ package com.praveen.ridernotes.recording
 /** Must match the packaged PCM wake acknowledgement. Retry has its own duration. */
 internal const val HANDS_FREE_WAKE_CUE_DURATION_MS = 1_600L
 
+// Only after confirmed natural completion. Public/unknown routes need the
+// longer acoustic drain. A headset should not cost the first syllable.
+internal fun wakeOutputTailMs(confirmedHeadphones: Boolean): Long =
+    if (confirmedHeadphones) 20L else 120L
+
 /**
  * Evidence from one started wake player. A timer alone, start() returning, or
  * an old completion is not sufficient to admit a command.

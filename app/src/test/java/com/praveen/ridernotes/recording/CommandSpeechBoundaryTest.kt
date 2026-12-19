@@ -13,6 +13,7 @@ class CommandSpeechBoundaryTest {
 
     @Test fun roomAtMinusFiftyFiveDoesNotConsumeTurnOrPreventEndpointAtMinusSixty() {
         repeat(120) { assertNull(frame(59, .01f)) }
+        assertTrue(gate.answerEnergy)
         repeat(2) { assertNull(frame(500, .81f)) }
         val start = frame(590, .92f)
         assertEquals(120 * 512L, start)
@@ -52,6 +53,7 @@ class CommandSpeechBoundaryTest {
         assertEquals(0L, gate.observe(shortArrayOf(pcm.last()), 1, sensitive) { classified++; .8f })
         assertEquals(3, classified)
         gate.reset()
+        assertFalse(gate.answerEnergy)
         repeat(2) { assertNull(frame(1000, .9f)) }
         val louder = commandSoundLevels(-40.0, null)
         repeat(2) { assertNull(frame(1000, .9f, louder)) }

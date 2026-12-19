@@ -219,8 +219,17 @@ internal fun HandsFreeListeningSettings(
                     options = options.copy(beamforming = it)
                     WakeListeningPreferences.write(context, options)
                 }
-                Text("Checks up to two directions for phone wake phrases. Reduces steady noise even with one mic. Overlapping voices can still get through. May use more battery or cause extra wakes. Restart listening and open Show diagnostics to see the active mode.",
+                Text("Checks up to two directions when Android supplies two independent phone microphones. With one channel, only noise filtering and voice comparison are available. Open diagnostics to check the active mode. For interrupted wakes, save five samples of Hey Notes using the phone mic and enable Personal Voice Signature.",
                     style = MaterialTheme.typography.bodySmall)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    ToggleChoice("Google on-device command fallback", options.googleCommands) {
+                        options = options.copy(googleCommands = it)
+                        WakeListeningPreferences.write(context, options)
+                    }
+                    Text("When the local decoder misses a command after the beep, try the installed English (US) speech model alongside Scrib. Audio stays on the device. ML Kit can send usage and performance metrics. No automatic language downloads.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (options.googleCommands) GoogleCommandModelSettings()
+                }
                 Text("Minimum command level: ${options.minimumCommandDbfs} dBFS", fontWeight = FontWeight.SemiBold)
                 Slider(
                     value = options.minimumCommandDbfs.toFloat(),
@@ -233,7 +242,7 @@ internal fun HandsFreeListeningSettings(
                     steps = 39,
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Minimum command level in dBFS" }
                 )
-                Text("Lower is more sensitive. Post-wake commands and rewind amounts require 200 ms of above-threshold audio within 500 ms. Diagnostics show the configured and effective thresholds. Wake phrases, addressed shortcuts and commands during an ongoing note recording retain their existing sensitivity.",
+                Text("Lower is more sensitive. Short commands need repeated speech detections above the threshold. A sustained rise above room noise can also qualify. This slider applies to commands and rewind amounts after the beep.",
                     style = MaterialTheme.typography.bodySmall)
                 PersonalVoiceSignatureSettings(
                     options = options,
@@ -419,6 +428,27 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                 }
             }
         }
+    }
+}
+
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+@Composable
+private fun GoogleCommandModelSettings() {
+    var status by remember { mutableStateOf<CommandModelState?>(null) }
+    var install by remember { mutableStateOf(false) }
+    var attempt by remember { mutableStateOf(0) }
+    LaunchedEffect(attempt) {
+        status = checkCommandModel(install)
+    }
+    Text(status?.message ?: if (install) "Downloading English (US)…" else "Checking English (US) model…",
+        style = MaterialTheme.typography.bodySmall)
+    if (status != null && status != CommandModelState.AVAILABLE) {
+        val download = status == CommandModelState.MISSING
+        TactileTextButton(onClick = {
+            install = download
+            status = null
+            attempt++
+        }) { Text(if (download) "Download English (US) model" else "Check model again") }
     }
 }
 

@@ -142,6 +142,9 @@ internal class CommandSpeechBoundary {
     private var ambient: Double? = null
     var speechSupported = false
         private set
+    // Rejected but audible input cannot authorize a default rewind.
+    var answerEnergy = false
+        private set
     var quietSamples = 0
         private set
 
@@ -180,6 +183,7 @@ internal class CommandSpeechBoundary {
             val above = recent.filter { it.db >= limits.admissionDbfs }
             val voiced = above.filter { it.speech }
             val energy = energyGate.observe(samples, samples.size, limits.admissionDbfs)
+            if (energy != null) answerEnergy = true
             // Digital zeroes during headset activation are not a room estimate.
             val low = recent.map { it.db }.sorted()[(recent.size - 1) / 5].coerceAtLeast(-63.0)
             val onset = when {
@@ -216,6 +220,7 @@ internal class CommandSpeechBoundary {
         peak = -120.0
         ambient = null
         speechSupported = false
+        answerEnergy = false
         quietSamples = 0
     }
 }
