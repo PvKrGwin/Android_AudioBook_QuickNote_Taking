@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -79,7 +80,7 @@ internal fun entranceProgress(clock: Float, durationMs: Int) =
 
 /** One timeline for every visible part of the opening. Derived states stop
  * invalidating the shorter animations once they reach their final positions. */
-internal class RiderEntrance(val stars: State<Float>) {
+internal class RiderEntrance(val stars: State<Float>, val loading: State<Float?>) {
     val header = derivedStateOf(structuralEqualityPolicy()) { entranceProgress(stars.value, 3_000) }
     val logo = derivedStateOf(structuralEqualityPolicy()) { entranceProgress(stars.value, HomeLogoDurationMs) }
 }
@@ -117,15 +118,19 @@ internal fun rememberBrandEntrance(
     alreadyPlayed: Boolean,
     onStarted: () -> Unit,
     dataReady: Boolean,
+    loadFailed: Boolean,
+    scan: LaunchScan,
     startupMusicEnabled: Boolean
 ): RiderEntrance {
     val owner = LocalLifecycleOwner.current
     val progress = remember {
         Animatable(if (alreadyPlayed || !ValueAnimator.areAnimatorsEnabled()) 1f else 0f)
     }
+    val loading = remember { mutableStateOf<Float?>(if (alreadyPlayed) null else 0f) }
     val onStart by rememberUpdatedState(onStarted)
     val musicEnabled by rememberUpdatedState(startupMusicEnabled)
     val notesReady by rememberUpdatedState(dataReady)
+    val failed by rememberUpdatedState(loadFailed)
     val artwork by rememberUpdatedState(LocalStartupArtworkReady.current)
     val window = LocalWindowInfo.current
     val app = LocalContext.current.applicationContext
@@ -137,6 +142,19 @@ internal fun rememberBrandEntrance(
                 claimed = true
                 onStart()
                 try {
+                    // Measure from the first rendered frame, in parallel with the IO reader.
+                    // The timeout for the decorative opening must never cut a real scan short.
+                    val startNs = withFrameNanos { it }
+                    while (true) {
+                        val elapsedMs = (withFrameNanos { it } - startNs) / 1_000_000L
+                        if (failed) return@repeatOnLifecycle
+                        val fill = scan.fill(elapsedMs, notesReady, artwork.value)
+                        loading.value = fill
+                        if (fill >= 1f) break
+                    }
+                    // Present the full pipe for a frame before releasing its bottom inset.
+                    withFrameNanos { }
+                    loading.value = null
                     if (!ValueAnimator.areAnimatorsEnabled()) return@repeatOnLifecycle
                     fun ready() = notesReady && artwork.value && window.isWindowFocused
                     // This holds only the decoration. No network request, modal
@@ -167,23 +185,28 @@ internal fun rememberBrandEntrance(
                     if (ready() && ValueAnimator.areAnimatorsEnabled())
                         progress.animateTo(1f, tween(OpeningDurationMs, easing = LinearEasing))
                 } finally {
+                    loading.value = null
                     withContext(NonCancellable) { progress.snapTo(1f) }
                 }
             }
         }
     }
-    return remember(progress) { RiderEntrance(progress.asState()) }
+    return remember(progress) { RiderEntrance(progress.asState(), loading) }
 }
 
 /** Decorative drawing stays above the app surface and below Android dialog windows. */
 @Composable
 internal fun RiderOpeningScaffold(
-    flourish: State<Float>,
+    entrance: RiderEntrance,
     content: @Composable (PaddingValues) -> Unit
 ) {
     Box(Modifier.fillMaxSize()) {
-        Scaffold(containerColor = Color.Transparent, content = content)
-        GoldenStarFlourish(flourish, Modifier.matchParentSize())
+        Scaffold(
+            containerColor = Color.Transparent,
+            bottomBar = { LaunchLoadingBar(entrance.loading) },
+            content = content
+        )
+        GoldenStarFlourish(entrance.stars, Modifier.matchParentSize())
     }
 }
 

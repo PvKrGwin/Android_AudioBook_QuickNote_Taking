@@ -380,6 +380,7 @@ class MainActivity : ComponentActivity() {
     private val savedNotes = mutableStateOf<List<SavedVoiceNote>>(emptyList())
     private val topicNotes = mutableStateOf<List<SavedVoiceNote>>(emptyList())
     private val initialNotes = mutableStateOf(InitialNotes.LOADING)
+    private val launchScan = LaunchScan()
     private val noteReads = Channel<Long>(Channel.CONFLATED)
     private var noteReadEpoch = 0L
     private var checkLinksAfterRead = false
@@ -511,6 +512,7 @@ class MainActivity : ComponentActivity() {
                     savedNotes = savedNotes,
                     topicNotes = topicNotes,
                     initialNotes = initialNotes,
+                    launchScan = launchScan,
                     playingFileName = playingFileName,
                     playingPositionMs = playingPositionMs,
                     playingDurationMs = playingDurationMs,
@@ -1386,8 +1388,8 @@ class MainActivity : ComponentActivity() {
         val summary: TranscriptionQueueSummary
     )
 
-    private fun readNoteDisplay(): NoteDisplay {
-        val all = SavedVoiceNoteRepository.load(applicationContext, includeTopicOnly = true)
+    private fun readNoteDisplay(onRead: ((Int, Int) -> Unit)? = null): NoteDisplay {
+        val all = SavedVoiceNoteRepository.loadWithProgress(applicationContext, includeTopicOnly = true, onRead = onRead)
         return NoteDisplay(all, all.filterNot { it.topicOnly }, TranscriptionQueueSummary.from(all))
     }
 
@@ -1405,8 +1407,9 @@ class MainActivity : ComponentActivity() {
     private suspend fun readNoteDisplays() {
         for (epoch in noteReads) {
             if (epoch != noteReadEpoch || noteReadBlocked()) continue
+            val scan = if (initialNotes.value == InitialNotes.LOADING) launchScan::fileRead else null
             val display = withContext(Dispatchers.IO) {
-                try { readNoteDisplay() } catch (_: Exception) { null }
+                try { readNoteDisplay(scan) } catch (_: Exception) { null }
             }
             if (epoch != noteReadEpoch || noteReadBlocked()) continue
             if (display == null) {
@@ -2437,6 +2440,7 @@ private fun DetectorScreen(
     savedNotes: State<List<SavedVoiceNote>>,
     topicNotes: State<List<SavedVoiceNote>>,
     initialNotes: State<InitialNotes>,
+    launchScan: LaunchScan,
     playingFileName: State<String?>,
     playingPositionMs: State<Long>,
     playingDurationMs: State<Long>,
@@ -2502,6 +2506,8 @@ private fun DetectorScreen(
         alreadyPlayed = entrancePlayed,
         onStarted = { entrancePlayed = true },
         dataReady = initialNotes.value == InitialNotes.READY,
+        loadFailed = initialNotes.value == InitialNotes.FAILED,
+        scan = launchScan,
         startupMusicEnabled = readingSettings.startupMusic
     )
     val expandedSources = remember { mutableStateOf(readingPreferences.expandedNoteSources()) }
@@ -3075,7 +3081,7 @@ private fun DetectorScreen(
     }
 
     DeviceStorageDialog()
-    RiderOpeningScaffold(entrance.stars) { innerPadding ->
+    RiderOpeningScaffold(entrance) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()

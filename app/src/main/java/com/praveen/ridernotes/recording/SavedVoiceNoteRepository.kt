@@ -68,15 +68,27 @@ data class SavedVoiceNote(
 object SavedVoiceNoteRepository {
     val audioExtensions = setOf("m4a", "wav")
 
-    fun load(context: Context, includeTopicOnly: Boolean = false): List<SavedVoiceNote> {
+    fun load(context: Context, includeTopicOnly: Boolean = false): List<SavedVoiceNote> =
+        loadWithProgress(context, includeTopicOnly, null)
+
+    internal fun loadWithProgress(
+        context: Context,
+        includeTopicOnly: Boolean,
+        onRead: ((Int, Int) -> Unit)?
+    ): List<SavedVoiceNote> {
         val folder = File(context.filesDir, "voice_notes")
         if (!folder.exists()) return emptyList()
 
         val local = folder.listFiles()
             .orEmpty()
             .filter { it.isFile && it.extension.lowercase() in audioExtensions }
-        return (local + PhoneMediaStorage.evictedRecordings(context)).distinctBy(File::getName)
-            .map { audioFile -> loadOne(audioFile) }
+        val files = (local + PhoneMediaStorage.evictedRecordings(context)).distinctBy(File::getName)
+        return files
+            .mapIndexed { index, audioFile ->
+                val note = loadOne(audioFile)
+                onRead?.invoke(index + 1, files.size)
+                note
+            }
             .filter { includeTopicOnly || !it.topicOnly }
             .sortedByDescending { it.recordedAtEpochMs }
     }

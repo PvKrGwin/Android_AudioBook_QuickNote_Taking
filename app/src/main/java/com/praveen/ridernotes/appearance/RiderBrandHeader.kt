@@ -285,7 +285,7 @@ private fun DrawScope.drawLaneMotes(progress: Float, color: Color, unit: Float) 
 }
 
 /** A small side-profile motor scooter, drawn in a 44 by 25 unit coordinate system. */
-private fun DrawScope.drawSignatureScooter(
+internal fun DrawScope.drawSignatureScooter(
     left: Float,
     top: Float,
     unit: Float,
