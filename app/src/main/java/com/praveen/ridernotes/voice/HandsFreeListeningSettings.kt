@@ -213,7 +213,7 @@ internal fun HandsFreeListeningSettings(
                         WakeListeningPreferences.write(context, options)
                     }
                     Text(if (options.pocketBluetoothMic)
-                        "With a headset selected, listening waits for 3 seconds of quiet. The headset mic then listens for wake phrases and standalone notes. Starting media during Bluetooth listening ends hands-free. Without a headset, pocket mode ends hands-free."
+                        "Only after pocket detection, Rider Notes checks for 3 seconds of quiet before using the headset mic for wake phrases and standalone notes. Starting media during Bluetooth listening ends hands-free. Without a headset, pocket mode ends hands-free."
                         else "Entering a pocket ends hands-free, even with a headset.",
                         style = MaterialTheme.typography.bodySmall)
                 }

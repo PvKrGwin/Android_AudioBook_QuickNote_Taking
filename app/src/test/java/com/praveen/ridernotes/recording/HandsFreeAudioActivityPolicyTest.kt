@@ -28,6 +28,18 @@ class HandsFreeAudioActivityPolicyTest {
         available: List<HandsFreeAudioHeadsetPolicy.Device>? = listOf(sco)
     ) = HandsFreeAudioHeadsetPolicy.select(selected, communication, true, inputs, outputs, available)
 
+    @Test fun pocketQueriesStartOnlyOnConfirmationAndStopOnRemoval() {
+        assertFalse(HandsFreeAudioSchedule.observePocket(false, true, true))
+        assertFalse(HandsFreeAudioSchedule.observePocket(true, null, false))
+        assertFalse(HandsFreeAudioSchedule.observePocket(true, false, false))
+        assertTrue(HandsFreeAudioSchedule.observePocket(true, true, false))
+        assertTrue(HandsFreeAudioSchedule.observePocket(true, null, true))
+        assertFalse(HandsFreeAudioSchedule.observePocket(true, false, true))
+        assertNull(HandsFreeAudioSchedule.pollDelayMs(false, callCallbacksAvailable = true))
+        assertEquals(1_000L, HandsFreeAudioSchedule.pollDelayMs(true, callCallbacksAvailable = true))
+        assertEquals(500L, HandsFreeAudioSchedule.pollDelayMs(false, callCallbacksAvailable = false))
+    }
+
     @Test fun aPausedConnectingOrRemoteSessionIsNotLocalPlayback() {
         val local = MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL
         val remote = MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE

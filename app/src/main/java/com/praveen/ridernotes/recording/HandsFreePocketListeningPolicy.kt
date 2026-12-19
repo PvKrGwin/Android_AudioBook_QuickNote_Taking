@@ -29,7 +29,6 @@ internal class HandsFreePocketListeningPolicy {
         mediaActive: Boolean?,
         callActive: Boolean,
         nowMs: Long,
-        sourcesReady: Boolean = true,
         useBluetoothMic: Boolean = true,
         bluetoothListening: Boolean = state.wakeMode == WakeMode.BLUETOOTH
     ): State {
@@ -45,7 +44,6 @@ internal class HandsFreePocketListeningPolicy {
         if (pocket == false) return use(WakeMode.PHONE)
         if (pocket == null && state.wakeMode == WakeMode.PHONE) return state
         if (!useBluetoothMic) return commitExit(ExitReason.POCKET)
-        if (!sourcesReady) return use(WakeMode.WAITING)
         if (bluetoothAvailable == false) return commitExit(ExitReason.BLUETOOTH_UNAVAILABLE)
         if (bluetoothAvailable == null || mediaActive != false) return use(WakeMode.WAITING)
         if (state.wakeMode == WakeMode.BLUETOOTH) return state

@@ -18,14 +18,13 @@ class HandsFreePocketListeningPolicyTest {
         assertFalse(eligible.shouldEnd)
     }
 
-    @Test fun boundedStartupGraceWaitsForSourcesAndEnoughInitialQuietHistory() {
+    @Test fun firstQuietWindowStartsOnlyAfterPocketConfirmation() {
         assertFalse(observe(pocket = null, bluetooth = null, mediaActive = null,
-            quietSince = null, now = 100L, ready = false).shouldEnd)
-        // The 2.5 s sensor debounce must not beat the service's initial 3.1 s grace.
-        val waiting = observe(now = 2_500L, ready = false)
+            quietSince = null, now = 100L).shouldEnd)
+        val waiting = observe(now = 2_500L, quietSince = 2_500L)
         assertTrue(waiting.waiting)
         assertFalse(waiting.shouldEnd)
-        val ready = observe(now = 3_101L)
+        val ready = observe(now = 5_501L, quietSince = 2_500L)
         assertEquals(HandsFreePocketListeningPolicy.WakeMode.BLUETOOTH, ready.wakeMode)
         assertFalse(ready.shouldEnd)
     }
@@ -46,33 +45,34 @@ class HandsFreePocketListeningPolicyTest {
         assertEquals(HandsFreePocketListeningPolicy.WakeMode.PHONE, observe(pocket = false, now = 10_000L).wakeMode)
     }
 
-    @Test fun aThirtySecondPauseSurvivesScreenChimeAndASleepGap() {
+    @Test fun aThirtySecondPauseBeforePocketingNeedsNoPrePocketPolling() {
         val history = HandsFreeMediaQuietPeriod()
-        history.observe(true, 0)
-        for (ms in 500L..30_500L step 500L) history.observe(false, ms)
-        val cue = HandsFreeAudioPlaybackPolicy.observe(true, listOf(HandsFreePlaybackKind.CUE),
-            externalMediaSession = false, callModeOrNotification = false, internalCueCount = 1)
-        assertEquals(500L, history.observe(cue.mediaActive, 30_501L))
         val sensors = HandsFreePocketPolicy()
-        sensors.start(true, true, false, 30_501L)
-        sensors.proximity(0f, 5f, 30_501L, 30_501L)
-        sensors.light(1.99f, 30_501L, 30_501L)
-        val covered = sensors.evaluate(33_001L).state.shouldSuspend
-        assertTrue(covered)
-        // The CPU slept longer than the 2 s observation limit during debounce.
-        assertTrue(observe(pocket = covered, quietSince = history.observe(false, 33_001L), now = 33_001L).waiting)
-        for (ms in 33_501L..36_001L step 500L) history.observe(false, ms)
+        sensors.start(true, true, true, 0L)
+        sensors.proximity(0f, 5f, 30_000L, 30_000L)
+        sensors.light(1.99f, 30_000L, 30_000L)
+        sensors.screenChanged(false, 30_000L)
+        assertFalse(HandsFreeAudioSchedule.observePocket(true,
+            sensors.evaluate(32_499L).state.shouldSuspend, false))
+        assertTrue(HandsFreeAudioSchedule.observePocket(true,
+            sensors.evaluate(32_500L).state.shouldSuspend, false))
+        assertTrue(observe(quietSince = history.observe(false, 32_500L), now = 32_500L).waiting)
+        for (ms in 33_500L..35_500L step 1_000L) history.observe(false, ms)
         assertEquals(HandsFreePocketListeningPolicy.WakeMode.BLUETOOTH,
-            observe(quietSince = history.observe(false, 36_002L), now = 36_002L).wakeMode)
+            observe(quietSince = history.observe(false, 35_501L), now = 35_501L).wakeMode)
+        assertFalse(policy.state.shouldEnd)
     }
 
-    @Test fun continuousThirtySecondPauseDoesNotStartANewThreeSecondDelay() {
+    @Test fun aGapInThePocketResetsTheTimerButKeepsTheSession() {
         val history = HandsFreeMediaQuietPeriod()
-        history.observe(true, 0L)
-        for (ms in 500L..30_500L step 500L) history.observe(false, ms)
-        val entered = observe(quietSince = history.sinceMs, now = 30_500L)
-        assertEquals(HandsFreePocketListeningPolicy.WakeMode.BLUETOOTH, entered.wakeMode)
-        assertFalse(entered.shouldEnd)
+        history.observe(false, 100L)
+        val cue = HandsFreeAudioPlaybackPolicy.observe(true, listOf(HandsFreePlaybackKind.CUE),
+            externalMediaSession = false, callModeOrNotification = false, internalCueCount = 1)
+        assertEquals(100L, history.observe(cue.mediaActive, 500L))
+        assertTrue(observe(quietSince = history.observe(false, 3_000L), now = 3_000L).waiting)
+        for (ms in 4_000L..6_000L step 1_000L) history.observe(false, ms)
+        assertEquals(HandsFreePocketListeningPolicy.WakeMode.BLUETOOTH,
+            observe(quietSince = history.observe(false, 6_001L), now = 6_001L).wakeMode)
     }
 
     @Test fun unknownSensorStateCannotStartBluetoothOrAnExitBeforePocketConfirmation() {
@@ -167,7 +167,7 @@ class HandsFreePocketListeningPolicyTest {
     @Test fun routeLossDuringSetupWaitsWithoutUsingAnUnconfirmedPhoneMic() {
         observe()
         assertTrue(observe(bluetooth = null, mediaActive = null, quietSince = null,
-            now = 5_000L, ready = false).waiting)
+            now = 5_000L).waiting)
         assertTrue(observe(pocket = null, now = 10_000L).waiting)
         assertTrue(observe(call = true, now = 10_001L).shouldEnd)
     }
@@ -198,7 +198,7 @@ class HandsFreePocketListeningPolicyTest {
                 val fresh = HandsFreePocketListeningPolicy()
                 val call = observe(fresh, enabled = enabled, pocket = pocket,
                     bluetooth = null, mediaActive = null, quietSince = null, call = true,
-                    now = 100L, ready = false)
+                    now = 100L)
                 assertEquals(HandsFreePocketListeningPolicy.ExitReason.CALL, call.exitReason)
                 assertEquals(call, observe(fresh, pocket = false, now = 10_000L))
             }
@@ -238,7 +238,7 @@ class HandsFreePocketListeningPolicyTest {
         policy.reset()
         assertEquals(HandsFreePocketListeningPolicy.State(), policy.state)
         assertFalse(observe(pocket = true, bluetooth = null, mediaActive = null,
-            quietSince = null, now = 100L, ready = false).shouldEnd)
+            quietSince = null, now = 100L).shouldEnd)
         assertEquals(HandsFreePocketListeningPolicy.WakeMode.BLUETOOTH,
             observe(now = 3_101L).wakeMode)
     }
@@ -251,8 +251,7 @@ class HandsFreePocketListeningPolicyTest {
         mediaActive: Boolean? = false,
         quietSince: Long? = 0L,
         call: Boolean = false,
-        now: Long = 4_000L,
-        ready: Boolean = true
+        now: Long = 4_000L
     ) = subject.observe(
         enabled = enabled,
         pocket = pocket,
@@ -260,7 +259,6 @@ class HandsFreePocketListeningPolicyTest {
         mediaQuietSinceMs = quietSince,
         mediaActive = mediaActive,
         callActive = call,
-        nowMs = now,
-        sourcesReady = ready
+        nowMs = now
     )
 }

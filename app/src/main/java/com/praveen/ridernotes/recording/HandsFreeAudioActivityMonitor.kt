@@ -17,7 +17,6 @@ import java.util.concurrent.Executor
 /** Observes audio activity and headset availability without opening a microphone or radio link. */
 internal class HandsFreeAudioActivityMonitor(
     context: Context,
-    private val observePocketAudio: Boolean = true,
     private val onChanged: (State) -> Unit
 ) {
     data class State(
@@ -41,6 +40,7 @@ internal class HandsFreeAudioActivityMonitor(
     private val quiet = HandsFreeMediaQuietPeriod()
     private val internalAudio = HandsFreeInternalAudioWindows()
     private var running = false
+    private var observePocketAudio = false
     private var generation = 0L
     private var revision = 0L
     private var deviceCallback: AudioDeviceCallback? = null
@@ -57,8 +57,16 @@ internal class HandsFreeAudioActivityMonitor(
         override fun run() {
             if (!running) return
             refresh()
-            if (running) handler.postDelayed(this, POLL_MS)
+            schedulePoll()
         }
+    }
+
+    private fun schedulePoll() {
+        handler.removeCallbacks(poll)
+        if (!running) return
+        val delay = HandsFreeAudioSchedule.pollDelayMs(observePocketAudio,
+            callCallbacksAvailable = playbackCallback != null && modeListener != null)
+        if (delay != null) handler.postDelayed(poll, delay)
     }
 
     fun start() {
@@ -70,19 +78,6 @@ internal class HandsFreeAudioActivityMonitor(
         state = State()
         val owner = ++generation
         liveMonitors.add(this)
-        val devices = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-                if (running && generation == owner) refresh()
-            }
-
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-                if (running && generation == owner) refresh()
-            }
-        }
-        if (observePocketAudio &&
-            runCatching { audio?.registerAudioDeviceCallback(devices, handler); audio != null }.getOrDefault(false)) {
-            deviceCallback = devices
-        }
         val playback = object : AudioManager.AudioPlaybackCallback() {
             override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
                 if (!running || generation != owner) return
@@ -101,15 +96,55 @@ internal class HandsFreeAudioActivityMonitor(
             if (runCatching { audio?.addOnModeChangedListener(executor, mode); audio != null }.getOrDefault(false)) {
                 modeListener = mode
             }
-            val communication = AudioManager.OnCommunicationDeviceChangedListener {
-                if (running && generation == owner) refresh()
+        }
+        poll.run()
+    }
+
+    /** Keep call callbacks and cue ownership alive. Only a confirmed pocket
+     * admits media-session reads, headset scans, or a quiet-period timer. */
+    fun pocketChanged(enabled: Boolean, pocket: Boolean?) {
+        checkMainThread()
+        if (!running) return
+        val active = HandsFreeAudioSchedule.observePocket(enabled, pocket, observePocketAudio)
+        if (active == observePocketAudio) return
+        observePocketAudio = active
+        quiet.clear()
+        if (active) registerPocketRoutes() else unregisterPocketRoutes()
+        poll.run()
+    }
+
+    private fun registerPocketRoutes() {
+        val owner = generation
+        val devices = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (running && generation == owner && deviceCallback === this) refresh()
             }
-            if (observePocketAudio && runCatching {
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                if (running && generation == owner && deviceCallback === this) refresh()
+            }
+        }
+        if (runCatching { audio?.registerAudioDeviceCallback(devices, handler); audio != null }.getOrDefault(false)) {
+            deviceCallback = devices
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val communication = AudioManager.OnCommunicationDeviceChangedListener {
+                if (running && generation == owner && observePocketAudio) refresh()
+            }
+            if (runCatching {
                     audio?.addOnCommunicationDeviceChangedListener(executor, communication)
                     audio != null
                 }.getOrDefault(false)) communicationListener = communication
         }
-        poll.run()
+    }
+
+    private fun unregisterPocketRoutes() {
+        deviceCallback?.let { runCatching { audio?.unregisterAudioDeviceCallback(it) } }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            communicationListener?.let { runCatching { audio?.removeOnCommunicationDeviceChangedListener(it) } }
+        }
+        deviceCallback = null
+        communicationListener = null
     }
 
     fun stop() {
@@ -120,16 +155,14 @@ internal class HandsFreeAudioActivityMonitor(
         generation++
         handler.removeCallbacks(poll)
         cancelDeadline()
-        deviceCallback?.let { runCatching { audio?.unregisterAudioDeviceCallback(it) } }
+        observePocketAudio = false
+        unregisterPocketRoutes()
         playbackCallback?.let { runCatching { audio?.unregisterAudioPlaybackCallback(it) } }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             modeListener?.let { runCatching { audio?.removeOnModeChangedListener(it) } }
-            communicationListener?.let { runCatching { audio?.removeOnCommunicationDeviceChangedListener(it) } }
         }
-        deviceCallback = null
         playbackCallback = null
         modeListener = null
-        communicationListener = null
         internalAudio.clear()
         quiet.clear()
         state = State()
@@ -344,7 +377,6 @@ internal class HandsFreeAudioActivityMonitor(
     }
 
     companion object {
-        private const val POLL_MS = 500L
         private const val NO_AUDIO_TOKEN = 0L
         private val liveMonitors = linkedSetOf<HandsFreeAudioActivityMonitor>()
 

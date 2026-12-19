@@ -126,8 +126,6 @@ class VoiceRecordingService : Service() {
     private var pocketBluetoothReady = false
     private var pocketDecision: String? = null
     private var pocketQuietLock: PowerManager.WakeLock? = null
-    private var handsFreeSourcesReadyAt = 0L
-    private var handsFreeSourcesReadyCheck: Runnable? = null
     private var handsFreePocketPlayExitLease: ControlLease? = null
     private val handsFreeSignalPolicy = HandsFreeSignalGuardPolicy()
     private val handsFreePocketListening = HandsFreePocketListeningPolicy()
@@ -547,8 +545,6 @@ class VoiceRecordingService : Service() {
         clearPocketBluetoothHandoff()
         handsFreePocketDetected = null
         handsFreeAudioState = HandsFreeAudioActivityMonitor.State()
-        handsFreeSourcesReadyAt = SystemClock.elapsedRealtime() +
-            HandsFreePocketListeningPolicy.MEDIA_QUIET_MS + 100L
         handsFreePocketPlayExitLease = null
         handsFreeSignalBlocked = false
         handsFreeSignalWaiting = false
@@ -559,35 +555,24 @@ class VoiceRecordingService : Service() {
         if (handsFreeOptions.exitInPocket || handsFreeOptions.pauseForWeakBluetooth) {
             handsFreeGuardAnnouncement = HandsFreeGuardAnnouncement(this, onInternalAudioChanged = internalAudioObserver(12_000L))
         }
-        handsFreeAudioMonitor = HandsFreeAudioActivityMonitor(this,
-            observePocketAudio = handsFreeOptions.exitInPocket) { state ->
+        handsFreeAudioMonitor = HandsFreeAudioActivityMonitor(this) { state ->
             if (!HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) return@HandsFreeAudioActivityMonitor
             handsFreeAudioState = state
             updateHandsFreeAvailability()
         }
         handsFreeAudioMonitor?.start()
-        if (handsFreeOptions.exitInPocket) {
-            // Sensor debounce is 2.5 seconds; give the first quiet interval its
-            // full >3 seconds before deciding a phone started inside a pocket.
-            handsFreeSourcesReadyCheck = Runnable {
-                if (HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) {
-                    handsFreeAudioMonitor?.refresh()
-                    updateHandsFreeAvailability()
-                }
-            }.also { handler.postDelayed(it,
-                (handsFreeSourcesReadyAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) }
-        }
         handsFreePocketMonitor = HandsFreePocketMonitor(this) { state ->
             if (!HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) return@HandsFreePocketMonitor
-            val entering = state.status == HandsFreePocketStatus.POCKET && handsFreePocketDetected != true
             handsFreePocketDetected = when (state.status) {
                 HandsFreePocketStatus.POCKET -> true
                 HandsFreePocketStatus.CLEAR, HandsFreePocketStatus.DISABLED -> false
                 HandsFreePocketStatus.WAITING, HandsFreePocketStatus.UNAVAILABLE -> null
             }
             handsFreePocketDetail = state.diagnostic
-            // Do not open a headset from a pre-lock playback snapshot after a screen-off gap.
-            if (entering) handsFreeAudioMonitor?.refresh()
+            handsFreeAudioMonitor?.pocketChanged(
+                enabled = handsFreeOptions.exitInPocket && handsFreeOptions.pocketBluetoothMic,
+                pocket = handsFreePocketDetected
+            )
             if (HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) updateHandsFreeAvailability()
         }.also { it.start(handsFreeOptions.exitInPocket) }
         if (handsFreeOptions.pauseForWeakBluetooth) {
@@ -650,9 +635,7 @@ class VoiceRecordingService : Service() {
                 mediaQuietSinceMs = handsFreeAudioState.mediaQuietSinceMs,
                 mediaActive = handsFreeAudioState.mediaActive,
                 callActive = handsFreeAudioState.callActive == true,
-                nowMs = now,
-                sourcesReady = now >= handsFreeSourcesReadyAt || handsFreeAudioState.mediaActive == true ||
-                    handsFreeAudioState.callActive == true
+                nowMs = now
             )
         }
         val pocketState = handsFreePocketListening.state
@@ -680,8 +663,8 @@ class VoiceRecordingService : Service() {
         }
     }
 
-    // The sensor's wake lock expires at 2.5 seconds. Cover the rest of the quiet
-    // check even if closing the idle recorder allows the CPU to sleep.
+    // The sensor lock ends at pocket confirmation. Cover just the quiet check
+    // even if closing the idle recorder allows the CPU to sleep.
     private fun holdForPocketQuiet(needed: Boolean) {
         if (!needed) {
             pocketQuietLock?.let { runCatching { if (it.isHeld) it.release() } }
@@ -903,8 +886,6 @@ class VoiceRecordingService : Service() {
     private fun stopHandsFreeAvailability() {
         holdForPocketQuiet(false)
         clearPocketBluetoothHandoff()
-        handsFreeSourcesReadyCheck?.let(handler::removeCallbacks)
-        handsFreeSourcesReadyCheck = null
         handsFreeAudioMonitor?.stop()
         handsFreeAudioMonitor = null
         handsFreeAudioState = HandsFreeAudioActivityMonitor.State()

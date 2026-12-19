@@ -1,5 +1,19 @@
 package com.praveen.ridernotes.recording
 
+/** No pre-pocket playback history. A transient missing sensor reading
+ * cannot deactivate checks while a confirmed pocket still owns a microphone. */
+internal object HandsFreeAudioSchedule {
+    fun observePocket(enabled: Boolean, pocket: Boolean?, previouslyActive: Boolean): Boolean =
+        enabled && (pocket ?: previouslyActive)
+
+    fun pollDelayMs(pocketActive: Boolean, callCallbacksAvailable: Boolean): Long? = when {
+        // Preserve the call-only fallback on systems without reliable callbacks.
+        !callCallbacksAvailable -> 500L
+        pocketActive -> 1_000L
+        else -> null
+    }
+}
+
 /** A selected audio address needs a matching communication input/output pair. */
 internal object HandsFreeAudioHeadsetPolicy {
     data class Device(
