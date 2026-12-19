@@ -35,6 +35,7 @@ internal class RequiredWakeAcknowledgement(
 
     private class Session(
         val cue: Cue,
+        val speakerPlayback: Boolean,
         val isCurrent: () -> Boolean,
         val routeEpoch: () -> Long,
         val onStatus: (String) -> Unit,
@@ -56,11 +57,12 @@ internal class RequiredWakeAcknowledgement(
         routeEpoch: () -> Long = { 0L },
         onStatus: (String) -> Unit = {},
         cue: Cue = Cue.WAKE,
+        speakerPlayback: Boolean = false,
         onResult: (Boolean, String) -> Unit
     ) {
         cancel()
         if (!isCurrent()) return
-        val session = Session(cue, isCurrent, routeEpoch, onStatus, onResult)
+        val session = Session(cue, speakerPlayback, isCurrent, routeEpoch, onStatus, onResult)
         active = session
         session.onStatus("${cue.label} · preparing audio")
         main.postDelayed({ startAttempt(session) }, ROUTE_SETTLE_MS)
@@ -84,7 +86,10 @@ internal class RequiredWakeAcknowledgement(
     private fun startAttempt(s: Session) {
         if (!current(s)) return
         s.attempts++
-        val usage = route.usage()
+        // The music player and the wake cue should use the same speaker path.
+        // A retry can still use the original navigation route if media audio fails.
+        val useMedia = s.speakerPlayback && s.attempts == 1 && route.selectedSpeaker(requirePlayback = false)
+        val usage = if (useMedia) AudioAttributes.USAGE_MEDIA else route.usage()
         val stream = if (usage == AudioAttributes.USAGE_VOICE_COMMUNICATION)
             AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
         if (!audibleStream(stream)) {
@@ -129,7 +134,8 @@ internal class RequiredWakeAcknowledgement(
                     a.internalAudio = true
                     onInternalAudioChanged(true)
                     if (!current(s, a)) return@setOnPreparedListener
-                    s.onStatus("${s.cue.label} attempt ${s.attempts}/$MAX_ATTEMPTS · ${route.description()}")
+                    val path = if (useMedia) "phone speaker · " else ""
+                    s.onStatus("${s.cue.label} attempt ${s.attempts}/$MAX_ATTEMPTS · $path${route.description()}")
                     if (!current(s, a)) return@setOnPreparedListener
                     a.proof = WakeCuePlaybackProof(duration, SystemClock.elapsedRealtime(),
                         expected, Build.VERSION.SDK_INT >= 28, a.epoch, expectedDurationMs = s.cue.durationMs)

@@ -1,6 +1,11 @@
 package com.praveen.ridernotes.recording
 
+import com.praveen.ridernotes.recording.RecordingSpeechActivity.NO_SPEECH
+import com.praveen.ridernotes.recording.RecordingSpeechActivity.POSSIBLE_SPEECH
+import com.praveen.ridernotes.recording.RecordingSpeechActivity.SPEECH
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -8,9 +13,48 @@ class SpeakerWakeGateTest {
     private val gate = SpeakerWakeGate()
     private var now = 0L
 
-    private fun feed(level: Int, frames: Int, speech: Boolean = true, chunk: Int = 512): Boolean {
+    private fun WakeEnhancementWindow.read(index: Int, onset: Boolean = false,
+                                           playing: Boolean = true, quiet: Boolean = false) =
+        accept(ShortArray(640) { index.toShort() }, null, 640, 0,
+            if (quiet) NO_SPEECH else SPEECH, index * 40L,
+            speakerPlaying = playing, foregroundOnset = onset)
+
+    @Test fun continuousNarrationGetsOneShortKeywordRecheckAlignedToSpeakerOnset() {
+        val window = WakeEnhancementWindow()
+        for (i in 1..49) assertNull(window.read(i, onset = i == 25))
+        val clip = checkNotNull(window.read(50))
+        assertFalse(clip.endpoint)
+        assertFalse(clip.early)
+        assertEquals(23_680, clip.primary.size)
+        assertEquals(14 / 32768f, clip.primary.first(), 0f)
+        assertEquals(50 / 32768f, clip.primary.last(), 0f)
+        clip.clear()
+        for (i in 51..74) assertNull(window.read(i))
+        // The normal rolling scanner stays available.
+        assertFalse(checkNotNull(window.read(75)).endpoint)
+    }
+
+    @Test fun noExtraScanForHeadphonesOrAnInterruptedSpeakerRoute() {
+        for (stop in listOf(0, 27)) {
+            val window = WakeEnhancementWindow()
+            for (i in 1..60) assertNull(window.read(i, onset = i == 25, playing = i < stop))
+        }
+        val window = WakeEnhancementWindow()
+        window.read(1, onset = true)
+        window.reset()
+        for (i in 2..40) assertNull(window.read(i))
+    }
+
+    @Test fun realSpeechEndpointTakesPrecedenceAndCancelsSpeakerRecheck() {
+        val window = WakeEnhancementWindow()
+        for (i in 1..35) assertNull(window.read(i, onset = i == 25))
+        for (i in 36..39) assertNull(window.read(i, quiet = true))
+        assertTrue(checkNotNull(window.read(40, quiet = true)).endpoint)
+        for (i in 41..60) assertNull(window.read(i))
+    }
+
+    private fun feed(level: Int, frames: Int, activity: RecordingSpeechActivity = SPEECH, chunk: Int = 512): Boolean {
         val pcm = ShortArray(chunk) { (if (it % 2 == 0) level else -level).toShort() }
-        val activity = if (speech) RecordingSpeechActivity.SPEECH else RecordingSpeechActivity.NO_SPEECH
         var left = frames * 512
         var triggered = false
         while (left > 0) {
@@ -24,7 +68,7 @@ class SpeakerWakeGateTest {
 
     @Test fun audiobookSpeechNeedsASustainedForegroundRiseEvenWithShortReads() {
         assertFalse(feed(500, 60, chunk = 640))
-        assertFalse(feed(1_000, 1))
+        assertFalse(feed(950, 1))
         assertFalse(feed(2_000, 1, chunk = 64))
         assertTrue(feed(2_000, 1, chunk = 64))
         assertFalse(feed(2_000, 170))
@@ -34,30 +78,59 @@ class SpeakerWakeGateTest {
         assertTrue(feed(2_000, 2))
     }
 
+    @Test fun strongOnsetCanDipBeforeSpeechIsFullyClassified() {
+        assertFalse(feed(500, 30))
+        assertFalse(feed(1_400, 2, POSSIBLE_SPEECH))
+        assertFalse(feed(1_410, 1, POSSIBLE_SPEECH, chunk = 64))
+        assertTrue(feed(1_410, 1, POSSIBLE_SPEECH, chunk = 64))
+    }
+
+    @Test fun strongOnsetContinuesWhenPossibleSpeechBecomesSpeech() {
+        assertFalse(feed(500, 30))
+        assertFalse(feed(1_500, 1, POSSIBLE_SPEECH))
+        assertTrue(feed(1_500, 1))
+    }
+
+    @Test fun sixDecibelsRequiresTwoConsecutiveFullSpeechFrames() {
+        assertFalse(feed(500, 30))
+        assertFalse(feed(995, 2))
+        assertFalse(feed(1_500, 1, POSSIBLE_SPEECH))
+        assertFalse(feed(999, 1))
+        assertTrue(feed(999, 1))
+    }
+
+    @Test fun loudNonSpeechCannotSupplyAnEarlyVote() {
+        assertFalse(feed(500, 30))
+        assertFalse(feed(4_000, 1, NO_SPEECH))
+        assertFalse(feed(2_000, 1, POSSIBLE_SPEECH))
+        assertFalse(feed(2_000, 1, NO_SPEECH))
+        assertFalse(feed(2_000, 1, POSSIBLE_SPEECH))
+    }
+
     @Test fun silenceLowLevelsAndNonSpeechCannotTrigger() {
-        assertFalse(feed(0, 40, speech = false))
+        assertFalse(feed(0, 40, NO_SPEECH))
         assertFalse(feed(80, 4))
-        assertFalse(feed(30_000, 5, speech = false))
-        assertFalse(feed(0, 40, speech = false))
+        assertFalse(feed(30_000, 5, NO_SPEECH))
+        assertFalse(feed(0, 40, NO_SPEECH))
         assertTrue(feed(500, 2))
     }
 
     @Test fun aBreakInsideTheVolumeDipCannotRearmOrExtendIt() {
         assertFalse(feed(300, 30))
         assertTrue(feed(1_000, 2))
-        assertFalse(feed(0, 60, speech = false))
+        assertFalse(feed(0, 60, NO_SPEECH))
         assertFalse(feed(1_000, 70))
         assertFalse(feed(5_000, 4))
-        assertFalse(feed(0, 30, speech = false))
+        assertFalse(feed(0, 30, NO_SPEECH))
         assertTrue(feed(500, 2))
     }
 
     @Test fun freshSpeechAfterARealBreakStillWaitsForCooldown() {
         assertFalse(feed(200, 30))
         assertTrue(feed(900, 2))
-        assertFalse(feed(0, 95, speech = false))
+        assertFalse(feed(0, 95, NO_SPEECH))
         assertFalse(feed(900, 2))
-        assertFalse(feed(0, 30, speech = false))
+        assertFalse(feed(0, 30, NO_SPEECH))
         assertTrue(feed(900, 2))
     }
 

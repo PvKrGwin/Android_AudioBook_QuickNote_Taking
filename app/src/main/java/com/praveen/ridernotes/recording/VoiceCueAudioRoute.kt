@@ -20,6 +20,19 @@ internal class VoiceCueAudioRoute(context: Context) {
     fun usage(): Int = if (usesBluetoothCommunication()) AudioAttributes.USAGE_VOICE_COMMUNICATION
         else AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
 
+    /** Resolve the actual media output again before changing accepted-wake focus
+     * or cue usage. A connected headset alone does not establish its route. */
+    fun selectedSpeaker(requirePlayback: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        return runCatching {
+            if (manager.mode != AudioManager.MODE_NORMAL || usesBluetoothCommunication() ||
+                (requirePlayback && !manager.isMusicActive)) return@runCatching false
+            val outputs = manager.getAudioDevicesForAttributes(
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+            outputs.isNotEmpty() && outputs.all { it.isSink && it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        }.getOrDefault(false)
+    }
+
     /** Preserve ordinary announcement media routing when no headset mic route is active. */
     fun mediaUsage(): Int = if (usesBluetoothCommunication()) AudioAttributes.USAGE_VOICE_COMMUNICATION
         else AudioAttributes.USAGE_MEDIA

@@ -10,8 +10,10 @@ internal class SpeakerWakeGate {
     private var samplesInFrame = 0
     private var energy = 0L
     private var speech = 0
+    private var possible = 0
     private var quiet = 0
-    private var elevated = 0
+    private var strongRise = 0
+    private var speechRise = 0
     private var releaseLevel = 0L
     private var breakFrames = 0
     private var lastRead = -1L
@@ -21,7 +23,8 @@ internal class SpeakerWakeGate {
         next = 0
         filled = 0
         clearFrame()
-        elevated = 0
+        strongRise = 0
+        speechRise = 0
         releaseLevel = 0L
         breakFrames = 0
         lastRead = -1L
@@ -41,6 +44,7 @@ internal class SpeakerWakeGate {
         while (index < count) {
             val n = minOf(FRAME - samplesInFrame, count - index)
             if (activity == RecordingSpeechActivity.SPEECH) speech += n
+            if (activity == RecordingSpeechActivity.POSSIBLE_SPEECH) possible += n
             if (activity == RecordingSpeechActivity.NO_SPEECH) quiet += n
             val end = index + n
             while (index < end) {
@@ -69,9 +73,14 @@ internal class SpeakerWakeGate {
             history.copyInto(sorted)
             sorted.sort()
             val background = sorted[17]
-            val loud = energy >= MIN_ENERGY && energy >= 8L * background // +9 dB
-            elevated = if (loud && speech >= FRAME / 2) elevated + 1 else 0
-            if (elevated >= 2) {
+            // Count a strong onset while VAD settles. A smaller rise needs
+            // full speech on both frames, even if the first frame was loud.
+            val audible = energy >= MIN_ENERGY
+            strongRise = if (audible && speech + possible >= FRAME / 2 &&
+                energy >= background * POWER_9_DB) strongRise + 1 else 0
+            speechRise = if (audible && speech >= FRAME / 2 &&
+                energy >= background * POWER_6_DB) speechRise + 1 else 0
+            if (strongRise >= 2 || speechRise >= 2) {
                 triggeredAt = nowMs
                 reset()
                 releaseLevel = maxOf(MIN_ENERGY, 2L * background)
@@ -88,12 +97,15 @@ internal class SpeakerWakeGate {
         energy = 0L
         samplesInFrame = 0
         speech = 0
+        possible = 0
         quiet = 0
     }
 
     private companion object {
         const val FRAME = 512 // 32 ms at 16 kHz
         const val MIN_ENERGY = 130L * 130L * FRAME // about −48 dBFS
+        const val POWER_9_DB = 7.943282347 // 10^(9/10)
+        const val POWER_6_DB = 3.981071706 // 10^(6/10)
         const val HOLD_MS = SpeakerWakeVolume.WINDOW_MS
         const val COOLDOWN_MS = HOLD_MS + 2_000L
     }

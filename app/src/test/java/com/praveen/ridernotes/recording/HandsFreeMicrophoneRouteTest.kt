@@ -8,6 +8,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HandsFreeMicrophoneRouteTest {
+    @Test fun anUnselectedHeadsetCannotForceSpeakerMicToReopenWithoutEchoCancellation() {
+        val command = protectBluetoothCommand(true, false, speakerSelected = true, bluetoothInput = true)
+        assertFalse(command)
+        assertTrue(useHandsFreeSpeakerFilters(true, false, command))
+        assertTrue(protectBluetoothCommand(true, true, speakerSelected = true, bluetoothInput = true))
+        assertTrue(protectBluetoothCommand(true, false, speakerSelected = false, bluetoothInput = true))
+        assertFalse(protectBluetoothCommand(false, false, speakerSelected = false, bluetoothInput = true))
+    }
+
     @Test fun pocketWakeStartsOnBluetoothAndReturnsToTheSameIdleTarget() {
         val route = HandsFreeMicrophoneRoute(3_000L, preferBluetoothWake = true)
         val idle = route.current()!!

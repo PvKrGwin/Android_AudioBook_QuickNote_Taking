@@ -428,7 +428,8 @@ internal class HandsFreeMicrophone(
 
     private fun useSpeakerFilters(manager: AudioManager): Boolean {
         if (preferBluetoothWake || speakerFilterFallback.disabled) return false
-        val outputs = selectedMediaOutputs(manager) ?: try {
+        val selected = selectedMediaOutputs(manager)
+        val outputs = selected ?: try {
             manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
         } catch (_: RuntimeException) {
             return false
@@ -441,7 +442,12 @@ internal class HandsFreeMicrophone(
         }
         // Keep a pending Bluetooth turn free of speaker filters while its temporary
         // output is connecting or clearing; otherwise rebuilding could oscillate.
-        val bluetoothCommand = routing.current()?.bluetoothAllowed == true && bluetoothInputs(manager).isNotEmpty()
+        val allowed = routing.current()?.bluetoothAllowed == true
+        val bluetoothCommand = protectBluetoothCommand(
+            allowed, communicationRouteRequested,
+            speakerSelected = selected?.all { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } == true,
+            bluetoothInput = allowed && bluetoothInputs(manager).isNotEmpty()
+        )
         return useHandsFreeSpeakerFilters(echoCancelled, externalOutput, bluetoothCommand)
     }
 

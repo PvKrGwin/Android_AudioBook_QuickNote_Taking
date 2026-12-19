@@ -21,11 +21,13 @@ In **Home → Hands-free listening → Show settings**, enable **Handle hands-fr
 
 ## Wake phrases during phone-speaker playback
 
-On Android 13 or later, **Lower phone speaker for wake phrases** is on by default in hands-free settings. During playback through the built-in loudspeaker, Rider Notes looks for speech rising clearly above the recent audio. A likely voice lowers media by one step on a 15-step phone for up to two seconds. Playback continues. A confirmed wake restores the level before the usual chime and command. If the words do not match, the timer restores the level automatically. More speech cannot extend the timer.
+On Android 13 or later, **Lower phone speaker for wake phrases** is on by default in hands-free settings. During playback through the built-in loudspeaker, Rider Notes looks for speech rising clearly above the recent audio. A likely voice lowers media by one step on a 15-step phone for up to two seconds. Playback continues. With continuous narration, the app also checks a short clip around the voice rise for a wake phrase. The ordinary wake and saved-voice requirements still apply. If the words do not match, the timer restores the level automatically.
+
+After an accepted wake during phone-speaker playback, Rider Notes asks Android for temporary audio focus before restoring the level for the chime. The player may pause while you give the command. The first chime attempt uses the phone media output. If playback fails, the usual second attempt is available. The command window opens only after verified chime completion. Headsets keep the existing audio focus and chime path. More speech cannot extend the timer.
 
 The change affects the phone's media volume, including other apps using it. To protect manual adjustments, Rider Notes restores only if the same phone speaker is still selected, unmuted and at the reduced level. A route change, like connecting headphones during the dip, can leave the phone speaker one step lower. Fixed volume, a near-muted speaker and an unverified output skip the dip. The option is independent of echo reduction. No new voice is enrolled. A louder part of a recording can still sound like someone speaking nearby.
 
-Try a non-wake phrase while an audiobook is playing, then wait for normal volume and a short break before saying **Hey Notes**. Check **Show diagnostics** for the volume change. Repeat with the volume buttons during the dip to check that your adjustment wins.
+Try a non-wake phrase while an audiobook is playing, then wait for normal volume and a short break before saying **Hey Notes**. In **Show diagnostics**, compare **Last accepted wake**, **Last wake cue**, and **Wake audio focus**. A volume dip only indicates that speech was heard. Check the age of the accepted wake to distinguish a new attempt from a previous one. Repeat with the volume buttons during the dip to check that your adjustment wins.
 
 ## What changed
 

@@ -106,6 +106,12 @@ internal fun useHandsFreeSpeakerFilters(
     bluetoothCommand: Boolean = false
 ): Boolean = echoCancelled && !externalOutput && !bluetoothCommand
 
+/** A connected but unselected headset cannot take a command from a selected
+ * phone speaker. Keep an existing communication request protected during handoff. */
+internal fun protectBluetoothCommand(
+    allowed: Boolean, communicationRequested: Boolean, speakerSelected: Boolean, bluetoothInput: Boolean
+): Boolean = allowed && bluetoothInput && (!speakerSelected || communicationRequested)
+
 /** Input/output IDs differ; the Bluetooth address ties their ports to one headset. */
 internal object HandsFreeBluetoothCommandRoute {
     data class Device(val id: Int, val type: Int, val address: String)

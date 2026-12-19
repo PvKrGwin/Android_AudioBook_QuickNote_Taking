@@ -66,12 +66,14 @@ internal class SpeakerWakePlayback(private val manager: AudioManager, private va
     }.getOrNull()
 
     fun lower() {
-        if (volume.pending != null || !runCatching {
+        if (volume.pending != null) return
+        detail = "Phone speaker · heard possible speech · playback or volume not eligible"
+        if (!runCatching {
                 manager.mode == AudioManager.MODE_NORMAL && manager.isMusicActive
             }.getOrDefault(false)) return
         val change = volume.begin(speaker(), SystemClock.elapsedRealtime()) ?: return
         // Arm restoration first, even if a platform volume call fails midway.
-        val expiry = Runnable { restore(change) }
+        val expiry = Runnable { restore(change, expired = true) }
         timeout = expiry
         if (!main.postDelayed(expiry, (change.untilMs - SystemClock.elapsedRealtime()).coerceAtLeast(1L))) {
             volume.finish(change, null)
@@ -99,14 +101,15 @@ internal class SpeakerWakePlayback(private val manager: AudioManager, private va
         volume.pending?.let { restore(it) }
     }
 
-    private fun restore(change: SpeakerWakeVolume.Change) {
+    private fun restore(change: SpeakerWakeVolume.Change, expired: Boolean = false) {
         if (volume.pending !== change) return
         timeout?.let(main::removeCallbacks)
         timeout = null
         val level = volume.finish(change, speaker())
         detail = when {
             level == null -> "Phone speaker · output or volume changed · left untouched"
-            setLevel(level) -> "Phone speaker · restored volume to $level"
+            setLevel(level) -> if (expired) "Phone speaker · no accepted wake in 2 s · restored volume to $level"
+                else "Phone speaker · restored volume to $level"
             else -> "Phone speaker · could not restore volume"
         }
     }

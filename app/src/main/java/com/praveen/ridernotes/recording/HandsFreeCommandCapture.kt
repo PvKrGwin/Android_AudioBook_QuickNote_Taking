@@ -81,7 +81,16 @@ internal class HandsFreeCommandCapture(
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).build())
         .setOnAudioFocusChangeListener { }.build()
-    private var focusHeld = false
+    // Only an accepted wake during verified phone playback may ask other
+    // players to yield. Ordinary listening, headphones and retries keep their focus policy.
+    private val speakerFocus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+        .setOnAudioFocusChangeListener { }.build()
+    private val wakeRoute = VoiceCueAudioRoute(context)
+    private var heldFocus: AudioFocusRequest? = null
+    private var speakerWake = false
+    @Volatile private var wakeFocusStatus = ""
     private val wakeAcknowledgement = RequiredWakeAcknowledgement(context, onInternalAudioChanged)
     @Volatile private var microphoneRouteRevision = 0L
     @Volatile private var wakeCueStatus = "Not triggered yet"
@@ -468,7 +477,6 @@ internal class HandsFreeCommandCapture(
 
     /** Main thread only: existing microphone preparation and required-cue admission. */
     private fun admitWake(phrase: String, measuredSpeakerFloor: Double?) {
-            speakerPlayback?.restore()
             // Do not feed the acknowledgement sound into command recognition.
             val generation = beginWindow(false, Long.MAX_VALUE, SystemClock.elapsedRealtime() + 20000L)
                 ?: return
@@ -479,12 +487,21 @@ internal class HandsFreeCommandCapture(
             lastWakeAt = SystemClock.elapsedRealtime()
             wakeSpeechStatus = "Wake accepted · command follows the cue"
             wakeCandidateWords = "Accepted wake · $phrase"
+            wakeCueStatus = "Wake accepted · preparing command microphone"
+            wakeFocusStatus = ""
             onWakeDetected(phrase)
+            onDiagnostics(commandDiagnostics())
             if (!isCurrentWindow(generation)) return
             scheduleWindowExpiry(generation)
             resetRequested.set(true)
-            focusHeld = runCatching { manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
-            wakeCueStatus = "Preparing command microphone"
+            speakerWake = !preferBluetoothWake && wakeRoute.selectedSpeaker(requirePlayback = true)
+            // Preserve the playing item in beginWindow, request quiet, then
+            // restore the shared media level for the chime. Never wait for a player callback.
+            val granted = requestFocus(if (speakerWake) speakerFocus else focus)
+            speakerPlayback?.restore()
+            val mode = if (speakerWake) "speaker · transient" else "allow ducking"
+            wakeFocusStatus = "Wake audio focus · $mode · " + if (granted) "granted" else "unavailable"
+            onDiagnostics(commandDiagnostics())
             onWakeStatus("Wake detected · preparing command microphone")
             val audioGeneration = synchronized(windowLock) { ++audioPreparationGeneration }
             val requested = microphone.requestCommandInput {
@@ -495,6 +512,14 @@ internal class HandsFreeCommandCapture(
                 }
             }
             if (!requested) failPendingWake(generation, "Command microphone request unavailable")
+    }
+
+    private fun requestFocus(request: AudioFocusRequest): Boolean {
+        val granted = runCatching {
+            manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }.getOrDefault(false)
+        if (granted) heldFocus = request
+        return granted
     }
 
     /** Existing native acoustic grammar is stage 1. All its default aliases remain
@@ -543,13 +568,13 @@ internal class HandsFreeCommandCapture(
     /** Run only in the idle wake path. A speculative dip never opens a command
      * window, resets the recognizer or grants a wake. Keep Binder calls off PCM. */
     private fun checkSpeakerWake(samples: ShortArray, count: Int, activity: RecordingSpeechActivity,
-                                 now: Long, speakerRejected: Boolean) {
-        val gate = speakerGate ?: return
+                                 now: Long, speakerRejected: Boolean): Boolean {
+        val gate = speakerGate ?: return false
         if (!microphone.selectedSpeakerPlaying || speakerRejected || ControlOwnership.snapshot.lease != null) {
             gate.reset()
-            return
+            return false
         }
-        if (!gate.observe(samples, count, activity, now)) return
+        if (!gate.observe(samples, count, activity, now)) return false
         val epoch = microphoneRouteRevision
         val generation = synchronized(windowLock) { windowGeneration }
         postIfOpen {
@@ -558,6 +583,7 @@ internal class HandsFreeCommandCapture(
                 speakerPlayback?.lower()
             }
         }
+        return true
     }
 
     /** Voice activity is a scheduling hint, never evidence of identity or distance. */
@@ -599,7 +625,7 @@ internal class HandsFreeCommandCapture(
             return null
         }
         val activity = primarySpeech.classify(detector, samples, count)
-        checkSpeakerWake(samples, count, activity, now, speakerRejected)
+        val foregroundOnset = checkSpeakerWake(samples, count, activity, now, speakerRejected)
         val enrolledGroup = nativeGroup?.takeIf { group ->
             VoiceSignatureLearnedCommands.savedWakeIds(personalVoice?.profile(route), group).isNotEmpty()
         }
@@ -612,7 +638,9 @@ internal class HandsFreeCommandCapture(
             }
             val second = other?.let { pcm -> otherWakeVad?.let { otherSpeech.classify(it, pcm, count) } }
             enhancementWindow?.accept(samples, other, count, lag, activity, now, second,
-                earlyChecks = wakeOptions.highSensitivity && hasWakeEnrollment, enrolledHit = enrolledGroup)
+                earlyChecks = wakeOptions.highSensitivity && hasWakeEnrollment, enrolledHit = enrolledGroup,
+                speakerPlaying = microphone.selectedSpeakerPlaying && !speakerRejected,
+                foregroundOnset = foregroundOnset)
         } else null
         val state = if (hasWakeEnrollment) personalWakeSpeech.detail else
             "Phone wake · exact phrases only for text recovery · save Hey Notes to check your voice"
@@ -769,6 +797,7 @@ internal class HandsFreeCommandCapture(
         wakeAcknowledgement.play(
             isCurrent = { isCurrentWindow(generation) && commandAfter == Long.MAX_VALUE },
             routeEpoch = { microphoneRouteRevision },
+            speakerPlayback = speakerWake,
             onStatus = { details ->
                 if (isCurrentWindow(generation)) {
                     wakeCueStatus = details
@@ -818,13 +847,14 @@ internal class HandsFreeCommandCapture(
         // No acknowledgement beep or reset here: Back 20 may still be being spoken.
         lastWakePhrase = phrase
         lastWakeAt = SystemClock.elapsedRealtime()
+        wakeFocusStatus = ""
         wakeCueStatus = "Inline Back shortcut · retaining complete phrase"
         scribText = "Finishing Back phrase"
         postIfOpen {
             if (!isCurrentWindow(generation)) return@postIfOpen
             onWakeDetected(phrase)
             if (!isCurrentWindow(generation)) return@postIfOpen
-            focusHeld = runCatching { manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }.getOrDefault(false)
+            requestFocus(focus)
             onWakeStatus("$phrase detected · finishing the command.")
             scheduleWindowExpiry(generation)
         }
@@ -889,12 +919,13 @@ internal class HandsFreeCommandCapture(
         resetRequested.set(true)
         expiry?.let(main::removeCallbacks)
         expiry = null
-        val releaseFocus = focusHeld
-        focusHeld = false
-        microphone.releaseCommandInput(if (releaseFocus) ({
+        val releaseFocus = heldFocus
+        heldFocus = null
+        speakerWake = false
+        microphone.releaseCommandInput(if (releaseFocus != null) ({
             main.post {
-                // A newer window may already hold this same focus request.
-                if (!focusHeld) runCatching { manager.abandonAudioFocusRequest(focus) }
+                // A new turn may own a different request by the time the microphone returns.
+                if (heldFocus !== releaseFocus) runCatching { manager.abandonAudioFocusRequest(releaseFocus) }
             }
         }) else null)
         if (releaseLease && lease != null) {
@@ -1244,9 +1275,7 @@ internal class HandsFreeCommandCapture(
             paused.set(false)
             windowGeneration
         } ?: return admission
-        focusHeld = runCatching {
-            manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        }.getOrDefault(false)
+        requestFocus(focus)
         if (!isCurrentWindow(generation)) {
             val expired = synchronized(windowLock) {
                 if (windowGeneration == generation && windowLease == lease &&
@@ -1432,6 +1461,7 @@ internal class HandsFreeCommandCapture(
     private fun commandDiagnostics(): String {
         val age = lastWakeAt?.let { " · ${(SystemClock.elapsedRealtime() - it) / 1000}s ago" }.orEmpty()
         return "Last accepted wake · $lastWakePhrase$age\nLast wake cue · $wakeCueStatus\n" +
+            (if (wakeFocusStatus.isEmpty()) "" else "$wakeFocusStatus\n") +
             (if (lastCommandCapture.isEmpty()) "" else "Post-cue capture · $lastCommandCapture\n") +
             (if (savedWakeStatus.isEmpty()) "" else "$savedWakeStatus\n") +
             speakerPlayback?.detail?.takeIf { it.isNotEmpty() }?.let { "$it\n" }.orEmpty() +
