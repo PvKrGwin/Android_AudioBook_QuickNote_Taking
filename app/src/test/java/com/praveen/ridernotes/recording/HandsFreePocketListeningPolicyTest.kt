@@ -8,6 +8,47 @@ import org.junit.Test
 class HandsFreePocketListeningPolicyTest {
     private val policy = HandsFreePocketListeningPolicy()
 
+    @Test fun onePlaybackNoticePerPocketVisitDoesNotEndListeningOrRepeatOnAudioCallbacks() {
+        assertFalse(policy.takePlaybackNotice(true))
+        assertTrue(observe(mediaActive = true, quietSince = null).waiting)
+        assertTrue(policy.needsPlaybackNotice(true))
+        assertTrue(policy.takePlaybackNotice(true))
+        assertFalse(policy.state.shouldEnd)
+        for (active in listOf(true, null, false, true)) {
+            assertTrue(observe(pocket = null, mediaActive = active, quietSince = null).waiting)
+            assertFalse(policy.takePlaybackNotice(active))
+        }
+        observe(pocket = false, mediaActive = true)
+        assertFalse(policy.takePlaybackNotice(true))
+        observe(mediaActive = true, quietSince = null)
+        assertTrue(policy.takePlaybackNotice(true))
+        policy.reset()
+        observe(mediaActive = true, quietSince = null)
+        assertTrue(policy.takePlaybackNotice(true))
+    }
+
+    @Test fun recheckPlaybackAfterMicClosureAndSkipObsoleteNotices() {
+        observe(mediaActive = true, quietSince = null)
+        assertTrue(policy.needsPlaybackNotice(true))
+        assertFalse(policy.takePlaybackNotice(null))
+        assertFalse(policy.takePlaybackNotice(false))
+        observe(mediaActive = false, quietSince = 4_000L, now = 7_001L)
+        assertFalse(policy.takePlaybackNotice(true))
+        assertTrue(observe(mediaActive = true, quietSince = null, now = 8_000L).shouldEnd)
+        assertFalse(policy.takePlaybackNotice(true))
+    }
+
+    @Test fun pendingNoticeYieldsToRemovalCallOrConfirmedHeadsetLoss() {
+        for (event in listOf("removal", "call", "loss")) {
+            val fresh = HandsFreePocketListeningPolicy()
+            observe(fresh, mediaActive = true, quietSince = null)
+            assertTrue(fresh.needsPlaybackNotice(true))
+            observe(fresh, pocket = event != "removal", call = event == "call",
+                bluetooth = event != "loss", mediaActive = true, quietSince = null)
+            assertFalse(fresh.takePlaybackNotice(true))
+        }
+    }
+
     @Test fun pocketBluetoothRequiresStrictlyMoreThanThreeSecondsOfConfirmedQuiet() {
         for (elapsed in listOf(0L, 2_999L, 3_000L)) {
             val fresh = HandsFreePocketListeningPolicy()

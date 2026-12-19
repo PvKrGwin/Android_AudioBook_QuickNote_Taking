@@ -195,9 +195,9 @@ internal fun HandsFreeListeningSettings(
                         WakeListeningPreferences.write(context, options)
                     }
                 }
-                Text("Bluetooth headphones on Android 13+: pauses listening below ${HandsFreeControllerSignalPolicy.WEAK_RAW_THRESHOLD} for more than ${HandsFreeControllerSignalPolicy.WEAK_DURATION_MS / 1_000} seconds; resumes above ${HandsFreeControllerSignalPolicy.RECOVER_RAW_THRESHOLD} for ${HandsFreeControllerSignalPolicy.RECOVER_DURATION_MS / 1_000} seconds. Applies automatically to the selected Classic Bluetooth headphones. Media pauses briefly for announcements, then resumes.",
+                Text("Bluetooth headphones on Android 13+: pauses listening below ${HandsFreeControllerSignalPolicy.WEAK_RAW_THRESHOLD} for more than ${HandsFreeControllerSignalPolicy.WEAK_DURATION_MS / 1_000} seconds; resumes above ${HandsFreeControllerSignalPolicy.RECOVER_RAW_THRESHOLD} for ${HandsFreeControllerSignalPolicy.RECOVER_DURATION_MS / 1_000} seconds. Applies automatically to the selected Classic Bluetooth headphones. Media pauses briefly for signal warnings, then resumes.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("Signal readings are checked only while hands-free is active and Bluetooth audio is connected. Returning from a temporary signal suspension is part of the same hands-free session.",
+                Text("Pocket mode stops signal checks and clears any distance warning. Checks restart with fresh readings when you take the phone out.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("Signal readings are not a distance in metres. BLE audio uses its own dBm scale: ${HandsFreeBluetoothSignalPolicy.WEAK_DBM} to pause, ${HandsFreeBluetoothSignalPolicy.RECOVER_DBM} to resume (${HandsFreeBluetoothSignalPolicy.REQUIRED_SAMPLES} fresh readings).",
                     style = MaterialTheme.typography.bodySmall)
@@ -213,7 +213,7 @@ internal fun HandsFreeListeningSettings(
                         WakeListeningPreferences.write(context, options)
                     }
                     Text(if (options.pocketBluetoothMic)
-                        "Only after pocket detection, Rider Notes checks for 3 seconds of quiet before using the headset mic for wake phrases and standalone notes. Starting media during Bluetooth listening ends hands-free. Without a headset, pocket mode ends hands-free."
+                        "If media is playing, you hear “You are in pocket mode” once. After 3 seconds of quiet, the headset mic takes over for wake phrases and standalone notes. Starting media during Bluetooth listening ends hands-free. Without a headset, pocket mode ends hands-free."
                         else "Entering a pocket ends hands-free, even with a headset.",
                         style = MaterialTheme.typography.bodySmall)
                 }

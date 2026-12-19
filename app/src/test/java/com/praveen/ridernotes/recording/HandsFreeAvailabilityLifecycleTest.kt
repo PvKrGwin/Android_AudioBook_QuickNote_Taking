@@ -8,6 +8,66 @@ import org.junit.Test
 
 /** Pure service admission/state contracts; native microphone and TTS need device coverage. */
 class HandsFreeAvailabilityLifecycleTest {
+    private val signal = HandsFreeSignalGuardPolicy()
+
+    private fun weakSample(time: Long, classic: Boolean = true) = signal.observe(
+        enabled = true, routeKnown = true, bluetooth = true, address = "12:34:56:78:9A:BC",
+        controllerReading = classic, rssiDbm = if (classic) null else -90,
+        rawControllerRssi = if (classic) -30 else null, measuredAt = time, nowMs = time
+    )
+
+    @Test fun confirmedPocketClearsAwayWarningAndAdmitsHeadsetEvenWithoutSignalRecovery() {
+        val listening = HandsFreePocketListeningPolicy()
+        for (ms in 0L..7_000L step 1_000L) weakSample(ms)
+        assertTrue(signal.state.suspended)
+        assertTrue(signal.pocketChanged(true))
+        assertEquals(HandsFreeSignalGuardPolicy.State(), signal.state)
+        val waiting = listening.observe(true, true, true, null, true, false, 8_000L)
+        assertTrue(waiting.waiting)
+        assertTrue(handsFreeSuspensionReasons(signal.state.suspended, waiting.shouldEnd).isEmpty())
+        assertTrue(listening.takePlaybackNotice(true))
+        // Even a full run of late weak readings cannot block a quiet headset.
+        for (ms in 8_000L..16_000L step 1_000L) assertFalse(weakSample(ms).suspended)
+        val ready = listening.observe(true, true, true, 13_000L, false, false, 16_001L)
+        assertEquals(HandsFreePocketListeningPolicy.WakeMode.BLUETOOTH, ready.wakeMode)
+        assertTrue(handsFreeSuspensionReasons(signal.state.suspended, ready.shouldEnd).isEmpty())
+        assertFalse(weakSample(17_000L).suspended)
+        assertTrue(signal.pocketChanged(false))
+        assertFalse(weakSample(18_000L).suspended)
+        for (ms in 19_000L..25_000L step 1_000L) weakSample(ms)
+        assertTrue(signal.state.suspended)
+    }
+
+    @Test fun unknownSensorOrReaderShutdownCannotRestartOrRelatchSignalChecks() {
+        assertFalse(signal.pocketChanged(null))
+        assertFalse(weakSample(100L, classic = false).suspended)
+        assertTrue(weakSample(200L, classic = false).suspended)
+        assertTrue(signal.pocketChanged(true))
+        assertFalse(signal.pocketChanged(null))
+        assertFalse(signal.pocketChanged(true))
+        // stop() publishes one final unknown-route observation synchronously.
+        val stopped = signal.observe(true, false, false, null, false, null, null, null, 300L)
+        assertEquals(HandsFreeSignalGuardPolicy.State(), stopped)
+        assertTrue(signal.inPocket)
+        assertFalse(weakSample(400L, classic = false).suspended)
+        assertTrue(signal.pocketChanged(false))
+        assertFalse(signal.inPocket)
+        assertFalse(weakSample(500L, classic = false).suspended)
+        assertTrue(weakSample(600L, classic = false).suspended)
+    }
+
+    @Test fun pocketEntryDiscardsPartialSignalHistoryAndSessionResetForgetsThePocket() {
+        assertFalse(weakSample(100L, classic = false).suspended)
+        signal.pocketChanged(true)
+        signal.pocketChanged(false)
+        assertFalse(weakSample(200L, classic = false).suspended)
+        signal.pocketChanged(true)
+        signal.reset()
+        assertFalse(signal.inPocket)
+        assertFalse(weakSample(300L, classic = false).suspended)
+        assertTrue(weakSample(400L, classic = false).suspended)
+    }
+
     @Test fun weakSignalRecoveryStillWaitsForTheOwnerAndPhysicalMicrophoneClosure() {
         val control = ControlStateMachine()
         val recording = checkNotNull(control.tryAcquire(ControlOwner.BLUETOOTH, ControlOperation.RECORDING))

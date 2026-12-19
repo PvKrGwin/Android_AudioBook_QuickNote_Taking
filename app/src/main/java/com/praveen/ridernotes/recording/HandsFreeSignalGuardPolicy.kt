@@ -15,6 +15,19 @@ internal class HandsFreeSignalGuardPolicy {
     private var activeSource: Source? = null
     private var activeAddress: String? = null
     private var lastContinuityEpoch: Long? = null
+    var inPocket = false
+        private set
+    var state = State()
+        private set
+
+    /** A missing sensor reading cannot restart the radio. Each transition
+     * discards both pending evidence and a previously confirmed suspension. */
+    fun pocketChanged(pocket: Boolean?): Boolean {
+        if (pocket == null || pocket == inPocket) return false
+        reset()
+        inPocket = pocket
+        return true
+    }
 
     fun observe(
         enabled: Boolean,
@@ -28,9 +41,10 @@ internal class HandsFreeSignalGuardPolicy {
         nowMs: Long,
         continuityEpoch: Long = 0L
     ): State {
+        if (inPocket) return state
         if (!enabled || (routeKnown && !bluetooth)) {
             reset()
-            return State()
+            return state
         }
 
         val confirmedAddress = if (routeKnown && bluetooth) {
@@ -55,7 +69,7 @@ internal class HandsFreeSignalGuardPolicy {
         lastContinuityEpoch = continuityEpoch
 
         val confirmed = confirmedAddress != null
-        return when (activeSource) {
+        state = when (activeSource) {
             Source.CONTROLLER_RAW -> controllerPolicy.observe(
                 enabled = true,
                 routeKnown = confirmed,
@@ -75,6 +89,7 @@ internal class HandsFreeSignalGuardPolicy {
             ).let { State(it.suspended, it.awaitingReading) }
             null -> State(awaitingReading = true)
         }
+        return state
     }
 
     private fun interruptConfirmation(nowMs: Long) {
@@ -92,6 +107,8 @@ internal class HandsFreeSignalGuardPolicy {
     }
 
     fun reset() {
+        inPocket = false
+        state = State()
         lePolicy.reset()
         controllerPolicy.reset()
         activeSource = null

@@ -15,6 +15,18 @@ internal class HandsFreePocketListeningPolicy {
 
     var state = State()
         private set
+    private var playbackNoticeTaken = false
+
+    /** Claim only after the idle mic has closed and the service owns speech.
+     * A pause, route change or another playback callback is still the same pocket visit. */
+    fun needsPlaybackNotice(mediaActive: Boolean?): Boolean =
+        state.waiting && mediaActive == true && !playbackNoticeTaken
+
+    fun takePlaybackNotice(mediaActive: Boolean?): Boolean {
+        if (!needsPlaybackNotice(mediaActive)) return false
+        playbackNoticeTaken = true
+        return true
+    }
 
     /**
      * A null sensor observation neither proves removal nor admits a new microphone.
@@ -58,9 +70,10 @@ internal class HandsFreePocketListeningPolicy {
     fun requestPlayExit(fromPocketBluetooth: Boolean = state.wakeMode == WakeMode.BLUETOOTH): State =
         if (fromPocketBluetooth) commitExit(ExitReason.PLAY_FROM_POCKET) else state
 
-    fun reset() { state = State() }
+    fun reset() { use(WakeMode.PHONE) }
 
     private fun use(mode: WakeMode): State {
+        if (mode == WakeMode.PHONE) playbackNoticeTaken = false
         state = State(mode)
         return state
     }

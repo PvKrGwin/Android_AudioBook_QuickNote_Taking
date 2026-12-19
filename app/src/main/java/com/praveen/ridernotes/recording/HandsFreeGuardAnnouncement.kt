@@ -88,13 +88,13 @@ internal class HandsFreeGuardAnnouncement(
         return true
     }
 
-    fun play(text: String, lease: ControlLease, done: (Boolean) -> Unit) {
+    fun play(text: String, lease: ControlLease, done: (Boolean) -> Unit, overMedia: Boolean = false) {
         cancel()
         if (closed || failed || !ControlOwnership.isCurrent(lease) || CallControlGateway.hasOngoingCall(app)) {
             done(false)
             return
         }
-        val speech = Speech("rider-availability-${++sequence}", text, lease, done)
+        val speech = Speech("rider-availability-${++sequence}", text, lease, done, overMedia)
         active = speech
         main.postDelayed(speech.timeout, MAX_ANNOUNCEMENT_MS)
         if (ready) begin(speech)
@@ -107,7 +107,11 @@ internal class HandsFreeGuardAnnouncement(
             return
         }
         speech.started = true
-        speech.hold = runCatching { MediaControlGateway.holdHandsFreeMedia(app) }.getOrNull()
+        // The pocket notice must never create a pause that could be mistaken for
+        // the user's quiet interval. With no hold we also skip focus and restore.
+        if (!speech.overMedia) {
+            speech.hold = runCatching { MediaControlGateway.holdHandsFreeMedia(app) }.getOrNull()
+        }
         val targetWasPlaying = (speech.hold?.target as? MediaControlGateway.VoicePlaybackTarget.Available)?.wasPlaying
         if (targetWasPlaying == true && speech.hold?.pauseFailure != null) {
             // Do not speak over a known playing item that cannot be safely paused/restored.
@@ -215,7 +219,10 @@ internal class HandsFreeGuardAnnouncement(
         engine = null
     }
 
-    private inner class Speech(val id: String, val text: String, val lease: ControlLease, val done: (Boolean) -> Unit) {
+    private inner class Speech(
+        val id: String, val text: String, val lease: ControlLease,
+        val done: (Boolean) -> Unit, val overMedia: Boolean
+    ) {
         var started = false
         var internalAudioActive = false
         var hold: MediaControlGateway.HandsFreeMediaHold? = null

@@ -133,8 +133,8 @@ class VoiceRecordingService : Service() {
     private var handsFreeBluetoothHandoffCheck: Runnable? = null
     private val handsFreePocketExitPending: Boolean get() = handsFreePocketListening.state.shouldEnd
     private var handsFreePocketExitWakeLock: PowerManager.WakeLock? = null
-    private var handsFreeSignalBlocked = false
-    private var handsFreeSignalWaiting = false
+    private val handsFreeSignalBlocked get() = handsFreeSignalPolicy.state.suspended
+    private val handsFreeSignalWaiting get() = handsFreeSignalPolicy.state.awaitingReading
     private var handsFreeControllerSignal = false
     private var handsFreePocketDetail = "Pocket detection is off."
     private var handsFreeSignalDetail = "Bluetooth signal check is off."
@@ -546,8 +546,6 @@ class VoiceRecordingService : Service() {
         handsFreePocketDetected = null
         handsFreeAudioState = HandsFreeAudioActivityMonitor.State()
         handsFreePocketPlayExitLease = null
-        handsFreeSignalBlocked = false
-        handsFreeSignalWaiting = false
         handsFreeControllerSignal = false
         handsFreeEnvironmentSuspended = false
         handsFreeAnnouncedReasons = null
@@ -569,6 +567,12 @@ class VoiceRecordingService : Service() {
                 HandsFreePocketStatus.WAITING, HandsFreePocketStatus.UNAVAILABLE -> null
             }
             handsFreePocketDetail = state.diagnostic
+            // Both stopping the signal reader and changing audio monitoring can
+            // publish synchronously. Establish pocket priority before either.
+            if (handsFreeSignalPolicy.pocketChanged(handsFreePocketDetected)) {
+                switchPocketSignalMonitoring()
+                if (!HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) return@HandsFreePocketMonitor
+            }
             handsFreeAudioMonitor?.pocketChanged(
                 enabled = handsFreeOptions.exitInPocket && handsFreeOptions.pocketBluetoothMic,
                 pocket = handsFreePocketDetected
@@ -577,12 +581,13 @@ class VoiceRecordingService : Service() {
         }.also { it.start(handsFreeOptions.exitInPocket) }
         if (handsFreeOptions.pauseForWeakBluetooth) {
             handsFreeSignalMonitor = HandsFreeBluetoothSignalMonitor(this) { sample ->
-                if (!HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) return@HandsFreeBluetoothSignalMonitor
+                if (handsFreeSignalPolicy.inPocket ||
+                    !HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) return@HandsFreeBluetoothSignalMonitor
                 if (sample.routeKnown) {
                     handsFreeControllerSignal = sample.connected &&
                         sample.source == HandsFreeBluetoothSignalMonitor.Source.CONTROLLER_RAW
                 }
-                val state = handsFreeSignalPolicy.observe(
+                handsFreeSignalPolicy.observe(
                     enabled = true, routeKnown = sample.routeKnown, bluetooth = sample.connected,
                     address = sample.address,
                     controllerReading = sample.source == HandsFreeBluetoothSignalMonitor.Source.CONTROLLER_RAW,
@@ -591,16 +596,37 @@ class VoiceRecordingService : Service() {
                     nowMs = SystemClock.elapsedRealtime(),
                     continuityEpoch = sample.continuityEpoch
                 )
-                handsFreeSignalBlocked = state.suspended
-                handsFreeSignalWaiting = state.awaitingReading
                 handsFreeSignalDetail = sample.status
                 updateHandsFreeAvailability()
-            }.also { it.start() }
+            }.also { if (!handsFreeSignalPolicy.inPocket) it.start() }
         } else {
             handsFreeSignalDetail = "Bluetooth signal check is off."
         }
         handsFreeAvailabilityStarting = false
         updateHandsFreeAvailability()
+    }
+
+    private fun switchPocketSignalMonitoring() {
+        handsFreeControllerSignal = false
+        if (handsFreeSignalPolicy.inPocket) {
+            handsFreeSignalDetail = "Bluetooth signal checks are off in pocket mode."
+            handsFreeSignalMonitor?.stop()
+        } else if (handsFreeOptions.pauseForWeakBluetooth && !handsFreePocketExitPending) {
+            handsFreeSignalDetail = "Checking Bluetooth signal again."
+            handsFreeSignalMonitor?.start()
+        }
+        // Discard a stale distance warning or recovery cue on entry and an
+        // unfinished pocket notice on removal. Never cancel a committed exit.
+        if (handsFreePocketExitPending) return
+        handsFreeAnnouncedReasons = null
+        handsFreeGuardSpeechUnavailable = false
+        val lease = handsFreeGuardLease ?: return
+        // Keep ownership during cancellation so an earlier media hold can unwind.
+        handsFreeGuardAnnouncement?.cancel()
+        if (handsFreeGuardLease == lease) {
+            handsFreeGuardLease = null
+            ControlOwnership.release(lease)
+        }
     }
 
     private fun updateHandsFreeAvailability() {
@@ -760,8 +786,8 @@ class VoiceRecordingService : Service() {
 
     /** Called only when no command/recording owns control. Those operations finish normally. */
     private fun suspendForHandsFreeEnvironment(): Boolean {
-        // Waiting is reversible. Do not speak over media, take audio focus or
-        // open a communication route while the headset is playing music.
+        // Waiting is reversible. The one-time notice must not pause the player,
+        // acquire a communication route or turn waiting into a pocket exit.
         if (handsFreePocketListening.state.waiting && handsFreeGuardReasons.isEmpty()) {
             val capture = handsFreeCapture
             if (capture?.pauseForEnvironmentIfIdle() == false) return true
@@ -772,7 +798,11 @@ class VoiceRecordingService : Service() {
                 updateNotification(message)
             }
             publishHandsFreeAvailability()
-            if (capture != null) closeHandsFreeCapture { if (hasLiveHandsFreeSession()) resumeHandsFreeCommands() }
+            if (capture != null) {
+                closeHandsFreeCapture { if (hasLiveHandsFreeSession()) resumeHandsFreeCommands() }
+            } else if (handsFreePocketListening.needsPlaybackNotice(handsFreeAudioState.mediaActive)) {
+                announceHandsFreeAvailability(emptySet(), pocketPlayback = true)
+            }
             return true
         }
         if (handsFreeGuardReasons.isNotEmpty()) {
@@ -806,7 +836,10 @@ class VoiceRecordingService : Service() {
         return false
     }
 
-    private fun announceHandsFreeAvailability(reasons: Set<HandsFreeSuspensionReason>) {
+    private fun announceHandsFreeAvailability(
+        reasons: Set<HandsFreeSuspensionReason>,
+        pocketPlayback: Boolean = false
+    ) {
         if (!hasLiveHandsFreeSession() || handsFreeGuardLease != null || handsFreeCapture != null) return
         val lease = ControlOwnership.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT) ?: return
         val expectedStartedAt = handsFreeStartedAt
@@ -818,8 +851,10 @@ class VoiceRecordingService : Service() {
             releaseHandsFreePocketExitWakeLock()
             acquireHandsFreePocketExitWakeLock()
         }
-        handsFreeAnnouncedReasons = reasons.toSet()
-        val words = if (endsForPocket) {
+        if (!pocketPlayback) handsFreeAnnouncedReasons = reasons.toSet()
+        val words = if (pocketPlayback) {
+            "You are in pocket mode."
+        } else if (endsForPocket) {
             handsFreeSuspensionSpeech(reasons)
         } else if (HandsFreeSuspensionReason.WEAK_BLUETOOTH in reasons && handsFreeSignalWaiting) {
             "Bluetooth signal recovery cannot be checked yet. Hands-free listening remains paused."
@@ -839,7 +874,7 @@ class VoiceRecordingService : Service() {
             }
             handsFreeGuardLease = null
             handsFreeGuardSpeechUnavailable = !spoken
-            if (reasons.isEmpty() && handsFreeGuardReasons.isEmpty()) handsFreeEnvironmentSuspended = false
+            if (!pocketPlayback && reasons.isEmpty() && handsFreeGuardReasons.isEmpty()) handsFreeEnvironmentSuspended = false
             publishHandsFreeAvailability()
             ControlOwnership.release(lease)
             // A callback after six hours, app entry, or Stop cannot rearm input.
@@ -847,19 +882,18 @@ class VoiceRecordingService : Service() {
                 resumeHandsFreeCommands()
             }
         }
-        if (speaker == null) {
-            complete(false)
-            return
-        }
         // The microphone has closed and released its route. Allow the media output
         // to settle before speaking; this timer neither renews nor bypasses expiry.
         handler.postDelayed({
             if (handsFreeGuardLease != lease || !ControlOwnership.isCurrent(lease) || !hasLiveHandsFreeSession()) return@postDelayed
-            if (!endsForPocket && handsFreeGuardReasons != reasons) {
+            if (!endsForPocket && (handsFreeGuardReasons != reasons ||
+                    (pocketPlayback && !handsFreePocketListening.takePlaybackNotice(handsFreeAudioState.mediaActive)))) {
                 handsFreeAnnouncedReasons = null
                 complete(true)
+            } else if (speaker == null) {
+                complete(false)
             } else {
-                speaker.play(words, lease, ::complete)
+                speaker.play(words, lease, ::complete, overMedia = pocketPlayback)
             }
         }, 200L)
     }
