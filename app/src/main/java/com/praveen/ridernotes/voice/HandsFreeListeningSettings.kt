@@ -380,6 +380,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
             Text(
                 when {
                     state.suspendedForEnvironment && pocketExitPending -> "Ending hands-free mode"
+                    state.suspendedForEnvironment && state.suspensionReasons.isEmpty() -> "Hands-free mode is waiting"
                     state.suspendedForEnvironment -> "Hands-free temporarily suspended"
                     state.suspendedForOwner -> "Hands-free mode is waiting"
                     else -> "Hands-free mode is on"
