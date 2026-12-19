@@ -1,5 +1,9 @@
 # Hands-free voice controls
 
+For idle wake detection and post-chime commands, see the
+[M17.3 setup, recognition changes and test plan](hands-free-m17-3.md).
+Those sections supersede earlier timing and decoder notes below.
+
 Bluetooth, voice and manual commands use independent input state and one exclusive
 operation owner. See [Independent control state machines](control-state-machines.md)
 for the ownership, suspend/resume and manual Stop behavior.

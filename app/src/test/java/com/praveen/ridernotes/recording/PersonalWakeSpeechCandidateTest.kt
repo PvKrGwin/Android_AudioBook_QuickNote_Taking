@@ -8,6 +8,18 @@ class PersonalWakeSpeechCandidateTest {
     private val speech = RecordingSpeechActivity.SPEECH
     private val silence = RecordingSpeechActivity.NO_SPEECH
 
+    @Test fun mismatchedSpeakerCannotBorrowTheWholeConversationOnRetry() {
+        val gate = PersonalWakeSpeechCandidate()
+        repeat(12) {
+            gate.accept(frame, frame.size, speech, it * 40L, "hey_wake", rejectedSpeaker = it == 8)
+        }
+        assertNull(gate.finish(800))
+        assertNull(gate.endpointWakeGroup)
+        repeat(12) { gate.accept(frame, frame.size, speech, 900 + it * 40L, "hey_wake") }
+        assertNotNull(gate.finish(1_600))
+        assertEquals("hey_wake", gate.endpointWakeGroup)
+    }
+
     private fun PersonalWakeSpeechCandidate.finish(now: Long, lastGroup: String? = null): FloatArray? {
         repeat(4) { assertNull(accept(frame, frame.size, silence, now)) }
         return accept(frame, frame.size, silence, now, nativeWakeGroup = lastGroup)

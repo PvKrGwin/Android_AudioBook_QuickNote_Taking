@@ -76,4 +76,16 @@ class CommandSpeechBoundaryTest {
         gate.reset()
         repeat(60) { assertNull(frame(1600, Float.NaN)) }
     }
+
+    @Test fun aSoftOnsetCannotPinTheEndpointBelowTheRoomForTheWholeCommand() {
+        repeat(3) { frame(65, .88f) }
+        repeat(4) { frame(1050, .91f) }
+        repeat(16) { frame(59, .08f) }
+        assertTrue(gate.quietSamples >= 8000)
+        assertEquals(-29.9, gate.loudestDbfs!!, .2)
+        assertEquals(.91f, gate.maxSpeech!!, .001f)
+        gate.reset()
+        assertNull(gate.loudestDbfs)
+        assertNull(gate.maxSpeech)
+    }
 }

@@ -16,7 +16,11 @@ import org.opentranscribe.api.TranscriptionError
 import java.util.concurrent.Executors
 
 /** One bounded utterance, diagnostic only. Never creates a note. */
-internal class ScribCommandProbe(context: Context, private val report: (String) -> Unit) : AutoCloseable {
+internal class ScribCommandProbe(
+    context: Context,
+    private val timeoutMs: Long = 12_000L,
+    private val report: (String) -> Unit
+) : AutoCloseable {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -102,7 +106,7 @@ internal class ScribCommandProbe(context: Context, private val report: (String) 
             override fun onNullBinding(name: ComponentName?) { finish(token, "Scrib service unavailable") }
         }
         connection = link
-        timeout = Runnable { finish(token, "Scrib timed out") }.also { main.postDelayed(it, 12000L) }
+        timeout = Runnable { finish(token, "Scrib timed out") }.also { main.postDelayed(it, timeoutMs) }
         val bound = runCatching {
             app.bindService(Intent("org.opentranscribe.api.ITranscriptionService").setComponent(component), link, Context.BIND_AUTO_CREATE)
         }.getOrDefault(false)
@@ -124,10 +128,12 @@ internal class ScribCommandProbe(context: Context, private val report: (String) 
     }
 
     override fun close() {
-        main.post {
+        fun dispose() {
+            if (closed) return
             closed = true
             finish(generation, null)
             worker.shutdownNow()
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) dispose() else main.post { dispose() }
     }
 }

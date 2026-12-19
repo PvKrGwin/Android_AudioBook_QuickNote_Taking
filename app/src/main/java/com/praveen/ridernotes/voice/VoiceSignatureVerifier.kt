@@ -55,6 +55,10 @@ internal class VoiceSignatureVerifier(
     ) {
         var decisionAccepted = false
             internal set
+        var compared = embedding != null
+            internal set
+        var commandRejected = false
+            internal set
     }
 
     /** Reader-owned lazy cache; never substitute another microphone's profile. */
@@ -90,10 +94,10 @@ internal class VoiceSignatureVerifier(
     /** Wake-only additional spectral evidence. Known native/default words retain
      * the neural gate; newly inferred aliases require both scores. */
     fun verifyWake(evidence: Evidence, group: String, words: String, ids: Set<String>,
-                   audio: FloatArray?, requireSpectrum: Boolean): String {
+                   audio: FloatArray?, requireSpectrum: Boolean, allowQuietRetry: Boolean = true): String {
         // Retry only insufficient audio from this exact enrolled candidate.
         // A computed speaker mismatch never gets another attempt by changing gain.
-        if (audio != null && evidence.embedding == null && evidence.route != null &&
+        if (allowQuietRetry && audio != null && evidence.embedding == null && evidence.route != null &&
             evidence.profile != null && VoiceWakeAddress.isWakeKeyword(group) &&
             ids.any { it in VoiceSignatureLearnedCommands.savedWakeIds(evidence.profile, group) }) {
             val boosted = SoftWakeSignal.boosted(audio)
@@ -101,6 +105,7 @@ internal class VoiceSignatureVerifier(
                 try {
                     val retry = this.evidence(evidence.route, boosted)
                     val detail = checkWake(retry, group, words, ids, boosted, requireSpectrum)
+                    evidence.compared = retry.compared
                     evidence.decisionAccepted = retry.decisionAccepted
                     return "Quiet wake retry · $detail"
                 } finally { boosted.fill(0f) }

@@ -139,7 +139,13 @@ internal class CommandSpeechBoundary {
     private var levels: CommandSoundLevels? = null
     private var start: Long? = null
     private var peak = -120.0
+    private var previous = -120.0
+    private var beforePrevious = -120.0
     private var ambient: Double? = null
+    var loudestDbfs: Double? = null
+        private set
+    var maxSpeech: Float? = null
+        private set
     var speechSupported = false
         private set
     // Rejected but audible input cannot authorize a default rewind.
@@ -154,6 +160,10 @@ internal class CommandSpeechBoundary {
             recent.clear()
             energyGate.reset()
             buffered = 0
+            previous = -120.0
+            beforePrevious = -120.0
+            loudestDbfs = null
+            maxSpeech = null
             levels = limits
         }
         var offset = 0
@@ -174,6 +184,11 @@ internal class CommandSpeechBoundary {
     }
 
     private fun advance(db: Double, probability: Float?, limits: CommandSoundLevels) {
+        loudestDbfs = maxOf(loudestDbfs ?: db, db)
+        if (probability != null) maxSpeech = maxOf(maxSpeech ?: probability, probability)
+        val sustained = minOf(db, previous, beforePrevious)
+        beforePrevious = previous
+        previous = db
         val strongSpeech = probability != null && probability >= .60f
         if (start == null) {
             // Require at least 3 independently classified speech frames for a
@@ -202,6 +217,10 @@ internal class CommandSpeechBoundary {
             peak = above.map { it.db }.sortedDescending()[2]
             ambient = low.takeIf { it <= peak - 6.0 }
         }
+        // A quiet consonant or speech heard before a louder command must
+        // not freeze the endpoint at the opening level for the whole turn.
+        // Three consecutive frames prevent a single click moving the floor.
+        peak = maxOf(peak, sustained)
         val nearRoom = db <= maxOf(ambient?.plus(3.0) ?: (peak - 9.0), peak - 15.0)
         val quiet = db < limits.endpointDbfs ||
             (nearRoom && (probability == null || probability < .35f)) ||
@@ -218,6 +237,10 @@ internal class CommandSpeechBoundary {
         levels = null
         start = null
         peak = -120.0
+        previous = -120.0
+        beforePrevious = -120.0
+        loudestDbfs = null
+        maxSpeech = null
         ambient = null
         speechSupported = false
         answerEnergy = false

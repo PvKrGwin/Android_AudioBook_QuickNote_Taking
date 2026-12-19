@@ -118,7 +118,7 @@ internal class WakeEnhancementWorker(
                     // Use a single gain on a copy only when the clip is genuinely soft.
                     val boosted = SoftWakeSignal.boosted(audio)
                     val (address, detail) = try {
-                        match(boosted ?: audio, clip, lag, ::current) { timing = it }
+                        match(boosted ?: audio, clip, lag, boosted == null, ::current) { timing = it }
                     } finally { boosted?.fill(0f) }
                     val pass = (if (clip.early) " · early" else "") +
                         (if (boosted != null) " · soft speech" else "")
@@ -141,7 +141,7 @@ internal class WakeEnhancementWorker(
         }
     }
 
-    private fun match(audio: FloatArray, clip: WakeEnhancementWindow.Clip, lag: Double?,
+    private fun match(audio: FloatArray, clip: WakeEnhancementWindow.Clip, lag: Double?, allowBoost: Boolean,
                       current: () -> Boolean, onWords: (TimedWakeWords?) -> Unit): Pair<VoiceWakeAddress?, String> {
         val endpoint = clip.endpoint && !clip.early
         val detector = if (clip.early) {
@@ -158,6 +158,8 @@ internal class WakeEnhancementWorker(
                 context, options.personalVoiceThreshold).also { verifier = it } else null
             val profile = check?.profile(phone)
             var rejected: String? = null
+            var differentSpeaker = false
+            var retryOnly: VoiceWakeAddress? = null
             val detected = mutableSetOf<String>()
             // A native match replaces the stream. Feed 40 ms chunks so an
             // early shortcut or rejected voice cannot discard a later wake.
@@ -192,22 +194,28 @@ internal class WakeEnhancementWorker(
                     val span = detector.lastMatchedAudio
                     val evidence = check.evidence(phone, span)
                     val detail = check.verifyWake(evidence, address.wakeKeyword, address.displayName, ids, span,
-                        requireSpectrum = clip.early)
+                        requireSpectrum = clip.early, allowQuietRetry = allowBoost)
                     if (evidence.decisionAccepted) return address to detail
+                    if (evidence.compared) differentSpeaker = true
                     rejected = detail
                 }
             } finally { frame.fill(0) }
             if (rejected != null) {
-                // A failed token slice must not veto the same complete utterance.
-                // No other direction, rolling window or inline shortcut can supply it.
+                // A missing span may use its own complete utterance. Once a
+                // speaker comparison failed, only a new localized reconstruction
+                // of that same name can be tried, never a broader audio window.
                 val address = retryWakeAddress(endpoint, detected) ?: return null to rejected
                 if (check == null || !current()) return null to rejected
                 val ids = VoiceSignatureLearnedCommands.savedWakeIds(profile, address.wakeKeyword)
                 if (ids.isEmpty()) return null to rejected
-                val evidence = check.evidence(phone, audio)
-                val detail = check.verifyWake(evidence, address.wakeKeyword, address.displayName, ids, audio,
-                    requireSpectrum = false)
-                return address.takeIf { evidence.decisionAccepted } to "Full speech retry · $detail"
+                retryOnly = address
+                if (!differentSpeaker) {
+                    val evidence = check.evidence(phone, audio)
+                    val detail = check.verifyWake(evidence, address.wakeKeyword, address.displayName, ids, audio,
+                        requireSpectrum = false, allowQuietRetry = allowBoost)
+                    if (evidence.decisionAccepted) return address to "Full speech retry · $detail"
+                    rejected = "Full speech retry · $detail"
+                }
             }
             val saved = VoiceSignatureLearnedCommands.hasSavedWake(profile)
             // A rolling clip may propose only a tightly localized interruption.
@@ -216,7 +224,7 @@ internal class WakeEnhancementWorker(
             val (words, timing) = decode(pcm, audio.size)
             if (!current()) return null to "Expired"
             val literal = VoiceSignatureLearnedCommands.literalWake(words)
-            if (!options.requiresEnrolledWake && endpoint && literal != null &&
+            if (retryOnly == null && !options.requiresEnrolledWake && endpoint && literal != null &&
                 VoiceSignatureLearnedCommands.savedWakeIds(profile, literal.wakeKeyword).isEmpty()) {
                 if (check != null && profile == null) return null to "Phone profile unavailable"
                 onWords(timing)
@@ -227,7 +235,7 @@ internal class WakeEnhancementWorker(
             // sensitive mode allow one alternative based on two voiced regions,
             // only for a saved Hey Notes and only on a complete short endpoint.
             val split = InterruptedWake.recover(clip, audio, words, timing, lag)
-                ?: if (endpoint && options.highSensitivity && literal == null &&
+                ?: if (endpoint && options.highSensitivity && (literal == null || literal == VoiceWakeAddress.HEY) &&
                     VoiceSignatureLearnedCommands.savedWakeIds(profile, VoiceWakeAddress.HEY.wakeKeyword).isNotEmpty())
                     AcousticWakeGap.recover(clip, audio, words, lag)?.let {
                         InterruptedWake.Candidate(VoiceWakeAddress.HEY, it, "Two voiced regions · quieter gap")
@@ -235,6 +243,7 @@ internal class WakeEnhancementWorker(
             if (split != null) {
                 try {
                     val name = split.address
+                    if (retryOnly != null && name != retryOnly) return null to "Conflicting wake names"
                     val ids = VoiceSignatureLearnedCommands.savedWakeIds(profile, name.wakeKeyword)
                     if (ids.isEmpty() || !current()) return null to "No matching saved wake for interruption"
                     onWords(timing)
@@ -249,10 +258,11 @@ internal class WakeEnhancementWorker(
                         return null to "${split.detail} · keyword not confirmed"
                     val evidence = check.evidence(phone, split.audio)
                     val detail = check.verifyWake(evidence, name.wakeKeyword, name.displayName, ids,
-                        split.audio, requireSpectrum = true)
+                        split.audio, requireSpectrum = true, allowQuietRetry = allowBoost)
                     return name.takeIf { evidence.decisionAccepted } to "${split.detail} · $detail"
                 } finally { split.audio.fill(0f) }
             }
+            if (rejected != null) return null to rejected
             if (!endpoint) return null to "No isolated wake in overlapping speech"
             val candidate = VoiceSignatureLearnedCommands.fallbackWake(profile, VoiceSignatureTextEngine.LOCAL, words)
                 ?: return null to "Decoded words did not match a saved wake"
@@ -262,7 +272,7 @@ internal class WakeEnhancementWorker(
             if (!current()) return null to "Expired"
             val evidence = check.evidence(phone, audio)
             val detail = check.verifyWake(evidence, candidate.group, words, candidate.phraseIds, audio,
-                requireSpectrum = candidate.novel)
+                requireSpectrum = candidate.novel, allowQuietRetry = allowBoost)
             return learned.takeIf { evidence.decisionAccepted } to detail
         } finally {
             pcm.fill(0)

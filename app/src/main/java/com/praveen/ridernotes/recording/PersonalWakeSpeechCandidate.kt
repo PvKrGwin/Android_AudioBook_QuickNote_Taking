@@ -13,6 +13,7 @@ internal class PersonalWakeSpeechCandidate {
     private var oversize = false
     private var lastAttemptAt = Long.MIN_VALUE
     private val nativeGroups = mutableSetOf<String>()
+    private var speakerRejected = false
     private var completedGroup: String? = null
     /** Applies only to the clip just returned by accept, until the next frame or reset. */
     val endpointWakeGroup: String? get() = completedGroup
@@ -20,7 +21,7 @@ internal class PersonalWakeSpeechCandidate {
         private set
 
     fun accept(pcm: ShortArray, count: Int, activity: RecordingSpeechActivity, nowMs: Long,
-               nativeWakeGroup: String? = null): FloatArray? {
+               nativeWakeGroup: String? = null, rejectedSpeaker: Boolean = false): FloatArray? {
         completedGroup = null
         if (count !in 1..pcm.size) {
             reset()
@@ -42,6 +43,7 @@ internal class PersonalWakeSpeechCandidate {
         // The spotter may finish in the trailing quiet, including the endpoint
         // frame. A result outside this utterance cannot label the next clip.
         if (start >= 0 && !nativeWakeGroup.isNullOrBlank()) nativeGroups.add(nativeWakeGroup)
+        if (start >= 0 && rejectedSpeaker) speakerRejected = true
         if (speaking) {
             if (activity == RecordingSpeechActivity.SPEECH) sawSpeech = true
             quiet = 0
@@ -65,7 +67,12 @@ internal class PersonalWakeSpeechCandidate {
         val from = start
         val group = nativeGroups.singleOrNull()
         val ambiguous = nativeGroups.size > 1
+        val mismatch = speakerRejected
         clearCandidate()
+        if (mismatch) {
+            detail = "Different voice · skipping full-utterance retry"
+            return null
+        }
         if (ambiguous) {
             detail = "Speech candidate rejected · conflicting native wake phrases"
             return null
@@ -89,6 +96,7 @@ internal class PersonalWakeSpeechCandidate {
     }
 
     private fun clearCandidate() {
+        speakerRejected = false
         start = -1L
         sawSpeech = false
         nativeGroups.clear()

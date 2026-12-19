@@ -1,5 +1,8 @@
 # M17.2 Personal Voice Signature - experimental preview
 
+For the newer saved-wake restriction, soft speech and interrupted phrases,
+see [M17.3 hands-free recognition](hands-free-m17-3.md).
+
 This branch is separate from the verified M17.1 wake-ready3 branch. It adds
 text-dependent enrollment to the existing keyword/command recognizers; it does
 not train a new speech model or implement target-speaker separation.
