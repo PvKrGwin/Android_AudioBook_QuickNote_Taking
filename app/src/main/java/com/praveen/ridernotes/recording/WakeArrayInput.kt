@@ -7,7 +7,11 @@ import kotlin.math.sqrt
 internal object WakeArrayInput {
     data class Position(val x: Double, val y: Double, val z: Double)
     data class Mapping(val mic: String, val channel: Int, val direct: Boolean,
-                       val builtIn: Boolean, val position: Position? = null)
+                       val builtIn: Boolean, val position: Position? = null,
+                       val group: Int? = null, val index: Int? = null, val deviceId: Int? = null) {
+        fun element(): String? = if (group != null && group >= 0 && index != null && index >= 0)
+            "group:$group/index:$index" else null
+    }
     data class PairInfo(val left: String, val right: String, val maxLagSamples: Int, val knownSpacing: Boolean)
 
     fun checkPair(channels: Int, mappings: List<Mapping>): PairInfo {
@@ -17,8 +21,21 @@ internal object WakeArrayInput {
         }
         val a = mappings.singleOrNull { it.channel == 0 }
         val b = mappings.singleOrNull { it.channel == 1 }
-        require(a != null && b != null && a.mic.isNotBlank() && b.mic.isNotBlank() && a.mic != b.mic) {
-            "Missing or duplicate microphone mapping"
+        require(a != null && b != null) { "Missing or duplicate channel index" }
+        // A single audio device can expose two physical elements under the same
+        // description. Only compare matching kinds of hardware identifiers.
+        // Channel 0/1 alone never proves that the microphones are different.
+        val first = a.element()
+        val second = b.element()
+        val (left, right) = when {
+            first != null && second != null -> {
+                require(first != second) { "Duplicate microphone group and index" }
+                first to second
+            }
+            a.mic.isNotBlank() && b.mic.isNotBlank() && a.mic != b.mic -> a.mic to b.mic
+            a.deviceId != null && b.deviceId != null && a.deviceId > 0 && b.deviceId > 0 &&
+                a.deviceId != b.deviceId -> "port:${a.deviceId}" to "port:${b.deviceId}"
+            else -> throw IllegalArgumentException("No distinct microphone IDs or array indices")
         }
         val p = a.position
         val q = b.position
@@ -29,7 +46,7 @@ internal object WakeArrayInput {
             sqrt(x*x + y*y + z*z).takeIf { it.isFinite() && it > 0 && it <= 1.0 }
         } else null
         val lag = distance?.let { ceil(it * 16000 / 343.0).toInt().coerceIn(1, 16) } ?: 10
-        return PairInfo(a.mic, b.mic, lag, distance != null)
+        return PairInfo(left, right, lag, distance != null)
     }
 
     /** Fail over only after sustained evidence. Quiet PCM on both channels

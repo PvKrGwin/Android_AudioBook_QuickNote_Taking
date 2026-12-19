@@ -48,10 +48,13 @@ internal class HandsFreeMicrophone(
             val position = mic.position.takeUnless { it == MicrophoneInfo.POSITION_UNKNOWN }?.let {
                 WakeArrayInput.Position(it.x.toDouble(), it.y.toDouble(), it.z.toDouble())
             }
-            val key = mic.description.orEmpty().ifBlank { if (mic.id > 0) mic.id.toString() else "" }
             mic.channelMapping.map { entry ->
-                WakeArrayInput.Mapping(key, entry.first, entry.second == MicrophoneInfo.CHANNEL_MAPPING_DIRECT,
-                    mic.type == AudioDeviceInfo.TYPE_BUILTIN_MIC, position)
+                WakeArrayInput.Mapping(mic.description.orEmpty().trim(), entry.first,
+                    entry.second == MicrophoneInfo.CHANNEL_MAPPING_DIRECT,
+                    mic.type == AudioDeviceInfo.TYPE_BUILTIN_MIC, position,
+                    mic.group.takeUnless { it == MicrophoneInfo.GROUP_UNKNOWN },
+                    mic.indexInTheGroup.takeUnless { it == MicrophoneInfo.INDEX_IN_THE_GROUP_UNKNOWN },
+                    mic.id.takeIf { it > 0 })
             }
         }
         WakeArrayInput.checkPair(audio.channelCount, mappings)

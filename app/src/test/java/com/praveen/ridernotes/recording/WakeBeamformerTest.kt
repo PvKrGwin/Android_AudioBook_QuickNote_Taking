@@ -63,6 +63,41 @@ class WakeBeamformerTest {
         assertTrue(strongest.samples.all { it.isFinite() && it in -1f..1f })
     }
 
+    @Test fun briefQuieterDirectionSurvivesLongerSpeechAndSuppressesAnInterruption() {
+        val random = Random(82)
+        // Two short bursts from one direction with an intervening, louder
+        // track from a different direction. The full clip never goes quiet.
+        val inWake = { i: Int -> i in 12_288 until 16_384 || i in 20_480 until 24_576 }
+        val near = FloatArray(48_000) { if (inWake(it)) (random.nextFloat() - .5f) * .10f else 0f }
+        val other = FloatArray(near.size) { if (inWake(it)) 0f else (random.nextFloat() - .5f) * .40f }
+        val left = FloatArray(near.size) { near[it] + other[it] }
+        val right = FloatArray(near.size) { i ->
+            (near.getOrNull(i - 4) ?: 0f) + (other.getOrNull(i + 3) ?: 0f)
+        }
+        val beams = WakeBeamformer.beams(left, right, 7)
+        assertEquals(2, beams.size)
+        val wake = beams.single { abs(it.lagSamples - 4) < .15 }.samples
+        val speech = beams.single { abs(it.lagSamples + 3) < .15 }.samples
+        fun rms(v: FloatArray, start: Int): Double =
+            sqrt((start until start + 2048).sumOf { v[it].toDouble() * v[it] } / 2048)
+        for (start in listOf(13_312, 21_504)) {
+            assertTrue(rms(wake, start) > .85 * rms(near, start))
+            assertTrue(rms(speech, start) < .20 * rms(near, start))
+        }
+        assertTrue(rms(wake, 17_408) < .20 * rms(other, 17_408))
+        assertTrue(rms(speech, 17_408) > .85 * rms(other, 17_408))
+        assertEquals(left.size, wake.size)
+    }
+
+    @Test fun singleClearArrivalKeepsItsOriginalLevelAcrossTheWholeClip() {
+        val left = noise(21)
+        val right = FloatArray(size) { i -> left.getOrNull(i - 3) ?: 0f }
+        val beam = WakeBeamformer.beams(left, right, 7).single()
+        assertEquals(3.0, beam.lagSamples, .05)
+        assertTrue(correlation(left, beam.samples) > .999)
+        assertTrue(beam.samples.indices.all { abs(beam.samples[it] - left[it]) < .02f })
+    }
+
     @Test fun invalidOrUninformativePairsLeaveOriginalPathAvailable() {
         val a = noise(15)
         assertTrue(WakeBeamformer.beams(a, a.copyOf(), 6).isEmpty())

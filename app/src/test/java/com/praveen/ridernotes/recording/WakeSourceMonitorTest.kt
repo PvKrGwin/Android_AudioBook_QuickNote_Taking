@@ -87,6 +87,22 @@ class WakeSourceMonitorTest {
         assertTrue(report.endsWith("Voice unclear"))
     }
 
+    @Test fun perWordLevelsAndDelayDoNotImplyDistanceOrIdentity() {
+        val rng = Random(189)
+        val left = FloatArray(6_400) { if (rng.nextBoolean()) .25f else -.25f }
+        val right = FloatArray(left.size) { i -> (left.getOrNull(i - 3) ?: 0f) * .5f }
+        val pair = WakeSourceBuffer.Part("HEY", left, right)
+        val stereo = WakeSourceComparison.describe(listOf(pair), 6, null)
+        assertTrue(stereo.contains("HEY · -12 dBFS / -18 dBFS · +3.0 samples"))
+        val mono = WakeSourceComparison.describe(listOf(WakeSourceBuffer.Part("HEY", left, null)), 0, null)
+        assertTrue(mono.contains("HEY · -12 dBFS"))
+        assertFalse(mono.contains("samples"))
+        for (line in listOf(stereo, mono)) {
+            assertFalse(line.contains("near", ignoreCase = true))
+            assertFalse(line.contains("Similar voice"))
+        }
+    }
+
     private fun savedVoice() = PhoneVoiceComparison.load {
         VoiceSignatureProfile(saved = mapOf("hey notes" to List(5) { floatArrayOf(1f, 0f) }))
     }

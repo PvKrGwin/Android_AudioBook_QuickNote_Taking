@@ -31,6 +31,30 @@ class WakeArrayInputTest {
         assertEquals(16, WakeArrayInput.checkPair(2, listOf(left, wide)).maxLagSamples)
     }
 
+    @Test fun twoElementsOfOneDeviceCanShareAPortAndDescription() {
+        val a = left.copy(mic = "phone", group = 0, index = 0, deviceId = 12)
+        val b = right.copy(mic = "phone", group = 0, index = 1, deviceId = 12)
+        val pair = WakeArrayInput.checkPair(2, listOf(b, a))
+        assertTrue(pair.left != pair.right)
+        assertEquals(5, pair.maxLagSamples)
+        assertEquals(pair, WakeArrayInput.checkPair(2, listOf(a, b)))
+        assertFalse(pair == WakeArrayInput.checkPair(2, listOf(a.copy(channel = 1), b.copy(channel = 0))))
+    }
+
+    @Test fun partialUnknownAndConflictingElementIdsCannotProveASecondMic() {
+        val a = left.copy(mic = "same", group = 0, index = 0, deviceId = 12)
+        val b = right.copy(mic = "same", group = 0, index = 1, deviceId = 12)
+        for (invalid in listOf(b.copy(index = null), b.copy(group = -1), b.copy(index = -1),
+            b.copy(index = 0, mic = "alias", deviceId = 23), b.copy(direct = false))) {
+            assertTrue(runCatching { WakeArrayInput.checkPair(2, listOf(a, invalid)) }.isFailure)
+        }
+        val other = b.copy(group = null, index = null, deviceId = 23)
+        assertNotNull(WakeArrayInput.checkPair(2, listOf(a, other)))
+        assertTrue(runCatching {
+            WakeArrayInput.checkPair(2, listOf(a.copy(deviceId = null), other))
+        }.isFailure)
+    }
+
     @Test fun rejectsAmbiguousMappingsAndProcessedOrExternalInputs() {
         fun rejected(vararg entries: Mapping, channels: Int = 2) {
             val result = runCatching { WakeArrayInput.checkPair(channels, entries.toList()) }

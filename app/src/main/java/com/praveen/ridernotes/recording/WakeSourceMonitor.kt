@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.log10
 
 /** Only the phone's idle wake PCM goes here. A new capture, route or cue
  * gets a new identity. A late decoder result stays anchored to its own frame. */
@@ -56,6 +57,19 @@ internal class WakeSourceBuffer(val stream: Any, val lag: Int) {
 /** Scores are exploratory. Do not feed them into any
  * recognizer, saved profile, wake decision or command. */
 internal object WakeSourceComparison {
+    // Digital signal level for each timed segment. Unknown mic gain,
+    // automatic processing and different voices prevent range estimates.
+    private fun level(samples: FloatArray): String {
+        if (samples.isEmpty()) return "—"
+        var energy = 0.0
+        for (x in samples) {
+            if (x !in -1f..1f) return "—"
+            energy += x.toDouble() * x
+        }
+        return if (energy <= 0.0) "silent"
+            else String.format(Locale.ROOT, "%.0f dBFS", 10.0 * log10(energy / samples.size))
+    }
+
     fun voice(score: Double?, shortestSamples: Int): String {
         if (score == null || !score.isFinite() || score !in -1.0..1.0 ||
             shortestSamples < PhoneVoiceComparison.MIN_SAMPLES)
@@ -74,16 +88,27 @@ internal object WakeSourceComparison {
 
     fun describe(parts: List<WakeSourceBuffer.Part>, lag: Int, personal: PhoneVoiceComparison?,
                  timing: TimedWakeWords?, embedding: ((FloatArray) -> FloatArray?)?): String {
-        if (parts.size == 1 && personal == null)
-            return "One word · turn on Personal Voice Signature to compare with your voice"
         val vectors = mutableListOf<FloatArray?>()
         try {
             val delays = parts.map { part ->
                 part.other?.let { WakeWordDirection.lag(part.first, it, lag) }
             }
+            val lines = mutableListOf<String>()
+            for ((i, part) in parts.withIndex()) {
+                val second = part.other
+                val meters = if (lag > 0 && second != null) {
+                    val delay = delays[i]?.let { String.format(Locale.ROOT, "%+.1f samples", it) }
+                        ?: "delay unclear"
+                    "${level(part.first)} / ${level(second)} · $delay"
+                } else level(part.first)
+                lines.add("${part.text} · $meters")
+            }
+            if (parts.size == 1 && personal == null) {
+                lines.add("One word · turn on Personal Voice Signature to compare with your voice")
+                return lines.joinToString("\n")
+            }
             for (part in parts) vectors.add(if (part.first.size >= PhoneVoiceComparison.MIN_SAMPLES)
                 embedding?.invoke(part.first) else null)
-            val lines = mutableListOf<String>()
             if (personal != null) {
                 if (personal.unavailable != null) {
                     lines.add("My voice · ${personal.unavailable}")
@@ -168,7 +193,7 @@ internal class WakeSourceMonitor private constructor(context: Context, val sessi
             buffer?.clear()
             buffer = WakeSourceBuffer(stream, lag)
             compareVoice = voice
-            val spatial = if (lag == 0) "Mono · direction unavailable" else "Two mics · direction estimated"
+            val spatial = if (lag == 0) "Mono · direction unavailable" else "Mic 1 / 2 · relative delay"
             val mode = spatial + if (voice) " · Personal Voice Signature on" else " · Personal Voice Signature off"
             if (mode != report.value.mode) report.value = Report(mode)
         }

@@ -121,3 +121,101 @@ internal fun commandSoundLevels(configuredDbfs: Double, speakerResidualDbfs: Dou
         else ordinaryEndpoint
     return CommandSoundLevels(admission, endpoint)
 }
+
+/**
+ * Command-only segmentation. A quiet room can still be louder than a sensitive
+ * slider setting. Estimate the room again on the selected command microphone,
+ * since it can differ completely from the wake microphone. Count PCM samples,
+ * independent of AudioRecord's variable read sizes.
+ */
+internal class CommandSpeechBoundary {
+    private data class Frame(val start: Long, val db: Double, val speech: Boolean)
+
+    private val samples = ShortArray(512) // One 32 ms Silero frame at 16 kHz.
+    private val recent = ArrayDeque<Frame>()
+    private val energyGate = CommandSoundAdmission()
+    private var buffered = 0
+    private var processed = 0L
+    private var levels: CommandSoundLevels? = null
+    private var start: Long? = null
+    private var peak = -120.0
+    private var ambient: Double? = null
+    var speechSupported = false
+        private set
+    var quietSamples = 0
+        private set
+
+    fun observe(pcm: ShortArray, size: Int, limits: CommandSoundLevels, classify: (ShortArray) -> Float?): Long? {
+        require(size in 0..pcm.size)
+        if (start == null && levels != limits) {
+            recent.clear()
+            energyGate.reset()
+            buffered = 0
+            levels = limits
+        }
+        var offset = 0
+        while (offset < size) {
+            val n = minOf(samples.size - buffered, size - offset)
+            pcm.copyInto(samples, buffered, offset, offset + n)
+            buffered += n
+            processed += n
+            offset += n
+            if (buffered == samples.size) {
+                buffered = 0
+                val probability = classify(samples)?.takeIf { it in 0f..1f }
+                val power = samples.sumOf { (it / 32768.0) * (it / 32768.0) } / samples.size
+                advance(10.0 * log10(power.coerceAtLeast(1e-12)), probability, checkNotNull(levels))
+            }
+        }
+        return start
+    }
+
+    private fun advance(db: Double, probability: Float?, limits: CommandSoundLevels) {
+        val strongSpeech = probability != null && probability >= .60f
+        if (start == null) {
+            // Require at least 3 independently classified speech frames for a
+            // short word. A single loud transient cannot take the fast path.
+            recent.addLast(Frame(processed - samples.size, db, strongSpeech))
+            if (recent.size > 15) recent.removeFirst()
+            val above = recent.filter { it.db >= limits.admissionDbfs }
+            val voiced = above.filter { it.speech }
+            val energy = energyGate.observe(samples, samples.size, limits.admissionDbfs)
+            // Digital zeroes during headset activation are not a room estimate.
+            val low = recent.map { it.db }.sorted()[(recent.size - 1) / 5].coerceAtLeast(-63.0)
+            val onset = when {
+                voiced.size >= 3 -> {
+                    speechSupported = true
+                    voiced.first()
+                }
+                // Preserve the full legacy duration on the energy path. An
+                // additional level rise keeps a steady fan from taking a turn.
+                energy != null -> above.filter { it.db >= low + 6.0 }
+                    .takeIf { it.size >= 7 }?.first() ?: return
+                else -> return
+            }
+            start = onset.start
+            // Use a sustained level, so a single click cannot set the endpoint.
+            peak = above.map { it.db }.sortedDescending()[2]
+            ambient = low.takeIf { it <= peak - 6.0 }
+        }
+        val nearRoom = db <= maxOf(ambient?.plus(3.0) ?: (peak - 9.0), peak - 15.0)
+        val quiet = db < limits.endpointDbfs ||
+            (nearRoom && (probability == null || probability < .35f)) ||
+            (speechSupported && probability != null && probability < .20f && db <= peak - 4.0)
+        quietSamples = if (quiet) quietSamples + samples.size else 0
+    }
+
+    fun reset() {
+        samples.fill(0)
+        recent.clear()
+        energyGate.reset()
+        buffered = 0
+        processed = 0L
+        levels = null
+        start = null
+        peak = -120.0
+        ambient = null
+        speechSupported = false
+        quietSamples = 0
+    }
+}

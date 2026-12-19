@@ -61,7 +61,8 @@ internal class HandsFreeSpeechActivityDetector(context: Context) : AutoCloseable
 
     /** Ineligible command/cue PCM is discarded and cannot refresh speech activity. */
     @Synchronized
-    fun accept(samples: ShortArray, count: Int, eligible: Boolean = true): RecordingSpeechActivity {
+    fun accept(samples: ShortArray, count: Int, eligible: Boolean = true,
+               onProbability: ((Float) -> Unit)? = null): RecordingSpeechActivity {
         val active = vad ?: return RecordingSpeechActivity.UNAVAILABLE
         if (closed) return RecordingSpeechActivity.UNAVAILABLE
         if (count < 0 || count > samples.size) return disable(IllegalArgumentException("Invalid PCM count"))
@@ -88,6 +89,7 @@ internal class HandsFreeSpeechActivityDetector(context: Context) : AutoCloseable
             if (latestActivity == RecordingSpeechActivity.UNAVAILABLE) {
                 return disable(IllegalStateException("Invalid speech probability"))
             }
+            onProbability?.invoke(probability)
             speechInChunk = speechInChunk || latestActivity == RecordingSpeechActivity.SPEECH
         }
         return if (speechInChunk) RecordingSpeechActivity.SPEECH else latestActivity
@@ -111,6 +113,13 @@ internal class HandsFreeSpeechActivityDetector(context: Context) : AutoCloseable
         vad = null
         confidence.reset()
         windowCount = 0
+    }
+
+    /** One exact model frame for the post-cue command gate. The recorder's
+     * longer speech-onset and release policy stays independent. */
+    fun commandFrameProbability(pcm: ShortArray): Float? {
+        require(pcm.size == WINDOW_SAMPLES)
+        return if (accept(pcm, pcm.size) == RecordingSpeechActivity.UNAVAILABLE) null else latestProbability
     }
 
     private companion object {

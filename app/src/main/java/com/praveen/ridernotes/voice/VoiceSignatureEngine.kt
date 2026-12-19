@@ -53,7 +53,9 @@ internal class VoiceSignatureEngine(private val context: Context) : AutoCloseabl
 
     @Synchronized
     fun embedding(audio: FloatArray, admittedCommandDbfs: Double? = null): FloatArray? {
-        val pcm = VoiceSignatureAudio.trimmed(audio, admittedCommandDbfs) ?: return null
+        val pcm = VoiceSignatureAudio.trimmed(audio, admittedCommandDbfs)
+            ?: admittedCommandDbfs?.let { SoftWakeSignal.shortCommand(audio, it) }
+            ?: return null
         try {
             val model = extractor ?: SpeakerEmbeddingExtractor(
                 assetManager = context.applicationContext.assets,
