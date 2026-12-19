@@ -1,7 +1,7 @@
-name: M17.1 voice diagnostics
+name: M17.3 hands-free voice diagnostics
 on:
   push:
-    branches: [milestone-17.1-voice-diagnostics, milestone-17.1-ganesha-wake, milestone-17.1-openwakeword, milestone-17.1-headset-signal-diagnostic, milestone-17.2-personal-voice-signature]
+    branches: [milestone-17.1-voice-diagnostics, milestone-17.1-ganesha-wake, milestone-17.1-openwakeword, milestone-17.1-headset-signal-diagnostic, milestone-17.2-personal-voice-signature, milestone-17.3-hands-free]
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,11 +23,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RiderNotes-M17.1-Unit-Test-Results
+          name: RiderNotes-M17.3-Unit-Test-Results
           path: app/build/test-results/testDebugUnitTest/*.xml
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: RiderNotes-M17.1-Voice-Diagnostics
+          name: RiderNotes-M17.3-Voice-Diagnostics
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

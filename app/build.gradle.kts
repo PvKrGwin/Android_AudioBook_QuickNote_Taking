@@ -581,7 +581,7 @@ android {
         minSdk = 28
         targetSdk = 37
         versionCode = 5
-        versionName = "0.2.1-milestone17.2-personal-voice-preview22"
+        versionName = "0.2.1-milestone17.3-hands-free-preview1"
         ndk {
             abiFilters.addAll(supportedVoiceAbis)
         }
@@ -628,6 +628,7 @@ androidComponents.onVariants { variant ->
 
 dependencies {
     implementation("com.github.msnilsen:openwakeword-android:0.1.0")
+    implementation("com.google.mlkit:genai-speech-recognition:1.0.0-beta1")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.work.runtime)
