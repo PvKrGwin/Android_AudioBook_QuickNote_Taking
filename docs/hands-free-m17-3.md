@@ -19,6 +19,14 @@ In **Home → Hands-free listening → Show settings**, enable **Handle hands-fr
 * Standalone recording uses the same headset. Starting media during Bluetooth listening, saying Play successfully, a confirmed headset loss or a call ends hands-free. Taking the phone out while still listening returns to phone wake detection.
 * To check the result, look under **Show diagnostics** for **Last pocket check** after removal or **Last Bluetooth / pocket status** after stopping. Check for **Bluetooth mic verified**. A pending route or an unavailable playback reading is not a successful switch. Test once after a long pause and once with media playing. In the second test, wait through the announcement, pause playback using the headset and look for **Bluetooth mic verified**. Repeat while an away warning is active. Verify that only a new weak signal after removal can trigger another warning. Finally, restart playback while the Bluetooth mic is listening to check the normal exit.
 
+## Wake phrases during phone-speaker playback
+
+On Android 13 or later, **Lower phone speaker for wake phrases** is on by default in hands-free settings. During playback through the built-in loudspeaker, Rider Notes looks for speech rising clearly above the recent audio. A likely voice lowers media by one step on a 15-step phone for up to two seconds. Playback continues. A confirmed wake restores the level before the usual chime and command. If the words do not match, the timer restores the level automatically. More speech cannot extend the timer.
+
+The change affects the phone's media volume, including other apps using it. To protect manual adjustments, Rider Notes restores only if the same phone speaker is still selected, unmuted and at the reduced level. A route change, like connecting headphones during the dip, can leave the phone speaker one step lower. Fixed volume, a near-muted speaker and an unverified output skip the dip. The option is independent of echo reduction. No new voice is enrolled. A louder part of a recording can still sound like someone speaking nearby.
+
+Try a non-wake phrase while an audiobook is playing, then wait for normal volume and a short break before saying **Hey Notes**. Check **Show diagnostics** for the volume change. Repeat with the volume buttons during the dip to check that your adjustment wins.
+
 ## What changed
 
 * The live keyword detector keeps the original waveform. A separate bounded phone worker can check soft speech even on one microphone. Three of five 32 ms speech frames can schedule a check. They cannot accept a wake. Complete literal phrases have a second chance without enrollment. Untrained text aliases cannot use this path. Existing registered phrases still require their speaker checks.

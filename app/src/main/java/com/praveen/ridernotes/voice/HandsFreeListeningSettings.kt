@@ -223,6 +223,14 @@ internal fun HandsFreeListeningSettings(
                 }
                 Text("Phone-speaker AEC/noise suppression and adaptive residual-background rejection. Bluetooth and headphones bypass the speaker-only enhancement. The phone's native echo cancellation quality varies by device.",
                     style = MaterialTheme.typography.bodySmall)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ToggleChoice("Lower phone speaker for wake phrases", options.lowerSpeakerForWake) {
+                        options = options.copy(lowerSpeakerForWake = it)
+                        WakeListeningPreferences.write(context, options)
+                    }
+                    Text("When speech rises above playback, media volume dips slightly for up to 2 seconds. A wake phrase starts the usual command sequence. Your volume changes take priority.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 ToggleChoice("Experimental beamforming", options.beamforming) {
                     options = options.copy(beamforming = it)
                     WakeListeningPreferences.write(context, options)

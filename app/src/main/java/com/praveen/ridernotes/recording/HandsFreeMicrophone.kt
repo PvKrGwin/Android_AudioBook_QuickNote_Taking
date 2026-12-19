@@ -128,6 +128,10 @@ internal class HandsFreeMicrophone(
     /** Verified phone input and phone-speaker media evidence, refreshed off main. */
     @Volatile var speakerPlaybackActive: Boolean = false
         private set
+    // Independent of the echo filter setting. Only positive selected-route
+    // evidence can schedule a temporary speaker volume change.
+    @Volatile var selectedSpeakerPlaying: Boolean = false
+        private set
     // Set only after this capture observes matching routed PCM.
     @Volatile var signatureRoute: VoiceSignatureRoute? = null
         private set
@@ -282,6 +286,7 @@ internal class HandsFreeMicrophone(
                     android.util.Log.w("RiderHandsFree", "Array attempt ${attempt?.description} failed: $detail")
                 } finally {
                     speakerPlaybackActive = false
+                    selectedSpeakerPlaying = false
                     signatureRoute = null
                     synchronized(lock) { input = null }
                     recorder?.let { audio ->
@@ -456,6 +461,7 @@ internal class HandsFreeMicrophone(
         var preferred = initialInput
         var recheckAt = 0L
         var speakerMediaActive = false
+        var verifiedSpeakerMedia = false
         var lastRouteId: Int? = null
         val recovery = HandsFreeMicrophoneRecovery(ROUTE_TIMEOUT_MS, allowPhoneFallback = !preferBluetoothWake)
         while (!closing) {
@@ -510,8 +516,9 @@ internal class HandsFreeMicrophone(
                 val phoneSpeaker = outputs?.let { it.isNotEmpty() && it.all { device ->
                     device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                 } } ?: speakerFilters
-                speakerMediaActive = echoCancelled && phoneSpeaker &&
-                    runCatching { manager.isMusicActive }.getOrDefault(false)
+                val playing = phoneSpeaker && runCatching { manager.isMusicActive }.getOrDefault(false)
+                speakerMediaActive = echoCancelled && playing
+                verifiedSpeakerMedia = outputs != null && playing
                 recheckAt = now + ROUTE_RECHECK_MS
             }
             val route = hardwareRead(stereo) { audio.routedDevice }
@@ -558,6 +565,7 @@ internal class HandsFreeMicrophone(
             if (!matchesInput || route == null || count <= 0 || !routing.isCurrent(request)) {
                 if (!matchesInput) verifyAt = 0L
                 speakerPlaybackActive = false
+                if (!matchesInput || !verifiedSpeakerMedia) selectedSpeakerPlaying = false
                 signatureRoute = null
                 continue
             }
@@ -584,6 +592,7 @@ internal class HandsFreeMicrophone(
                 else -> null
             }
             speakerPlaybackActive = speakerMediaActive && route.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+            selectedSpeakerPlaying = verifiedSpeakerMedia && route.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
             if (route.id != lastRouteId) {
                 lastRouteId = route.id
                 onRoute((if (isBluetooth(route)) "Bluetooth mic: " + route.productName

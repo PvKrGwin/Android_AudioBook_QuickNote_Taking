@@ -19,7 +19,8 @@ internal object WakeListeningPreferences {
         val beamforming: Boolean = false,
         val googleCommands: Boolean = true,
         val savedWakesOnly: Boolean = false,
-        val pocketBluetoothMic: Boolean = true
+        val pocketBluetoothMic: Boolean = true,
+        val lowerSpeakerForWake: Boolean = true
     ) {
         val threshold: Float get() = if (highSensitivity) 0.15f else 0.25f
         val requiresEnrolledWake: Boolean get() = personalVoiceEnabled && savedWakesOnly
@@ -31,6 +32,7 @@ internal object WakeListeningPreferences {
     fun read(context: Context): Options = preferences(context).let {
         Options(
             echoCancelled = it.getBoolean("echo_cancelled", true),
+            lowerSpeakerForWake = it.getBoolean("lower_speaker_for_wake", true),
             highSensitivity = it.getBoolean("high_sensitivity", false),
             pauseForWeakBluetooth = it.getBoolean("pause_for_weak_bluetooth", false),
             // Retain the original key so an existing pocket preference survives the rename.
@@ -51,6 +53,7 @@ internal object WakeListeningPreferences {
     fun write(context: Context, options: Options) {
         preferences(context).edit()
             .putBoolean("echo_cancelled", options.echoCancelled)
+            .putBoolean("lower_speaker_for_wake", options.lowerSpeakerForWake)
             .putBoolean("high_sensitivity", options.highSensitivity)
             .putBoolean("pause_for_weak_bluetooth", options.pauseForWeakBluetooth)
             .putBoolean("pause_in_pocket", options.exitInPocket)

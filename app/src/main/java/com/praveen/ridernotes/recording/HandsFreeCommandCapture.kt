@@ -75,6 +75,9 @@ internal class HandsFreeCommandCapture(
     @Volatile private var localStatus = "Local command recognizer starting"
     @Volatile private var lastScribWords = "No fallback words decoded yet"
     private val manager = context.getSystemService(AudioManager::class.java)
+    private val speakerGate = if (wakeOptions.lowerSpeakerForWake && !preferBluetoothWake &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) SpeakerWakeGate() else null
+    private val speakerPlayback = speakerGate?.let { SpeakerWakePlayback(manager, main) }
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).build())
         .setOnAudioFocusChangeListener { }.build()
@@ -465,6 +468,7 @@ internal class HandsFreeCommandCapture(
 
     /** Main thread only: existing microphone preparation and required-cue admission. */
     private fun admitWake(phrase: String, measuredSpeakerFloor: Double?) {
+            speakerPlayback?.restore()
             // Do not feed the acknowledgement sound into command recognition.
             val generation = beginWindow(false, Long.MAX_VALUE, SystemClock.elapsedRealtime() + 20000L)
                 ?: return
@@ -536,6 +540,26 @@ internal class HandsFreeCommandCapture(
     private class SpeechBatch(val secondary: FloatArray?, val nativeGroup: String?,
                               var enhanced: WakeEnhancementWindow.Clip?)
 
+    /** Run only in the idle wake path. A speculative dip never opens a command
+     * window, resets the recognizer or grants a wake. Keep Binder calls off PCM. */
+    private fun checkSpeakerWake(samples: ShortArray, count: Int, activity: RecordingSpeechActivity,
+                                 now: Long, speakerRejected: Boolean) {
+        val gate = speakerGate ?: return
+        if (!microphone.selectedSpeakerPlaying || speakerRejected || ControlOwnership.snapshot.lease != null) {
+            gate.reset()
+            return
+        }
+        if (!gate.observe(samples, count, activity, now)) return
+        val epoch = microphoneRouteRevision
+        val generation = synchronized(windowLock) { windowGeneration }
+        postIfOpen {
+            if (SystemClock.elapsedRealtime() - now in 0L..250L && !resetRequested.get() &&
+                microphone.selectedSpeakerPlaying && idleCandidateCurrent(epoch, generation)) {
+                speakerPlayback?.lower()
+            }
+        }
+    }
+
     /** Voice activity is a scheduling hint, never evidence of identity or distance. */
     private fun observePersonalWakeSpeech(samples: ShortArray, count: Int, now: Long,
                                           other: ShortArray?, lag: Int, nativeGroup: String?,
@@ -575,6 +599,7 @@ internal class HandsFreeCommandCapture(
             return null
         }
         val activity = primarySpeech.classify(detector, samples, count)
+        checkSpeakerWake(samples, count, activity, now, speakerRejected)
         val enrolledGroup = nativeGroup?.takeIf { group ->
             VoiceSignatureLearnedCommands.savedWakeIds(personalVoice?.profile(route), group).isNotEmpty()
         }
@@ -782,7 +807,10 @@ internal class HandsFreeCommandCapture(
     private fun beginInlineBack(phrase: String) {
         val now = SystemClock.elapsedRealtime()
         val generation = beginWindow(true, now, now + 18000L) ?: return
-        postIfOpen { if (isCurrentWindow(generation)) cancelPersonalWakeProbe() }
+        postIfOpen {
+            speakerPlayback?.restore()
+            if (isCurrentWindow(generation)) cancelPersonalWakeProbe()
+        }
         if (!inlineBackAudio.begin()) {
             postIfOpen { finishCommand(generation, null) }
             return
@@ -850,6 +878,7 @@ internal class HandsFreeCommandCapture(
             }
             previous
         }
+        speakerPlayback?.restore()
         cancelWakeCueAudio()
         cancelPersonalWakeProbe()
         scribProbe?.close()
@@ -1020,6 +1049,7 @@ internal class HandsFreeCommandCapture(
                 }
             }
             postIfOpen {
+                speakerPlayback?.restore()
                 cancelPersonalWakeProbe()
                 // Audio from different routes must not be joined into one command.
                 if (interrupted != null && endWindow(releaseLease = false, expectedGeneration = interrupted.first)) {
@@ -1077,7 +1107,10 @@ internal class HandsFreeCommandCapture(
         paused.set(true)
         windowGeneration++
         audioPreparationGeneration++
-        main.post { cancelPersonalWakeProbe() }
+        main.post {
+            speakerPlayback?.restore()
+            cancelPersonalWakeProbe()
+        }
         true
     }
 
@@ -1248,9 +1281,11 @@ internal class HandsFreeCommandCapture(
             commandTurn.current()?.let { commandTurn.cancel(it.lease) }
             cancelTurnExpiry()
             if (Looper.myLooper() == Looper.getMainLooper()) {
+                speakerPlayback?.restore()
                 cancelWakeCueAudio()
                 cancelPersonalWakeProbe()
             } else main.post {
+                speakerPlayback?.restore()
                 cancelWakeCueAudio()
                 cancelPersonalWakeProbe()
             }
@@ -1270,6 +1305,7 @@ internal class HandsFreeCommandCapture(
             commandBoundary.reset()
             admittedCommandDbfs = null
             speakerNoiseFloor.reset()
+            speakerGate?.reset()
             commandLevelStatus = "Command level gate waiting · ${wakeOptions.minimumCommandDbfs} dBFS configured"
             inlineBackAudio.reset()
             enhancement?.discardQueued()
@@ -1398,6 +1434,7 @@ internal class HandsFreeCommandCapture(
         return "Last accepted wake · $lastWakePhrase$age\nLast wake cue · $wakeCueStatus\n" +
             (if (lastCommandCapture.isEmpty()) "" else "Post-cue capture · $lastCommandCapture\n") +
             (if (savedWakeStatus.isEmpty()) "" else "$savedWakeStatus\n") +
+            speakerPlayback?.detail?.takeIf { it.isNotEmpty() }?.let { "$it\n" }.orEmpty() +
             (if (enhancementStatus.isEmpty()) "" else "$enhancementStatus\n") +
             "$commandLevelStatus\n$wakeSpeechStatus\n$wakeCandidateWords\n$personalVoiceStatus\nLocal words: $localWords\n$localStatus\n$googleStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
     }

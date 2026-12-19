@@ -1,0 +1,100 @@
+package com.praveen.ridernotes.recording
+
+/** Reader-owned hint for a brief volume dip. Speech alone can be the audiobook.
+ * The existing wake detectors still decide whether to accept a phrase. */
+internal class SpeakerWakeGate {
+    private val history = LongArray(24)
+    private val sorted = LongArray(history.size)
+    private var next = 0
+    private var filled = 0
+    private var samplesInFrame = 0
+    private var energy = 0L
+    private var speech = 0
+    private var quiet = 0
+    private var elevated = 0
+    private var releaseLevel = 0L
+    private var breakFrames = 0
+    private var lastRead = -1L
+    private var triggeredAt = -1L
+
+    fun reset() {
+        next = 0
+        filled = 0
+        clearFrame()
+        elevated = 0
+        releaseLevel = 0L
+        breakFrames = 0
+        lastRead = -1L
+        // A brief loss of playback evidence must not buy another dip.
+    }
+
+    fun observe(samples: ShortArray, count: Int, activity: RecordingSpeechActivity, nowMs: Long): Boolean {
+        if (count !in 1..samples.size || activity == RecordingSpeechActivity.UNAVAILABLE || nowMs < 0L) {
+            reset()
+            return false
+        }
+        if (lastRead >= 0L && (nowMs < lastRead || nowMs - lastRead > 250L)) reset()
+        lastRead = nowMs
+        // Ignore the lower volume itself. It cannot provide a break or train a quieter baseline.
+        if (triggeredAt >= 0L && nowMs - triggeredAt < HOLD_MS) return false
+        var index = 0
+        while (index < count) {
+            val n = minOf(FRAME - samplesInFrame, count - index)
+            if (activity == RecordingSpeechActivity.SPEECH) speech += n
+            if (activity == RecordingSpeechActivity.NO_SPEECH) quiet += n
+            val end = index + n
+            while (index < end) {
+                val value = samples[index++].toLong()
+                energy += value * value
+            }
+            samplesInFrame += n
+            if (samplesInFrame == FRAME) {
+                val trigger = finishFrame(nowMs)
+                clearFrame()
+                if (trigger) return true
+            }
+        }
+        return false
+    }
+
+    private fun finishFrame(nowMs: Long): Boolean {
+        if (releaseLevel > 0L) {
+            // The book may still be talking. A return to its old level also ends the foreground turn.
+            breakFrames = if (quiet == FRAME || energy <= releaseLevel) breakFrames + 1 else 0
+            if (breakFrames >= 10) releaseLevel = 0L
+        }
+        if (filled == history.size && releaseLevel == 0L &&
+            (triggeredAt < 0L || nowMs - triggeredAt >= COOLDOWN_MS)) {
+            // Prior 768 ms, upper quartile. Short gaps between words should not look like silence.
+            history.copyInto(sorted)
+            sorted.sort()
+            val background = sorted[17]
+            val loud = energy >= MIN_ENERGY && energy >= 8L * background // +9 dB
+            elevated = if (loud && speech >= FRAME / 2) elevated + 1 else 0
+            if (elevated >= 2) {
+                triggeredAt = nowMs
+                reset()
+                releaseLevel = maxOf(MIN_ENERGY, 2L * background)
+                return true
+            }
+        }
+        history[next] = energy
+        next = (next + 1) % history.size
+        if (filled < history.size) filled++
+        return false
+    }
+
+    private fun clearFrame() {
+        energy = 0L
+        samplesInFrame = 0
+        speech = 0
+        quiet = 0
+    }
+
+    private companion object {
+        const val FRAME = 512 // 32 ms at 16 kHz
+        const val MIN_ENERGY = 130L * 130L * FRAME // about −48 dBFS
+        const val HOLD_MS = SpeakerWakeVolume.WINDOW_MS
+        const val COOLDOWN_MS = HOLD_MS + 2_000L
+    }
+}
