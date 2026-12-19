@@ -26,6 +26,7 @@ internal class HandsFreeMicrophone(
     private val onRoute: (String) -> Unit = {},
     private val echoCancelled: Boolean = true,
     private val preferBluetoothWake: Boolean = false,
+    private val pocketBluetoothAddress: String? = null,
     private val onStereoWake: ((ShortArray, ShortArray, Int, Int) -> Unit)? = null
 ) : AutoCloseable {
     private val lock = Any()
@@ -222,9 +223,12 @@ internal class HandsFreeMicrophone(
                     check(audio.state == AudioRecord.STATE_INITIALIZED) { "The microphone could not initialize." }
                     if (indexMask != null && audio.format.channelIndexMask != indexMask)
                         throw StereoUnavailable("Channel index request not honored")
-                    val initialInput = if (preferBluetoothWake) {
-                        preferBluetooth(manager, audio) ?: error(BLUETOOTH_WAKE_UNAVAILABLE)
-                    } else preferPhone(manager, audio, phoneMic)
+                    val initialInput = when {
+                        preferBluetoothWake && pocketBluetoothAddress != null ->
+                            openPocketMicrophone(manager, audio, pocketBluetoothAddress)
+                        preferBluetoothWake -> preferBluetooth(manager, audio) ?: error(BLUETOOTH_WAKE_UNAVAILABLE)
+                        else -> preferPhone(manager, audio, phoneMic)
+                    }
                     if (speakerFilters && attempt?.raw != true) {
                         echoCanceler = enableInputFilter(AcousticEchoCanceler::isAvailable) {
                             AcousticEchoCanceler.create(audio.audioSessionId)
@@ -354,6 +358,28 @@ internal class HandsFreeMicrophone(
         val device = checkNotNull(phoneMic) { "No built-in phone microphone is available." }
         check(audio.setPreferredDevice(device)) { "The phone microphone could not be selected." }
         return device
+    }
+
+    /**
+     * Reader startup only, outside lock. The selected headset was identified
+     * before closing the phone recorder. During SCO setup Android can temporarily
+     * report the phone for media, or expose the microphone only after the request.
+     */
+    private fun openPocketMicrophone(manager: AudioManager, audio: AudioRecord, address: String): AudioDeviceInfo {
+        if (closing) error("Pocket listening cancelled.")
+        val headset = PocketBluetoothInput.request(manager, address)
+        communicationRouteRequested = true
+        val deadline = SystemClock.elapsedRealtime() + ROUTE_TIMEOUT_MS
+        while (!closing) {
+            val mic = headset.input()
+            if (mic != null && runCatching { audio.setPreferredDevice(mic) }.getOrDefault(false)) {
+                // readMicrophone still has to verify the routed ID on both sides of a nonempty read.
+                return mic
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            SystemClock.sleep(50L)
+        }
+        error("No matching Bluetooth microphone became available within 3 seconds.")
     }
 
     private fun preferBluetooth(manager: AudioManager, audio: AudioRecord): AudioDeviceInfo? {
@@ -503,7 +529,7 @@ internal class HandsFreeMicrophone(
                 }
                 HandsFreeMicrophoneRoute.Action.FAIL -> {
                     if (stereo) throw StereoUnavailable("Stereo phone route unavailable")
-                    error(if (preferBluetoothWake) BLUETOOTH_WAKE_UNAVAILABLE
+                    error(if (preferBluetoothWake) "Bluetooth mic selected but no routed audio arrived within 3 seconds."
                         else "Hands-free phone microphone route unavailable.")
                 }
                 HandsFreeMicrophoneRoute.Action.WAIT -> Unit
@@ -593,6 +619,35 @@ internal class HandsFreeMicrophone(
         const val ALTERNATE_PROBE_MS = 400L
         const val ROUTE_RECHECK_MS = 500L
         const val BLUETOOTH_WAKE_UNAVAILABLE = "Bluetooth microphone unavailable for pocket listening. Start hands-free listening again."
+    }
+}
+
+/** An accepted communication request only authorizes discovery on the same headset.
+ * The owning recorder clears its request during normal cleanup, cancellation or failure. */
+internal class PocketBluetoothInput private constructor(
+    private val manager: AudioManager,
+    private val address: String,
+    private val type: Int
+) {
+    fun input(): AudioDeviceInfo? = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+        it.isSource && it.type == type && HandsFreeBluetoothRoutePolicy.normalizeAddress(it.address) == address
+    }
+
+    companion object {
+        fun request(manager: AudioManager, address: String): PocketBluetoothInput {
+            check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) { "Bluetooth pocket listening requires Android 12 or later." }
+            val outputs = manager.availableCommunicationDevices.filter {
+                (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) &&
+                    HandsFreeBluetoothRoutePolicy.normalizeAddress(it.address) == address
+            }
+            val inputs = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter {
+                it.isSource && HandsFreeBluetoothRoutePolicy.normalizeAddress(it.address) == address
+            }
+            val output = outputs.firstOrNull { port -> inputs.any { it.type == port.type } }
+                ?: outputs.firstOrNull() ?: error("The selected Bluetooth communication output disappeared.")
+            check(manager.setCommunicationDevice(output)) { "Android declined the Bluetooth microphone route." }
+            return PocketBluetoothInput(manager, address, output.type)
+        }
     }
 }
 

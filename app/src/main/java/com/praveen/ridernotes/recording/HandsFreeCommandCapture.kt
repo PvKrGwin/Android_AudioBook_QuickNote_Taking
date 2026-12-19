@@ -40,6 +40,7 @@ internal class HandsFreeCommandCapture(
     private val onWakeDetected: (String) -> Unit = {},
     private val onCommandDecoded: (String, String, Long, String) -> Unit = { _, _, _, _ -> },
     val preferBluetoothWake: Boolean = false,
+    val pocketBluetoothAddress: String? = null,
     startPaused: Boolean = false,
     private val onInternalAudioChanged: (Boolean) -> Unit = {}
 ) {
@@ -998,6 +999,7 @@ internal class HandsFreeCommandCapture(
         },
         echoCancelled = wakeOptions.echoCancelled,
         preferBluetoothWake = preferBluetoothWake,
+        pocketBluetoothAddress = pocketBluetoothAddress,
         onRoute = { label ->
             microphoneRouteRevision++
             microphoneLabel = label

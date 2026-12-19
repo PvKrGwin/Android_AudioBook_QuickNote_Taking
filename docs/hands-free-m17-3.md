@@ -9,6 +9,15 @@
 5. On Android 12 or later, **Google on-device command fallback** checks for the English (US) model. If the device offers a download, use **Download English (US) model** and keep Settings open while it runs. The local decoder and Scrib can work without it.
 6. Start listening again. Say **Hey Notes**, let the chime finish and then say **Pause**, **Play** or **Back twenty**. Commands spoken during the chime are intentionally excluded.
 
+## Pocket listening with Bluetooth
+
+In **Home → Hands-free listening → Show settings**, enable **Handle hands-free when the phone is in a pocket**. Leave **Use Bluetooth mic when media is paused or idle** on to listen through the selected headset. Turning off that second option ends listening on pocket entry. The master switch keeps its saved value and defaults to off.
+
+* With the screen off and the proximity sensor near, light must stay **below 2 lux for 2.5 seconds**. Exactly 2 lux does not qualify. Light above 4 lux, a far reading or screen on clears the pocket state after one second.
+* When you pause playback for 30 seconds before pocketing, confirmed quiet already counts. If the phone missed updates during sleep it checks again. Playback in progress at entry suspends the idle mic silently. After more than three seconds of confirmed quiet, the selected headset can take over without restarting hands-free. The original session deadline still applies.
+* Standalone recording uses the same headset. Starting media during Bluetooth listening, saying Play successfully, a confirmed headset loss or a call ends hands-free. Taking the phone out while still listening returns to phone wake detection.
+* To check the result, look under **Show diagnostics** for **Last pocket check** after removal or **Last Bluetooth / pocket status** after stopping. Check for **Bluetooth mic verified**. A pending route or an unavailable playback reading is not a successful switch. Test once after a long pause, once while playing and pausing in the pocket, and once with playback restarted while listening.
+
 ## What changed
 
 * The live keyword detector keeps the original waveform. A separate bounded phone worker can check soft speech even on one microphone. Three of five 32 ms speech frames can schedule a check. They cannot accept a wake. Complete literal phrases have a second chance without enrollment. Untrained text aliases cannot use this path. Existing registered phrases still require their speaker checks.

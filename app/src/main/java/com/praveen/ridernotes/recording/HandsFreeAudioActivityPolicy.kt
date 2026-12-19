@@ -14,8 +14,13 @@ internal object HandsFreeAudioHeadsetPolicy {
         val address: String? = null,
         val routeKnown: Boolean = false,
         val selectedAddress: String? = null,
-        val availableAddresses: Set<String> = emptySet()
-    )
+        val availableAddresses: Set<String> = emptySet(),
+        val communicationAddresses: Set<String> = emptySet()
+    ) {
+        // A selected communication output can start a request. Capture still
+        // requires a matching microphone and samples on its verified route.
+        val requestAddress: String? get() = address ?: selectedAddress?.takeIf { it in communicationAddresses }
+    }
 
     fun availableAddresses(
         inputs: List<Device>?,
@@ -46,13 +51,22 @@ internal object HandsFreeAudioHeadsetPolicy {
         availableCommunicationDevices: List<Device>?
     ): Selection {
         val available = availableAddresses(inputs, outputs, availableCommunicationDevices)
+        // Some headsets expose the input only after setCommunicationDevice.
+        // Never nominate one just because it is the only connected device.
+        val communicationAddresses = availableCommunicationDevices.orEmpty().mapNotNull { port ->
+            if (!port.known || !port.bluetooth || !port.communication) return@mapNotNull null
+            val address = HandsFreeBluetoothRoutePolicy.normalizeAddress(port.address) ?: return@mapNotNull null
+            address.takeIf { outputs.orEmpty().any { output ->
+                output.known && output.bluetooth &&
+                    HandsFreeBluetoothRoutePolicy.normalizeAddress(output.address) == address
+            } }
+        }.toSet()
         fun result(address: String? = null, routeKnown: Boolean = false, selectedAddress: String? = null) =
-            Selection(address, routeKnown, selectedAddress, available)
+            Selection(address, routeKnown, selectedAddress, available, communicationAddresses)
         // A selected SCO/LE communication route remains authoritative while
         // Android temporarily moves the media strategy back to the phone.
         val selected = if (communicationDevice?.bluetooth == true) {
-            if (!communicationDevice.communication) return result(
-                selectedAddress = HandsFreeBluetoothRoutePolicy.normalizeAddress(communicationDevice.address))
+            if (!communicationDevice.communication) return result()
             listOf(communicationDevice)
         } else mediaOutputs
         if (selected.isNullOrEmpty() || selected.any { !it.known }) return result()

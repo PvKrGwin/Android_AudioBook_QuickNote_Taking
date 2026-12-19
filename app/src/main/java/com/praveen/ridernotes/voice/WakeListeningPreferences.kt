@@ -18,7 +18,8 @@ internal object WakeListeningPreferences {
         val personalVoiceThreshold: Int = VOICE_SIGNATURE_DEFAULT_THRESHOLD,
         val beamforming: Boolean = false,
         val googleCommands: Boolean = true,
-        val savedWakesOnly: Boolean = false
+        val savedWakesOnly: Boolean = false,
+        val pocketBluetoothMic: Boolean = true
     ) {
         val threshold: Float get() = if (highSensitivity) 0.15f else 0.25f
         val requiresEnrolledWake: Boolean get() = personalVoiceEnabled && savedWakesOnly
@@ -34,6 +35,8 @@ internal object WakeListeningPreferences {
             pauseForWeakBluetooth = it.getBoolean("pause_for_weak_bluetooth", false),
             // Retain the original key so an existing pocket preference survives the rename.
             exitInPocket = it.getBoolean("pause_in_pocket", false),
+            // Existing opt-ins already used a headset. The master switch remains off by default.
+            pocketBluetoothMic = it.getBoolean("pocket_bluetooth_mic", true),
             minimumCommandDbfs = it.getInt("minimum_command_dbfs", DEFAULT_COMMAND_DBFS)
                 .coerceIn(MIN_COMMAND_DBFS, MAX_COMMAND_DBFS),
             beamforming = it.getBoolean("beamforming", false),
@@ -51,6 +54,7 @@ internal object WakeListeningPreferences {
             .putBoolean("high_sensitivity", options.highSensitivity)
             .putBoolean("pause_for_weak_bluetooth", options.pauseForWeakBluetooth)
             .putBoolean("pause_in_pocket", options.exitInPocket)
+            .putBoolean("pocket_bluetooth_mic", options.pocketBluetoothMic)
             .putInt("minimum_command_dbfs", options.minimumCommandDbfs.coerceIn(MIN_COMMAND_DBFS, MAX_COMMAND_DBFS))
             .putBoolean("beamforming", options.beamforming)
             .putBoolean("google_commands", options.googleCommands)

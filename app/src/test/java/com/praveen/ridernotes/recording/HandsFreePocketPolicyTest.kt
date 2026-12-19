@@ -65,16 +65,16 @@ class HandsFreePocketPolicyTest {
         assertNull(policy.evaluate(4_000L).nextCheckAtElapsedMs)
     }
 
-    @Test fun lightMustBeStrictlyBelowThreeToEnterAndStrictlyAboveFourToExit() {
+    @Test fun lightMustBeStrictlyBelowTwoToEnterAndStrictlyAboveFourToExit() {
         val policy = started()
         policy.proximity(0f, 5f, 100L, 100L)
-        assertNull(policy.light(3f, 100L, 100L).nextCheckAtElapsedMs)
+        assertNull(policy.light(2f, 100L, 100L).nextCheckAtElapsedMs)
         assertNull(policy.light(4f, 200L, 200L).nextCheckAtElapsedMs)
         assertFalse(policy.evaluate(300L).state.shouldSuspend)
-        assertEquals(2_800L, policy.light(2.99f, 300L, 300L).nextCheckAtElapsedMs)
+        assertEquals(2_800L, policy.light(1.99f, 300L, 300L).nextCheckAtElapsedMs)
         assertFalse(policy.evaluate(2_799L).state.shouldSuspend)
         assertTrue(policy.evaluate(2_800L).state.shouldSuspend)
-        assertNull(policy.light(3f, 2_900L, 2_900L).nextCheckAtElapsedMs)
+        assertNull(policy.light(2f, 2_900L, 2_900L).nextCheckAtElapsedMs)
         assertNull(policy.light(4f, 3_000L, 3_000L).nextCheckAtElapsedMs)
         assertTrue(policy.evaluate(3_000L).state.shouldSuspend)
         assertEquals(4_100L, policy.light(4.01f, 3_100L, 3_100L).nextCheckAtElapsedMs)
@@ -84,20 +84,20 @@ class HandsFreePocketPolicyTest {
     }
 
     @Test fun middleBandCancelsPendingEntryAndTheNextAttemptNeedsItsFullDelay() {
-        for (middleLux in listOf(3f, 3.5f, 4f)) {
+        for (middleLux in listOf(2f, 2.99f, 3f, 3.5f, 4f)) {
             val policy = started()
             policy.proximity(0f, 5f, 100L, 100L)
-            assertEquals(2_600L, policy.light(2.9f, 100L, 100L).nextCheckAtElapsedMs)
+            assertEquals(2_600L, policy.light(1.9f, 100L, 100L).nextCheckAtElapsedMs)
             assertNull(policy.light(middleLux, 2_000L, 2_000L).nextCheckAtElapsedMs)
             assertFalse(policy.evaluate(10_000L).state.shouldSuspend)
-            assertEquals(12_501L, policy.light(2.9f, 10_001L, 10_001L).nextCheckAtElapsedMs)
+            assertEquals(12_501L, policy.light(1.9f, 10_001L, 10_001L).nextCheckAtElapsedMs)
             assertFalse(policy.evaluate(12_500L).state.shouldSuspend)
             assertTrue(policy.evaluate(12_501L).state.shouldSuspend)
         }
     }
 
     @Test fun middleBandCancelsPendingExitAndTheNextAttemptNeedsItsFullDelay() {
-        for (middleLux in listOf(3f, 3.5f, 4f)) {
+        for (middleLux in listOf(2f, 2.99f, 3f, 3.5f, 4f)) {
             val policy = pocketed()
             assertEquals(4_000L, policy.light(4.1f, 3_000L, 3_000L).nextCheckAtElapsedMs)
             assertNull(policy.light(middleLux, 3_500L, 3_500L).nextCheckAtElapsedMs)

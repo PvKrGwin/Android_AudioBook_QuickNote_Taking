@@ -1,5 +1,8 @@
 package com.praveen.ridernotes.recording
 
+import android.media.session.MediaController
+import android.media.session.PlaybackState
+import com.praveen.ridernotes.media.MediaControlGateway
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -24,6 +27,33 @@ class HandsFreeAudioActivityPolicyTest {
         outputs: List<HandsFreeAudioHeadsetPolicy.Device>? = listOf(media, sco),
         available: List<HandsFreeAudioHeadsetPolicy.Device>? = listOf(sco)
     ) = HandsFreeAudioHeadsetPolicy.select(selected, communication, true, inputs, outputs, available)
+
+    @Test fun aPausedConnectingOrRemoteSessionIsNotLocalPlayback() {
+        val local = MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL
+        val remote = MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE
+        for (state in listOf(PlaybackState.STATE_PAUSED, PlaybackState.STATE_STOPPED, PlaybackState.STATE_NONE,
+            PlaybackState.STATE_CONNECTING, PlaybackState.STATE_BUFFERING, null)) {
+            assertFalse(MediaControlGateway.isLocalPlayback(state, local))
+        }
+        assertFalse(MediaControlGateway.isLocalPlayback(PlaybackState.STATE_PLAYING, remote))
+        assertTrue(MediaControlGateway.isLocalPlayback(PlaybackState.STATE_PLAYING, local))
+        // A paused session cannot obscure a different app playing without a session.
+        assertEquals(true, playback(listOf(HandsFreePlaybackKind.MEDIA), session = false).mediaActive)
+        assertEquals(true, playback(emptyList(), music = true, session = false).mediaActive)
+    }
+
+    @Test fun lateScoInputAllowsOnlyTheSelectedHeadsetToBeRequested() {
+        val pending = select(inputs = emptyList())
+        assertNull(pending.address)
+        assertEquals(address, pending.requestAddress)
+        assertEquals(address, select(inputs = listOf(sco)).address)
+        assertNull(select(inputs = emptyList(), available = emptyList()).requestAddress)
+        assertNull(select(selected = listOf(phone), inputs = emptyList()).requestAddress)
+        assertNull(select(selected = null, inputs = emptyList()).requestAddress)
+        assertNull(select(selected = listOf(media, phone), inputs = emptyList()).requestAddress)
+        assertNull(select(selected = listOf(media.copy(address = otherAddress)), inputs = emptyList()).requestAddress)
+        assertNull(select(selected = listOf(media.copy(address = "")), inputs = emptyList()).requestAddress)
+    }
 
     @Test fun selectedMediaNeedsItsOwnMatchingCommunicationInputAndOutput() {
         assertEquals(address, select().address)

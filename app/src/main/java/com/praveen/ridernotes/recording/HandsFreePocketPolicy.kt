@@ -167,7 +167,7 @@ internal class HandsFreePocketPolicy {
     companion object {
         const val ENTER_DELAY_MS = 2_500L
         const val EXIT_DELAY_MS = 1_000L
-        const val DARK_LUX = 3f
+        const val DARK_LUX = 2f
         const val BRIGHT_LUX = 4f
         private const val NEAR_DISTANCE_CM = 5f
     }

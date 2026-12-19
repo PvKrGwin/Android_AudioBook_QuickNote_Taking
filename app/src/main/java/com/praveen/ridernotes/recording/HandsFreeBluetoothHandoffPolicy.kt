@@ -42,7 +42,8 @@ internal class HandsFreeBluetoothHandoffPolicy {
 
     /**
      * availableBluetoothAddresses must contain only known addresses with a present,
-     * compatible Bluetooth microphone/communication-output pair, not merely outputs.
+     * Bluetooth communication output. Input discovery can lag during a switch.
+     * This grace never confers microphone readiness, which requires routed audio.
      * null selectedBluetoothRouteAddress means a route gap; a non-null unknown or
      * different Bluetooth address cannot stand in for the nominated headset.
      */

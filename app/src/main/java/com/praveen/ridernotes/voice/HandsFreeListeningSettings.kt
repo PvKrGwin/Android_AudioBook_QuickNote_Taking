@@ -205,10 +205,18 @@ internal fun HandsFreeListeningSettings(
                     options = options.copy(exitInPocket = enabled)
                     WakeListeningPreferences.write(context, options)
                 }
-                Text("Pocket detection requires screen off, proximity near and light below ${HandsFreePocketPolicy.DARK_LUX.toInt()} lux for 2.5 seconds. Light above ${HandsFreePocketPolicy.BRIGHT_LUX.toInt()} lux, proximity far or screen on clears it after 1 second. Between ${HandsFreePocketPolicy.DARK_LUX.toInt()} and ${HandsFreePocketPolicy.BRIGHT_LUX.toInt()} lux, the confirmed state is held. Current sensor readings appear under Show diagnostics while listening.",
+                Text("Enter after 2.5 seconds with the screen off, proximity near and light below ${HandsFreePocketPolicy.DARK_LUX.toInt()} lux. Exit after 1 second with the screen on, proximity far or light above ${HandsFreePocketPolicy.BRIGHT_LUX.toInt()} lux.",
                     style = MaterialTheme.typography.bodySmall)
-                Text("Screen off: a usable Bluetooth headset and more than 3 seconds without media allow standalone notes through the headset mic. Otherwise, pocket detection ends listening.",
-                    style = MaterialTheme.typography.bodySmall)
+                if (options.exitInPocket) {
+                    ToggleChoice("Use Bluetooth mic when media is paused or idle", options.pocketBluetoothMic) { enabled ->
+                        options = options.copy(pocketBluetoothMic = enabled)
+                        WakeListeningPreferences.write(context, options)
+                    }
+                    Text(if (options.pocketBluetoothMic)
+                        "With a headset selected, listening waits for 3 seconds of quiet. The headset mic then listens for wake phrases and standalone notes. Starting media during Bluetooth listening ends hands-free. Without a headset, pocket mode ends hands-free."
+                        else "Entering a pocket ends hands-free, even with a headset.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 ToggleChoice("Noise and echo reduction (phone speaker)", options.echoCancelled) {
                     options = options.copy(echoCancelled = it)
                     WakeListeningPreferences.write(context, options)

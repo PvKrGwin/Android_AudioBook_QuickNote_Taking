@@ -184,6 +184,19 @@ object MediaControlGateway {
         var scheduled: Runnable? = null
     }
 
+    /** Read-only. A controllable player can be paused, buffering, connecting or casting. */
+    internal fun hasPlayingLocalSession(context: Context): Boolean? = runCatching {
+        val manager = context.getSystemService(MediaSessionManager::class.java)
+        val listener = ComponentName(context, RiderNotificationListenerService::class.java)
+        manager.getActiveSessions(listener).any { controller ->
+            isMediaApp(context, controller.packageName) &&
+                isLocalPlayback(controller.playbackState?.state, controller.playbackInfo?.playbackType)
+        }
+    }.getOrNull()
+
+    internal fun isLocalPlayback(state: Int?, type: Int?): Boolean =
+        state == PlaybackState.STATE_PLAYING && type == MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL
+
     internal fun snapshotVoiceCommandMedia(context: Context): VoiceCommandMedia? = runCatching {
         findControllers(context)
             .filter { isMediaApp(context, it.packageName) && isPlayingState(it.playbackState) }

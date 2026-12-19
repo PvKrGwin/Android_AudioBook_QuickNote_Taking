@@ -28,7 +28,9 @@ internal class HandsFreeAudioActivityMonitor(
         val quietForBluetooth: Boolean = false,
         val callActive: Boolean? = null,
         val availableBluetoothAddresses: Set<String> = emptySet(),
-        val selectedBluetoothRouteAddress: String? = null
+        val selectedBluetoothRouteAddress: String? = null,
+        val mediaDetail: String = "Checking media",
+        val headsetDetail: String = "Checking Bluetooth"
     )
 
     private val appContext = context.applicationContext
@@ -183,29 +185,45 @@ internal class HandsFreeAudioActivityMonitor(
             mode == false && gatewayCall == false -> false
             else -> null
         }
+        val music = if (observePocketAudio) runCatching { audio?.isMusicActive }.getOrNull() else null
+        val session = if (observePocketAudio) MediaControlGateway.hasPlayingLocalSession(appContext) else null
         val activity = HandsFreeAudioPlaybackPolicy.observe(
-            musicActive = if (observePocketAudio) runCatching { audio?.isMusicActive }.getOrNull() else null,
+            musicActive = music,
             playback = playback,
-            // Notification access is optional. Only a positive external media
-            // session is evidence; absence or an access failure cannot prove quiet.
-            externalMediaSession = observePocketAudio && MediaControlGateway.snapshotVoiceCommandMedia(appContext) != null,
+            externalMediaSession = session == true,
             callModeOrNotification = call,
             internalCueCount = own.cueCount,
             internalMusicTone = own.musicTone
         )
         val headset = if (observePocketAudio) selectedHeadset() else HandsFreeAudioHeadsetPolicy.Selection()
         val since = if (observePocketAudio) quiet.observe(activity.mediaActive, now) else null
-        val ready = since != null && now - since > HandsFreeMediaQuietPeriod.QUIET_MS &&
-            headset.address != null && activity.callActive == false
+        val quietElapsed = since != null && now - since > HandsFreeMediaQuietPeriod.QUIET_MS
+        val ready = quietElapsed && headset.requestAddress != null && activity.callActive == false
+        val mediaStatus = when {
+            activity.mediaActive == true -> "Playing"
+            activity.mediaActive == null -> "Playback unverified"
+            quietElapsed -> "Paused or idle >3 s"
+            else -> "Waiting for 3 s of quiet"
+        }
         val next = State(
-            selectedBluetoothAddress = headset.address,
+            selectedBluetoothAddress = headset.requestAddress,
             bluetoothRouteKnown = headset.routeKnown,
             mediaActive = activity.mediaActive.takeIf { observePocketAudio },
             mediaQuietSinceMs = since,
             quietForBluetooth = ready,
             callActive = activity.callActive,
-            availableBluetoothAddresses = headset.availableAddresses,
-            selectedBluetoothRouteAddress = headset.selectedAddress
+            availableBluetoothAddresses = headset.communicationAddresses,
+            selectedBluetoothRouteAddress = headset.selectedAddress,
+            mediaDetail = if (!observePocketAudio) "" else
+                "$mediaStatus · music ${music ?: "?"} · playing session ${session ?: "?"} · " +
+                    "players ${playback?.joinToString()?.ifEmpty { "none" } ?: "?"} · app cue ${own.cueCount > 0 || own.musicTone}",
+            headsetDetail = when {
+                headset.address != null -> "Bluetooth mic and output available"
+                headset.requestAddress != null -> "Bluetooth output selected · waiting for mic"
+                headset.selectedAddress != null -> "Selected headset lacks a matching communication output"
+                headset.routeKnown -> "Bluetooth audio not selected"
+                else -> "Bluetooth route unverified"
+            }
         )
         if (next != state) {
             state = next
@@ -239,7 +257,13 @@ internal class HandsFreeAudioActivityMonitor(
         val available = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) runCatching {
             audio?.availableCommunicationDevices?.map(::device)
         }.getOrNull() else null
-        return HandsFreeAudioHeadsetPolicy.select(media, communication, communicationKnown, inputs, outputs, available)
+        val selected = HandsFreeAudioHeadsetPolicy.select(media, communication, communicationKnown, inputs, outputs, available)
+        // No communication outputs on a successful query proves there is no
+        // usable headset, even on an OS without a selected media route API.
+        val absent = available?.none { it.bluetooth && it.communication } == true &&
+            outputs?.none { it.bluetooth } == true
+        return if (absent || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) selected.copy(routeKnown = true)
+            else selected
     }
 
     private fun device(info: AudioDeviceInfo): HandsFreeAudioHeadsetPolicy.Device {
