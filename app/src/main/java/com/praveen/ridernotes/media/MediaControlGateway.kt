@@ -1133,6 +1133,20 @@ object MediaControlGateway {
         resumeHandler.postDelayed(waitForPause, HANDS_FREE_LATE_PAUSE_POLL_MS)
     }
 
+    /** A null observation means the original item still needs to settle.
+     * A stale token, changed item or competing playback is a terminal result. */
+    internal fun confirmedHandsFreePause(
+        context: Context, hold: HandsFreeMediaHold, lease: ControlLease
+    ): VoicePlaybackResult? {
+        if (!ControlOwnership.allows(lease.owner, ControlAction.PLAYBACK, lease)) return playbackOwnershipFailure()
+        var paused = false
+        val result = withVoicePlayback(context, hold.target, rejectCompetingPlayback = true) { controller, state, _ ->
+            paused = state.state == PlaybackState.STATE_PAUSED
+            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Paused ${appLabel(context, controller.packageName)}")
+        }
+        return result.takeIf { it.status != VoicePlaybackStatus.SUCCESS || paused }
+    }
+
     internal fun completeHandsFreePause(context: Context, hold: HandsFreeMediaHold): VoicePlaybackResult {
         val target = when (val selected = hold.target) {
             is VoicePlaybackTarget.Available -> selected
@@ -1147,7 +1161,26 @@ object MediaControlGateway {
                 else VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Paused $label")
             }
         }
-        return setPlaying(context, target.copy(wasPlaying = true), playing = false)
+        // A delayed focus gain can restart the same audiobook. Never use
+        // a second toggle after a previously dispatched pause.
+        return withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, state, selected ->
+            val label = appLabel(context, controller.packageName)
+            if (state.state == PlaybackState.STATE_PAUSED) {
+                cancelPendingVoiceResume(selected.media)
+                return@withVoicePlayback VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "Paused $label")
+            }
+            val status = when {
+                state.actions and PlaybackState.ACTION_PAUSE != 0L -> {
+                    controller.transportControls.pause()
+                    VoicePlaybackStatus.SUCCESS
+                }
+                !hold.pauseRequested && state.state == PlaybackState.STATE_PLAYING ->
+                    sendVoicePlaybackCommand(controller, state, playing = false)
+                else -> VoicePlaybackStatus.UNSUPPORTED
+            }
+            if (status == VoicePlaybackStatus.SUCCESS) cancelPendingVoiceResume(selected.media)
+            voicePlaybackCommandResult(status, label, playing = false)
+        }
     }
 
     internal fun handsFreePlayFailure(

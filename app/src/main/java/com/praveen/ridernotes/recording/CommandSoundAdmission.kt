@@ -160,6 +160,12 @@ internal class CommandSpeechBoundary {
     val quietSamples: Int get() = maxOf(ordinaryQuiet, weakerSound - 3_200)
     val endedOverBackground: Boolean get() = ordinaryQuiet < 8_000 && weakerSound >= 11_200
 
+    // A standalone Stop has no trailing duration argument. It can ask for
+    // final decoding after a genuine break, never issue a command by itself.
+    fun stopReady(partial: String?, amountOnly: Boolean): Boolean =
+        !amountOnly && speechSupported && partial?.trim().equals("stop", ignoreCase = true) &&
+            (ordinaryQuiet >= 6_144 || weakerSound >= 9_216)
+
     fun observe(pcm: ShortArray, size: Int, limits: CommandSoundLevels, classify: (ShortArray) -> Float?): Long? {
         require(size in 0..pcm.size)
         if (start == null && levels != limits) {

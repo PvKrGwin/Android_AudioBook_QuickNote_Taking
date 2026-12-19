@@ -118,6 +118,33 @@ class CommandSpeechBoundaryTest {
         assertFalse(gate.endedOverBackground)
     }
 
+    @Test fun onlyStandaloneStopMayAskForAnEarlierFinalDecodeAfterARealBreak() {
+        repeat(15) { frame(800, .92f) }
+        assertFalse(gate.stopReady("STOP", false))
+        repeat(11) { frame(50, .05f) }
+        assertFalse(gate.stopReady("STOP", false))
+        frame(50, .05f)
+        assertTrue(gate.stopReady(" STOP ", false))
+        assertFalse(gate.stopReady("STOP", true))
+        for (text in listOf(null, "Stop now", "don't stop", "Top", "Back", "Stop recording"))
+            assertFalse(gate.stopReady(text, false))
+        frame(800, .93f)
+        assertFalse(gate.stopReady("STOP", false))
+    }
+
+    @Test fun backgroundTalkNeedsALongerDropAndSteadySpeechCannotTriggerStop() {
+        repeat(20) { frame(800, .92f) }
+        repeat(17) { frame(65, .88f) }
+        assertFalse(gate.stopReady("stop", false))
+        frame(65, .88f)
+        assertTrue(gate.stopReady("stop", false))
+        gate.reset()
+        repeat(30) { frame(59, null) }
+        repeat(8) { frame(780, null) }
+        repeat(15) { frame(59, null) }
+        assertFalse(gate.stopReady("stop", false))
+    }
+
     @Test fun aSoftOnsetCannotPinTheEndpointBelowTheRoomForTheWholeCommand() {
         repeat(3) { frame(65, .88f) }
         repeat(4) { frame(1050, .91f) }

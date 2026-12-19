@@ -37,7 +37,7 @@ internal object HandsFreeSession {
 
         fun newWake(words: String): State = copy(
             lastWakePhrase = words.trim(), lastCommand = null, lastCommandEngine = null,
-            lastCommandDecodeMs = null, lastCommandDecision = null
+            lastCommandDecodeMs = null, lastCommandDecision = null, lastMediaCommandDiagnostic = null
         )
 
         fun ended(message: String?): State = copy(

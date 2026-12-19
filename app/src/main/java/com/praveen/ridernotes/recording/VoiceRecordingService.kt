@@ -1062,26 +1062,44 @@ class VoiceRecordingService : Service() {
             VoiceCommand.Stop, VoiceCommand.Pause, VoiceCommand.Play,
             VoiceCommand.VolumeUp, VoiceCommand.VolumeDown, is VoiceCommand.Rewind -> {
                 if (!ControlOwnership.promote(lease, ControlOperation.PLAYBACK)) {
+                    HandsFreeSession.recordMediaCommandDiagnostic("$command · Not applied · control changed")
                     finishHandsFreeCommand(lease)
                     return
                 }
                 ControlOwnership.markActive(lease)
                 val playAndExit = fromPocketBluetooth && command == VoiceCommand.Play
                 val commandTarget = when (command) {
+                    // The cue can make an audiobook pause on focus loss. Retain the
+                    // exact session and item that were playing before that cue.
+                    VoiceCommand.Stop, VoiceCommand.Pause ->
+                        (handsFreeCapture?.playbackTargetFor(lease) as? MediaControlGateway.VoicePlaybackTarget.Available)
+                            ?.takeIf { it.wasPlaying }
                     is VoiceCommand.Rewind -> handsFreeCapture?.playbackTargetFor(lease)
                     VoiceCommand.VolumeUp, VoiceCommand.VolumeDown -> handsFreeCapture?.volumeTargetFor(lease)
                     else -> null
                 }
+                val pause = command == VoiceCommand.Stop || command == VoiceCommand.Pause
+                val action = if (command == VoiceCommand.Stop) "Stop → Pause" else command.toString()
+                HandsFreeSession.recordMediaCommandDiagnostic("$action · Waiting for command mic release")
                 val perform = {
                   try {
+                    HandsFreeSession.recordMediaCommandDiagnostic("$action · Checking player")
                     handsFreePlayback.perform(if (command == VoiceCommand.Stop) VoiceCommand.Pause else command, lease, commandTarget) { result ->
                         if (handsFreeCommandLease == lease && ControlOwnership.isCurrent(lease)) {
+                            val outcome = when {
+                                result.status != MediaControlGateway.VoicePlaybackStatus.SUCCESS -> "Not confirmed"
+                                pause -> "Pause confirmed by player"
+                                else -> "Completed"
+                            }
+                            HandsFreeSession.recordMediaCommandDiagnostic("$action · $outcome · ${result.message}" +
+                                result.diagnostic?.let { "\n$it" }.orEmpty())
                             HandsFreeSession.updateMessage(result.message)
                             finishPocketPlayIfNeeded(lease, playAndExit, result)
                         }
                         finishHandsFreeCommand(lease)
                     }
-                  } catch (_: RuntimeException) {
+                  } catch (failure: RuntimeException) {
+                    HandsFreeSession.recordMediaCommandDiagnostic("$action · Failed · ${failure.javaClass.simpleName}")
                     handsFreePlayback.cancel()
                     if (handsFreePocketPlayExitLease == lease) {
                         handsFreePocketPlayExitLease = null

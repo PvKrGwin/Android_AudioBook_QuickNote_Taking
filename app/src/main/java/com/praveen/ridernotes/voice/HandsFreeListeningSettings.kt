@@ -563,7 +563,7 @@ private fun HandsFreeCommandList(contentColor: Color = MaterialTheme.colorScheme
 @Composable
 private fun HandsFreeRecognitionSummary(state: HandsFreeSession.State) {
     Text("Last wake words: " + (state.lastWakePhrase ?: "None detected"))
-    Text("Last command words: " + (state.lastCommand ?: "None decoded"))
+    Text("Last final command text · " + (state.lastCommand ?: "None decoded"))
     state.lastCommandDecision?.let { Text("Command decision · $it") }
     state.lastCommandEngine?.let { Text("Command engine: $it") }
     state.lastCommandDecodeMs?.let { Text("Final decode after speech capture: $it ms") }
@@ -573,7 +573,7 @@ private fun HandsFreeRecognitionSummary(state: HandsFreeSession.State) {
 @Composable
 private fun HandsFreeMediaCommandDiagnostic(state: HandsFreeSession.State) {
     state.lastMediaCommandDiagnostic?.let {
-        Text("Last media command", fontWeight = FontWeight.SemiBold)
+        Text("Player action", fontWeight = FontWeight.SemiBold)
         Text(it, style = MaterialTheme.typography.bodySmall)
     }
 }

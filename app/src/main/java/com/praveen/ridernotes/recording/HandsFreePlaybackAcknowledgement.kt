@@ -216,7 +216,7 @@ internal class HandsFreePlaybackAcknowledgement(
         activeLease = lease
         // The recording already paused its linked item. An explicit Pause/Back/
         // Play supersedes automatic restoration even if its cue is interrupted.
-        restoreInterruptedHold = !afterRecording
+        restoreInterruptedHold = !afterRecording && !keepPaused
         val hold = if (target == null) {
             MediaControlGateway.holdHandsFreeMedia(context, keepPaused)
         } else {
@@ -248,8 +248,11 @@ internal class HandsFreePlaybackAcknowledgement(
         } else if (!hold.pauseAcknowledgable) {
             reportFailure(hold, VoicePlaybackResult(VoicePlaybackStatus.NO_MEDIA, "No media playing"), onFinished)
         } else {
-            runAfterCue(hold, R.raw.cue_hands_free_pausing, restore = false, onFinished) {
-                MediaControlGateway.completeHandsFreePause(context, hold)
+            playCue(hold, R.raw.cue_hands_free_pausing) { played ->
+                if (!owns(hold)) return@playCue
+                if (!played) onFeedback("Voice acknowledgement unavailable · checking pause")
+                releaseFocus()
+                awaitPauseAfterFocus(hold, onFinished)
             }
         }
     }
@@ -381,29 +384,48 @@ internal class HandsFreePlaybackAcknowledgement(
         check.run()
     }
 
-    private fun runAfterCue(
+    private fun awaitPauseAfterFocus(
         hold: HandsFreeMediaHold,
-        @RawRes cue: Int,
-        restore: Boolean,
-        onFinished: (VoicePlaybackResult) -> Unit,
-        operation: () -> VoicePlaybackResult
+        onFinished: (VoicePlaybackResult) -> Unit
     ) {
-        playCue(hold, cue) { played ->
-                if (!owns(hold)) return@playCue
-                if (!played) onFeedback("Voice acknowledgement unavailable; applying command")
-                releaseFocus()
+        val lease = activeLease ?: return
+        val confirmation = PlaybackPauseConfirmation(SystemClock.elapsedRealtime())
+        val check = object : Runnable {
+            override fun run() {
+                if (!owns(hold)) return
                 if (CallControlGateway.hasOngoingCall(context) || HandsFreeSession.batteryTooLow(context)) {
                     val result = VoicePlaybackResult(VoicePlaybackStatus.FAILED, "Hands-free command interrupted.")
-                    finish(hold, restore = true) { onFinished(result) }
-                    return@playCue
+                    finish(hold, restore = false) { onFinished(result) }
+                    return
                 }
-                val result = runCatching { operation() }.getOrElse {
-                    VoicePlaybackResult(VoicePlaybackStatus.FAILED, "The media command could not finish.")
+                val observed = MediaControlGateway.confirmedHandsFreePause(context, hold, lease)
+                if (observed != null && observed.status != VoicePlaybackStatus.SUCCESS) {
+                    reportFailure(hold, observed, onFinished)
+                    return
                 }
-                if (result.status == VoicePlaybackStatus.SUCCESS) {
-                    finish(hold, restore) { onFinished(result) }
-                } else reportFailure(hold, result, onFinished)
+                when (confirmation.observe(observed != null, SystemClock.elapsedRealtime())) {
+                    PlaybackPauseConfirmation.Step.CONFIRMED -> {
+                        finish(hold, restore = false) { onFinished(checkNotNull(observed)) }
+                        return
+                    }
+                    PlaybackPauseConfirmation.Step.TIMED_OUT -> {
+                        reportFailure(hold, VoicePlaybackResult(VoicePlaybackStatus.FAILED,
+                            "The player did not stay paused after the cue."), onFinished)
+                        return
+                    }
+                    PlaybackPauseConfirmation.Step.PAUSE_AGAIN -> {
+                        val retry = MediaControlGateway.completeHandsFreePause(context, hold)
+                        if (retry.status != VoicePlaybackStatus.SUCCESS) {
+                            reportFailure(hold, retry, onFinished)
+                            return
+                        }
+                    }
+                    PlaybackPauseConfirmation.Step.WAIT -> Unit
+                }
+                handler.postDelayed(this, PAUSE_CHECK_MS)
+            }
         }
+        check.run()
     }
 
     private fun reportFailure(

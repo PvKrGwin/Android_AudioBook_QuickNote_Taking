@@ -30,20 +30,55 @@ internal class HandsFreeMicrophone(
 ) : AutoCloseable {
     private val lock = Any()
     private class StereoUnavailable(message: String) : Exception(message)
-    private var stereoFallback: String? = null // Reader-owned, once per capture.
+    private var arrayRoutes: WakeArrayRoutes? = null // Reader-owned, once per capture.
 
-    private fun wantsStereo(request: HandsFreeMicrophoneRoute.Request?) =
-        onStereoWake != null && !preferBluetoothWake && stereoFallback == null && request?.commandInput == false
+    @SuppressLint("MissingPermission")
+    private fun discoverArray(manager: AudioManager, inputs: List<AudioDeviceInfo>): WakeArrayRoutes {
+        val microphones = runCatching {
+            manager.microphones.filter { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+        }.getOrNull()
+        val positioned = runCatching {
+            microphones?.count { mic ->
+                val p = mic.position
+                p != MicrophoneInfo.POSITION_UNKNOWN && p.x.isFinite() && p.y.isFinite() && p.z.isFinite()
+            }
+        }.getOrNull()
+        val ports = inputs.map { device ->
+            WakeArrayRoutes.Port(
+                runCatching { device.channelCounts.toList() }.getOrDefault(emptyList()),
+                runCatching { device.sampleRates.toList() }.getOrDefault(emptyList()),
+                runCatching { device.channelIndexMasks.toList() }.getOrDefault(emptyList())
+            )
+        }
+        val raw = runCatching {
+            manager.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED)
+                .equals("true", ignoreCase = true)
+        }.getOrDefault(false)
+        return WakeArrayRoutes(ports, raw, microphones?.size, positioned)
+    }
+
+    private fun arrayAttempt(request: HandsFreeMicrophoneRoute.Request?, filters: Boolean,
+                             manager: AudioManager): WakeArrayRoutes.Attempt? {
+        val routes = arrayRoutes ?: return null
+        if (request?.commandInput != false || preferBluetoothWake) return null
+        val protectSpeaker = filters && runCatching { manager.isMusicActive }.getOrDefault(true)
+        return routes.next(idlePhone = true, needsFilters = protectSpeaker)
+    }
 
     private inline fun <T> hardwareRead(stereo: Boolean, block: () -> T): T = try {
         block()
     } catch (error: Exception) {
         if (!stereo) throw error
-        throw StereoUnavailable(error.message ?: error.javaClass.simpleName)
+        if (error is StereoUnavailable) throw error
+        throw StereoUnavailable("Audio input unavailable (${error.javaClass.simpleName})")
     }
 
     private fun verifyArray(audio: AudioRecord): WakeArrayInput.PairInfo = hardwareRead(true) {
-        check(audio.sampleRate == SAMPLE_RATE) { "Unexpected stereo sample rate" }
+        if (audio.sampleRate != SAMPLE_RATE || audio.channelCount != 2 ||
+            audio.audioFormat != AudioFormat.ENCODING_PCM_16BIT)
+            throw StereoUnavailable("Unexpected stereo format")
+        val deviceFormat = deviceFormat(audio)
+        if (deviceFormat?.channelCount == 1) throw StereoUnavailable("Device reports mono capture")
         val mappings = audio.activeMicrophones.flatMap { mic ->
             val position = mic.position.takeUnless { it == MicrophoneInfo.POSITION_UNKNOWN }?.let {
                 WakeArrayInput.Position(it.x.toDouble(), it.y.toDouble(), it.z.toDouble())
@@ -57,7 +92,26 @@ internal class HandsFreeMicrophone(
                     mic.id.takeIf { it > 0 })
             }
         }
-        WakeArrayInput.checkPair(audio.channelCount, mappings)
+        try {
+            WakeArrayInput.checkPair(audio.channelCount, mappings)
+        } catch (error: IllegalArgumentException) {
+            throw StereoUnavailable(error.message ?: "Direct microphone pair unavailable")
+        }
+    }
+
+    private fun deviceFormat(audio: AudioRecord): AudioFormat? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            runCatching { audio.activeRecordingConfiguration?.format }.getOrNull() else null
+
+    private fun arrayDetails(audio: AudioRecord, attempt: WakeArrayRoutes.Attempt?): String {
+        val routes = arrayRoutes ?: return ""
+        val device = deviceFormat(audio)?.let {
+            if (it.channelCount > 0 && it.sampleRate > 0)
+                " · device ${it.channelCount} ch @ ${it.sampleRate} Hz" else ""
+        }.orEmpty()
+        val trial = attempt?.description ?: "mono fallback (${routes.reason ?: "no direct pair"})"
+        return "\n${routes.summary}\nArray · $trial · ${routes.failureCount} failed attempts" +
+            " · app ${audio.channelCount} ch @ ${audio.sampleRate} Hz$device"
     }
 
     @Volatile
@@ -121,9 +175,10 @@ internal class HandsFreeMicrophone(
         val manager = context.getSystemService(AudioManager::class.java)
         try {
             if (closing) return
-            val phoneMic = manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                .firstOrNull { it.isSource && it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-            check(preferBluetoothWake || phoneMic != null) { "No built-in phone microphone is available." }
+            val phones = manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                .filter { it.isSource && it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+            check(preferBluetoothWake || phones.isNotEmpty()) { "No built-in phone microphone is available." }
+            if (onStereoWake != null && !preferBluetoothWake) arrayRoutes = discoverArray(manager, phones)
             val minimumBuffer = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             )
@@ -132,37 +187,45 @@ internal class HandsFreeMicrophone(
                 // A headset connection can change while the six-hour session is
                 // active. Rebuild only the native input when filter eligibility changes.
                 val speakerFilters = useSpeakerFilters(manager)
-                val stereo = wantsStereo(routing.current())
+                val attempt = arrayAttempt(routing.current(), speakerFilters, manager)
+                val stereo = attempt != null
+                val phoneMic = phones.getOrNull(attempt?.port ?: 0)
                 var settingUp = true
                 var recorder: AudioRecord? = null
                 var echoCanceler: AcousticEchoCanceler? = null
                 var noiseSuppressor: NoiseSuppressor? = null
                 try {
                     val mask = if (stereo) AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
-                    val buffer = if (stereo) AudioRecord.getMinBufferSize(
-                        SAMPLE_RATE, mask, AudioFormat.ENCODING_PCM_16BIT
-                    ) else minimumBuffer
+                    val indexMask = attempt?.indexMask
+                    val buffer = when {
+                        // getMinBufferSize takes positional masks only.
+                        indexMask != null -> minimumBuffer * 2
+                        stereo -> AudioRecord.getMinBufferSize(SAMPLE_RATE, mask, AudioFormat.ENCODING_PCM_16BIT)
+                        else -> minimumBuffer
+                    }
                     check(buffer > 0) { "16 kHz stereo unsupported" }
                     val channels = if (stereo) 2 else 1
+                    val source = if (attempt?.raw == true) MediaRecorder.AudioSource.UNPROCESSED
+                        else MediaRecorder.AudioSource.VOICE_RECOGNITION
+                    val format = AudioFormat.Builder()
+                        .setSampleRate(SAMPLE_RATE)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .apply {
+                            if (indexMask != null) setChannelIndexMask(indexMask) else setChannelMask(mask)
+                        }.build()
                     val audio = AudioRecord.Builder()
-                        // Keep the recognition preset even with speaker filters. The
-                        // communication preset can select vendor VoIP audio processing.
-                        .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                        .setAudioFormat(
-                            AudioFormat.Builder()
-                                .setSampleRate(SAMPLE_RATE)
-                                .setChannelMask(mask)
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .build()
-                        )
+                        .setAudioSource(source)
+                        .setAudioFormat(format)
                         .setBufferSizeInBytes(maxOf(buffer, CHUNK_SAMPLES * channels * Short.SIZE_BYTES * 4))
                         .build()
                     recorder = audio
                     check(audio.state == AudioRecord.STATE_INITIALIZED) { "The microphone could not initialize." }
+                    if (indexMask != null && audio.format.channelIndexMask != indexMask)
+                        throw StereoUnavailable("Channel index request not honored")
                     val initialInput = if (preferBluetoothWake) {
                         preferBluetooth(manager, audio) ?: error(BLUETOOTH_WAKE_UNAVAILABLE)
                     } else preferPhone(manager, audio, phoneMic)
-                    if (speakerFilters) {
+                    if (speakerFilters && attempt?.raw != true) {
                         echoCanceler = enableInputFilter(AcousticEchoCanceler::isAvailable) {
                             AcousticEchoCanceler.create(audio.audioSessionId)
                         }
@@ -194,23 +257,25 @@ internal class HandsFreeMicrophone(
                     // Report what the platform accepts after capture starts, not just
                     // whether an effect class is advertised. This is not an acoustic test.
                     val filterStatus = when {
+                        attempt?.raw == true -> "unprocessed source · no added filters"
                         speakerFilters -> inputFilterStatus("AEC", echoCanceler) + " · " +
                             inputFilterStatus("NS", noiseSuppressor)
                         speakerFilterFallback.disabled -> "speaker filters disabled after start failure"
                         !echoCancelled -> "speaker filters off"
                         else -> "speaker filters bypassed for external audio"
                     }
-                    val fallback = stereoFallback?.let { " · Array unavailable ($it) · mono fallback" }.orEmpty()
-                    val effects = " · recognition source · $filterStatus$fallback"
+                    val effects = if (attempt?.raw == true) " · $filterStatus"
+                        else " · recognition source · $filterStatus"
                     settingUp = false
-                    readMicrophone(manager, audio, phoneMic, initialInput, effects, speakerFilters, stereo)
+                    readMicrophone(manager, audio, phoneMic, initialInput, effects, speakerFilters, attempt)
                 } catch (error: Exception) {
                     // Only recorder setup or explicitly marked hardware failures
                     // may switch modes. Reader callbacks follow normal failure handling.
                     if (!stereo || (!settingUp && error !is StereoUnavailable)) throw error
                     if (closing) return
-                    stereoFallback = error.message ?: error.javaClass.simpleName
-                    android.util.Log.w("RiderHandsFree", "Stereo wake failed, using mono", error)
+                    val detail = (error as? StereoUnavailable)?.message ?: error.javaClass.simpleName
+                    arrayRoutes?.reject(checkNotNull(attempt), detail)
+                    android.util.Log.w("RiderHandsFree", "Array attempt ${attempt?.description} failed: $detail")
                 } finally {
                     speakerPlaybackActive = false
                     signatureRoute = null
@@ -265,10 +330,11 @@ internal class HandsFreeMicrophone(
         else -> "$label not enabled"
     }
 
-    private fun bluetoothInput(manager: AudioManager): AudioDeviceInfo? =
-        manager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
-            it.isSource && isBluetooth(it)
-        }
+    private fun bluetoothInputs(manager: AudioManager): List<AudioDeviceInfo> = try {
+        manager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.isSource && isBluetooth(it) }
+    } catch (_: RuntimeException) {
+        emptyList()
+    }
 
     private fun isBluetooth(device: AudioDeviceInfo): Boolean =
         device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
@@ -293,8 +359,13 @@ internal class HandsFreeMicrophone(
     private fun preferBluetooth(manager: AudioManager, audio: AudioRecord): AudioDeviceInfo? {
         releaseRoute(manager)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        val inputs = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.isSource && isBluetooth(it) }
-        val outputs = manager.availableCommunicationDevices.filter { isBluetooth(it) }
+        val inputs = bluetoothInputs(manager)
+        if (inputs.isEmpty()) return null
+        val outputs = try {
+            manager.availableCommunicationDevices.filter { isBluetooth(it) }
+        } catch (_: RuntimeException) {
+            return null
+        }
         fun device(info: AudioDeviceInfo) = HandsFreeBluetoothCommandRoute.Device(
             info.id, info.type, runCatching { info.address }.getOrDefault("")
         )
@@ -326,7 +397,11 @@ internal class HandsFreeMicrophone(
 
     private fun useSpeakerFilters(manager: AudioManager): Boolean {
         if (preferBluetoothWake || speakerFilterFallback.disabled) return false
-        val outputs = selectedMediaOutputs(manager) ?: manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        val outputs = selectedMediaOutputs(manager) ?: try {
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        } catch (_: RuntimeException) {
+            return false
+        }
         val externalOutput = outputs.any { device ->
             isBluetoothMedia(device) ||
                 device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
@@ -335,13 +410,16 @@ internal class HandsFreeMicrophone(
         }
         // Keep a pending Bluetooth turn free of speaker filters while its temporary
         // output is connecting or clearing; otherwise rebuilding could oscillate.
-        val bluetoothCommand = routing.current()?.bluetoothAllowed == true && bluetoothInput(manager) != null
+        val bluetoothCommand = routing.current()?.bluetoothAllowed == true && bluetoothInputs(manager).isNotEmpty()
         return useHandsFreeSpeakerFilters(echoCancelled, externalOutput, bluetoothCommand)
     }
 
     private fun readMicrophone(manager: AudioManager, audio: AudioRecord, phoneMic: AudioDeviceInfo?,
                                initialInput: AudioDeviceInfo, effects: String, speakerFilters: Boolean,
-                               stereo: Boolean) {
+                               attempt: WakeArrayRoutes.Attempt?) {
+        val stereo = attempt != null
+        val probeUntil = if (attempt != null && !attempt.legacy)
+            SystemClock.elapsedRealtime() + ALTERNATE_PROBE_MS else Long.MAX_VALUE
         val samples = ShortArray(CHUNK_SAMPLES)
         val right = if (stereo) ShortArray(CHUNK_SAMPLES) else null
         val raw = if (stereo) ShortArray(CHUNK_SAMPLES * 2) else samples
@@ -358,10 +436,11 @@ internal class HandsFreeMicrophone(
             val request = routing.current() ?: return
             // Reopen with the appropriate channel mask on every wake/command
             // transition. Never send the Bluetooth route through the array.
-            if (stereo != wantsStereo(request)) return
+            if (stereo && request.commandInput) return
             if (applied !== request) {
                 signatureRoute = null
-                if (useSpeakerFilters(manager) != speakerFilters) return
+                if (useSpeakerFilters(manager) != speakerFilters ||
+                    arrayAttempt(request, speakerFilters, manager) != attempt) return
                 val selected = synchronized(lock) {
                     if (closing || !routing.isCurrent(request)) return@synchronized null
                     if (preferBluetoothWake && communicationRouteRequested && isBluetooth(preferred)) {
@@ -395,7 +474,10 @@ internal class HandsFreeMicrophone(
             if (closing) return
             val now = SystemClock.elapsedRealtime()
             if (now >= recheckAt) {
-                if (useSpeakerFilters(manager) != speakerFilters) return
+                // Switch to the filtered recognition path for loudspeaker
+                // playback. An idle unprocessed trial never overrides AEC.
+                if (useSpeakerFilters(manager) != speakerFilters ||
+                    arrayAttempt(request, speakerFilters, manager) != attempt) return
                 // Use confirmed selected output on Android 13+. The legacy path
                 // conservatively uses the existing speaker-filter eligibility.
                 val outputs = selectedMediaOutputs(manager)
@@ -408,6 +490,8 @@ internal class HandsFreeMicrophone(
             }
             val route = hardwareRead(stereo) { audio.routedDevice }
             val matchesInput = routeBeforeRead == preferred.id && route?.id == preferred.id
+            if (pair == null && now >= probeUntil && (!matchesInput || count <= 0))
+                throw StereoUnavailable("No PCM on requested array input")
             when (routing.observe(request, now, matchesInput, count)) {
                 HandsFreeMicrophoneRoute.Action.STALE -> continue
                 HandsFreeMicrophoneRoute.Action.FALLBACK_PHONE -> {
@@ -478,7 +562,8 @@ internal class HandsFreeMicrophone(
                 lastRouteId = route.id
                 onRoute((if (isBluetooth(route)) "Bluetooth mic: " + route.productName
                     else if (route.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) "Phone mic"
-                    else "Microphone: " + route.productName) + effects + pair?.let {
+                    else "Microphone: " + route.productName) + effects +
+                    (if (!request.commandInput) arrayDetails(audio, attempt) else "") + pair?.let {
                     " · Array active · 2 direct channels · ±${it.maxLagSamples} samples" +
                         if (it.knownSpacing) "" else " (spacing unavailable)"
                 }.orEmpty())
@@ -505,6 +590,7 @@ internal class HandsFreeMicrophone(
         const val SAMPLE_RATE = 16_000
         const val CHUNK_SAMPLES = 640
         const val ROUTE_TIMEOUT_MS = 3_000L
+        const val ALTERNATE_PROBE_MS = 400L
         const val ROUTE_RECHECK_MS = 500L
         const val BLUETOOTH_WAKE_UNAVAILABLE = "Bluetooth microphone unavailable for pocket listening. Start hands-free listening again."
     }

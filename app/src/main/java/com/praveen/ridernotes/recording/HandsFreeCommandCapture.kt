@@ -97,11 +97,12 @@ internal class HandsFreeCommandCapture(
     private var cooldownObserved = false // Reader-thread-owned.
     private var scribProbe: ScribCommandProbe? = null // Main-thread-owned, one per submission.
     private var googleProbe: GoogleCommandProbe? = null
-    @Volatile private var googleStatus = when {
+    private val googleStandby = when {
         android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S -> "Google on-device · Android 12+ required"
         wakeOptions.googleCommands -> "Google on-device · standby for missed commands"
         else -> "Google on-device · off"
     }
+    @Volatile private var googleStatus = googleStandby
     private var personalWakeProbe: ScribCommandProbe? = null // Main-thread-owned, bounded secondary candidate.
     // A verified array is optional. Even a single phone channel can retry a
     // quiet utterance on the worker without interrupting the native stream.
@@ -304,7 +305,7 @@ internal class HandsFreeCommandCapture(
             }
         }.orEmpty()
         val decodeMs = SystemClock.elapsedRealtime() - decodeStartedAt
-        if (text.isNotBlank()) localWords = text
+        localWords = if (text.isBlank()) "No final text" else "Final · $text"
         val command = when {
             directBack -> VoiceCommand.parseShortBack(text)
             awaitingRewindDuration -> VoiceCommand.parseRewindDuration(text)
@@ -399,7 +400,7 @@ internal class HandsFreeCommandCapture(
     /** Publish the transcript with its own verdict. Idle wake diagnostics can
      * change immediately after the turn and must not overwrite this decision. */
     private fun reportCommand(text: String, engine: String, decodeMs: Long, command: VoiceCommand?) {
-        val verdict = if (command == null) "Rejected" else "Accepted · $command"
+        val verdict = if (command == null) "Rejected by recognizer" else "Recognized · $command"
         val detail = when {
             personalVoice != null -> " · $personalVoiceStatus"
             command == null -> " · no complete command in this window"
@@ -469,8 +470,7 @@ internal class HandsFreeCommandCapture(
             cancelPersonalWakeProbe()
             wakeSpeakerFloorDbfs = measuredSpeakerFloor
             lastWakePhrase = phrase
-            lastCommandCapture = ""
-            localWords = "Waiting for this command"
+            clearCommandReadout()
             lastWakeAt = SystemClock.elapsedRealtime()
             wakeSpeechStatus = "Wake accepted · command follows the cue"
             wakeCandidateWords = "Accepted wake · $phrase"
@@ -801,6 +801,14 @@ internal class HandsFreeCommandCapture(
         }
     }
 
+    private fun clearCommandReadout() {
+        lastCommandCapture = ""
+        localWords = "Waiting for this command"
+        localStatus = "Awaiting final audio"
+        lastScribWords = "None this attempt"
+        googleStatus = googleStandby
+    }
+
     private fun openCommandWindow(generation: Long, cue: String, delayMs: Long) {
         if (!isCurrentWindow(generation)) return
         synchronized(windowLock) {
@@ -810,6 +818,7 @@ internal class HandsFreeCommandCapture(
             val deadline = commandTurn.boundDeadline(lease, after + HandsFreeCommandTurn.COMMAND_WINDOW_MS)
             if (deadline <= after) return
             wakeCueStatus = cue
+            lastCommandCapture = "${microphone.signatureRoute?.displayName ?: "Input pending"} · Waiting for speech"
             commandUntil = deadline
             resetRequested.set(true)
             // Publish the admission boundary last, after decoder reset was requested.
@@ -915,7 +924,7 @@ internal class HandsFreeCommandCapture(
                     val prefix = commandAudio.since(speechStart)
                     val pcm = ShortArray(prefix.size) { (prefix[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
                     recognizer.accept(pcm, pcm.size)
-                    recognizer.transcript.takeIf { it.isNotBlank() }?.let { localWords = it }
+                    localWords = provisionalCommandWords(recognizer.transcript)
                 }.onFailure(::disableLocalRecognizer)
             }
         } else {
@@ -924,21 +933,27 @@ internal class HandsFreeCommandCapture(
             commandRecognizer?.let { recognizer ->
                 runCatching {
                     recognizer.accept(samples, count)
-                    recognizer.transcript.takeIf { it.isNotBlank() }?.let {
-                        localWords = it
-                        noteAnswer()
-                    }
+                    localWords = provisionalCommandWords(recognizer.transcript)
+                    if (recognizer.transcript.isNotBlank()) noteAnswer()
                 }.onFailure(::disableLocalRecognizer)
             }
         }
-        when (commandUtteranceDecision(commandAudio.sampleCount - speechStart, commandBoundary.quietSamples)) {
+        val normal = commandUtteranceDecision(commandAudio.sampleCount - speechStart, commandBoundary.quietSamples)
+        val stopReady = normal == CommandUtteranceDecision.KeepListening &&
+            commandBoundary.stopReady(commandRecognizer?.transcript, awaitingRewindDuration)
+        when (if (stopReady) CommandUtteranceDecision.Complete else normal) {
             CommandUtteranceDecision.Complete -> {
-                val stage = if (commandBoundary.endedOverBackground)
-                    "Complete · foreground dropped for 700 ms" else "Complete"
+                val stage = when {
+                    stopReady -> "Stop break · final check"
+                    commandBoundary.endedOverBackground -> "Complete · foreground dropped for 700 ms"
+                    else -> "Complete"
+                }
                 describeCapture(stage, admittedCommandDbfs ?: levels.admissionDbfs)
                 submitAudio(commandAudio.since(speechStart), directBack = false)
             }
             CommandUtteranceDecision.TooLong -> {
+                localWords = "Discarded · no final text"
+                localStatus = "No speech break · command not sent"
                 commandLevelStatus = "Command rejected · no 500 ms speech break before the capture limit"
                 describeCapture("No speech break", admittedCommandDbfs ?: levels.admissionDbfs)
                 rejectIncompleteCommand(directBack = false)
@@ -955,6 +970,7 @@ internal class HandsFreeCommandCapture(
             java.lang.String.format(java.util.Locale.ROOT, "%.2f", it)
         } ?: "unavailable"
         val state = when {
+            peak <= -119.0 -> "No signal · check mic or mute"
             peak < threshold -> "Below minimum level"
             speechStart >= 0 -> "$stage · ${(commandAudio.sampleCount - speechStart) / 16} ms"
             else -> stage
@@ -1005,6 +1021,8 @@ internal class HandsFreeCommandCapture(
                 cancelPersonalWakeProbe()
                 // Audio from different routes must not be joined into one command.
                 if (interrupted != null && endWindow(releaseLease = false, expectedGeneration = interrupted.first)) {
+                    localWords = "Discarded · input changed"
+                    lastCommandCapture = "Interrupted · microphone route changed before the decision"
                     if (ControlOwnership.isCurrent(interrupted.second)) onCommandWindowExpired(interrupted.second)
                 }
                 onDiagnostics(label + " · route changed")
@@ -1182,6 +1200,7 @@ internal class HandsFreeCommandCapture(
             windowLease = lease
             directBackWindow = false
             awaitingRewindDuration = result.stage == HandsFreeCommandTurn.Stage.REWIND_DURATION
+            clearCommandReadout()
             submitted = false
             commandAfter = after
             commandUntil = result.deadlineMs
@@ -1414,6 +1433,9 @@ internal fun isDecodedScribText(text: String): Boolean = text.isNotBlank() &&
     !text.startsWith("Enable Scrib") && !text.startsWith("Cannot connect to Scrib")
 
 internal enum class CommandUtteranceDecision { KeepListening, Complete, TooLong }
+
+internal fun provisionalCommandWords(text: String): String =
+    if (text.isBlank()) "Listening" else "Partial · $text · awaiting final check"
 
 /** A time cap is a refusal, never an endpoint that can cut Back 20 into default Back. */
 internal fun commandUtteranceDecision(utteranceSamples: Long, quietSamples: Int): CommandUtteranceDecision = when {
