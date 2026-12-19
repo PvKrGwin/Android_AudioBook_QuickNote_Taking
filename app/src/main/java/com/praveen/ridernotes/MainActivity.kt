@@ -2495,7 +2495,8 @@ private fun DetectorScreen(
     val readingPreferences = LocalReadingPreferences.current
     val readingSettings = readingPreferences.settings
     val selectedTab = remember { mutableStateOf(readingSettings.startTab) }
-    // Keep the shared clock outside lazy items so scrolling or a tab change cannot replay it.
+    // Restoring Home keeps the launch flag but never requests another visit animation.
+    var homeVisit by remember { mutableIntStateOf(0) }
     var entrancePlayed by rememberSaveable { mutableStateOf(false) }
     val entrance = rememberBrandEntrance(
         alreadyPlayed = entrancePlayed,
@@ -3325,8 +3326,15 @@ private fun DetectorScreen(
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 listOf(1 to "Notes", 3 to "Topics", 0 to "Home", 2 to "Log").forEach { (tab, label) ->
-                    ReadingAction(label, onClick = { selectedTab.value = tab },
-                        modifier = Modifier.weight(1f), selected = selectedTab.value == tab)
+                    ReadingAction(
+                        label,
+                        onClick = {
+                            homeVisit = nextHomeLogoVisit(homeVisit, selectedTab.value, tab)
+                            selectedTab.value = tab
+                        },
+                        modifier = Modifier.weight(1f),
+                        selected = selectedTab.value == tab
+                    )
                 }
             }
             Spacer(Modifier.height(2.dp))
@@ -3341,13 +3349,15 @@ private fun DetectorScreen(
                 }
             } else when (selectedTab.value) {
                 0 -> {
+                    // Own the animation at tab level so recycling the first row cannot replay it.
+                    val logoProgress = rememberHomeLogoProgress(entrance.logo, homeVisit)
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         item {
                             RiderArrivalLogo(
-                                progress = entrance.logo,
+                                progress = logoProgress,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(170.dp)

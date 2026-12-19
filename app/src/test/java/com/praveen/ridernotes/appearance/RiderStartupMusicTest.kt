@@ -7,6 +7,25 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class RiderStartupMusicTest {
+    @Test fun eachSwitchFromNotesTopicsOrLogStartsANewHomeLogoVisit() {
+        var visit = 0
+        for (tab in listOf(1, 3, 2)) {
+            assertEquals(visit, nextHomeLogoVisit(visit, 0, tab))
+            val entered = nextHomeLogoVisit(visit, tab, 0)
+            assertEquals(visit + 1, entered)
+            assertEquals(entered, nextHomeLogoVisit(entered, 0, 0))
+            visit = entered
+        }
+        assertEquals(3, visit)
+    }
+
+    @Test fun openingHomeAndSwitchingBetweenOtherTabsDoNotRequestAnExtraAnimation() {
+        assertEquals(0, nextHomeLogoVisit(0, 0, 0))
+        assertEquals(0, nextHomeLogoVisit(0, 1, 3))
+        assertEquals(0, nextHomeLogoVisit(0, 3, 2))
+        assertEquals(2_800, HomeLogoDurationMs)
+    }
+
     @Test fun startupCueDoesNotOverrideAudioOrTheUserPreference() {
         assertTrue(canStartOpeningMusic(true, false, false, true))
         assertFalse(canStartOpeningMusic(false, false, false, true))

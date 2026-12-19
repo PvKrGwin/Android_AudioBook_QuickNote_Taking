@@ -57,6 +57,7 @@ import kotlin.math.exp
 import kotlin.math.sin
 
 internal const val OpeningDurationMs = 5_200
+internal const val HomeLogoDurationMs = 2_800
 
 /** Start after 120 ms of consecutive frames. A layout or bitmap upload that
  * misses a frame restarts the stable interval. Also accommodate low refresh rates. */
@@ -80,7 +81,33 @@ internal fun entranceProgress(clock: Float, durationMs: Int) =
  * invalidating the shorter animations once they reach their final positions. */
 internal class RiderEntrance(val stars: State<Float>) {
     val header = derivedStateOf(structuralEqualityPolicy()) { entranceProgress(stars.value, 3_000) }
-    val logo = derivedStateOf(structuralEqualityPolicy()) { entranceProgress(stars.value, 2_800) }
+    val logo = derivedStateOf(structuralEqualityPolicy()) { entranceProgress(stars.value, HomeLogoDurationMs) }
+}
+
+internal fun nextHomeLogoVisit(visit: Int, fromTab: Int, toTab: Int): Int =
+    if (toTab == 0 && fromTab != 0) visit + 1 else visit
+
+/** Launching on Home shares the opening clock. Later visits always start at
+ * frame zero, even when the opening is still running on another tab. */
+@Composable
+internal fun rememberHomeLogoProgress(opening: State<Float>, visit: Int): State<Float> {
+    if (visit == 0) return opening
+    val owner = LocalLifecycleOwner.current
+    val progress = remember(visit) { Animatable(if (ValueAnimator.areAnimatorsEnabled()) 0f else 1f) }
+    LaunchedEffect(owner, progress) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (progress.value >= 1f) return@repeatOnLifecycle
+            try {
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    progress.animateTo(1f, tween(HomeLogoDurationMs, easing = LinearEasing))
+                }
+            } finally {
+                // A pause settles this visit. Returning from the background cannot restart it.
+                withContext(NonCancellable) { progress.snapTo(1f) }
+            }
+        }
+    }
+    return progress.asState()
 }
 
 /** Claim once, before waiting for data. Leaving the foreground at any point
