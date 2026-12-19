@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.desktop
 
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.topic.TopicAttachmentFiles
 import com.praveen.ridernotes.common.topic.TopicFolderTree
 
 import org.json.JSONArray
@@ -334,9 +335,12 @@ object BackupEditor {
         snapshot: BackupSnapshot,
         groupId: String,
         source: File,
-        notes: String? = null
+        notes: String? = null,
+        heading: String
     ): BackupSnapshot {
         DesktopWriteGate.allow(snapshot) ?: return snapshot
+        val title = TopicAttachmentFiles.requireHeading(heading)
+        require(snapshot.groups.any { it.id == groupId }) { "Topic folder no longer exists" }
         require(source.isFile) { "Attachment was not found" }
         DeviceStorage.requireSpace(snapshot.libraryRoot, source.length())
         DesktopUndoStore.capture(snapshot)
@@ -350,8 +354,8 @@ object BackupEditor {
                 snapshot,
                 groupId,
                 DesktopTopicItem(
-                    itemId, "ATTACHMENT", source.name, null, relative, now(),
-                    notes?.trim()?.takeIf { it.isNotBlank() }
+                    itemId, "ATTACHMENT", title, null, relative, now(),
+                    notes?.trim()?.takeIf { it.isNotBlank() }, attachmentName = source.name
                 )
             )
         } catch (error: Exception) {
@@ -424,23 +428,15 @@ object BackupEditor {
         )
     }
 
-    fun movePlacement(snapshot: BackupSnapshot, placementId: String, delta: Int): BackupSnapshot {
+    fun movePlacement(
+        snapshot: BackupSnapshot, placementId: String, delta: Int, neighborId: String? = null
+    ): BackupSnapshot {
         DesktopWriteGate.allow(snapshot) ?: return snapshot
-        val selected = snapshot.placements.firstOrNull { it.id == placementId } ?: return snapshot
-        val siblings = snapshot.placements.filter { it.groupId == selected.groupId }
-            .sortedBy { it.order }
-            .toMutableList()
-        val from = siblings.indexOfFirst { it.id == placementId }
-        val to = (from + delta).coerceIn(0, siblings.lastIndex)
-        if (from < 0 || from == to) return snapshot
+        val updated = snapshot.pointOrder().move(snapshot.placements, placementId, delta, neighborId) { point, order, position ->
+            point.copy(order = order, position = position)
+        }
+        if (updated === snapshot.placements) return snapshot
         DesktopUndoStore.capture(snapshot)
-        siblings.add(to, siblings.removeAt(from))
-        val editedAt = now()
-        val updated = snapshot.placements.filterNot { it.groupId == selected.groupId } +
-            siblings.mapIndexed { index, value -> value.copy(
-                order = index,
-                updatedAt = if (value.id == selected.id) maxOf(editedAt, value.updatedAt) else value.updatedAt
-            ) }
         return saveLibrary(snapshot, placements = updated)
     }
 
@@ -553,7 +549,8 @@ object BackupEditor {
         DeviceStorage.copy(source, destination)
         val updated = try {
             saveLibrary(snapshot, items = snapshot.items.map {
-                if (it.id == itemId) it.copy(target = relative, updatedAt = maxOf(now(), it.updatedAt, it.createdAt)) else it
+                if (it.id == itemId) it.copy(target = relative, attachmentName = source.name,
+                    updatedAt = maxOf(now(), it.updatedAt, it.createdAt)) else it
             })
         } catch (error: Exception) {
             if (BackupImporter.reload(snapshot).items.none { it.target == relative }) destination.delete()

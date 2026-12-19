@@ -35,6 +35,7 @@ import kotlinx.coroutines.withContext
 
 private val LocalArtworkRevision = compositionLocalOf { mutableLongStateOf(0L) }
 private val LocalThemeArtworkActive = staticCompositionLocalOf { false }
+internal val LocalStartupArtworkReady = staticCompositionLocalOf<State<Boolean>> { mutableStateOf(true) }
 
 @Composable
 fun MobileAppearance(content: @Composable () -> Unit) {
@@ -48,6 +49,7 @@ fun MobileAppearance(content: @Composable () -> Unit) {
     val settings = preferences.settings
     val theme = MobileThemeCatalog.find(settings.themeId)
     val revision = remember { mutableLongStateOf(0L) }
+    val artworkReady = remember(theme.id, revision.longValue) { mutableStateOf(!theme.hasArtwork) }
     val darkBackground = if (theme.id == "amoled") Color.Black else Color(0xFF0D1522)
     val colors = if (theme.light) lightColorScheme(
         primary = Color(0xFF28536B), onPrimary = Color.White,
@@ -81,13 +83,15 @@ fun MobileAppearance(content: @Composable () -> Unit) {
         LocalTapFeedbackOutput provides tapOutput,
         LocalButtonClickEffect provides { shape -> rememberButtonStarEffect(shape) },
         LocalArtworkRevision provides revision,
+        LocalStartupArtworkReady provides artworkReady,
         LocalThemeArtworkActive provides theme.hasArtwork
     ) {
         MaterialTheme(colorScheme = colors) {
             Box(Modifier.fillMaxSize().background(colors.background).clipToBounds()) {
                 // Wallpaper is decorative only: no pointer handlers, focus or foreground drawing.
                 if (theme.hasArtwork) ThemeArtwork(theme, settings.artworkStrength,
-                    Modifier.matchParentSize().zIndex(-1f), revision.longValue)
+                    Modifier.matchParentSize().zIndex(-1f), revision.longValue,
+                    onLoaded = { artworkReady.value = true })
                 // Keep all UI in a separate, higher layer. Material Dialog/Popup windows
                 // remain above the activity and use the fully opaque scheme surfaces.
                 Box(Modifier.fillMaxSize().zIndex(1f)) {

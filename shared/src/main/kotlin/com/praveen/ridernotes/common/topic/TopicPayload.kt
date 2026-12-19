@@ -2,7 +2,8 @@ package com.praveen.ridernotes.common.topic
 
 import org.json.JSONObject
 
-private val optionalTopicStrings = setOf("parentId", "copiedFromPath", "text", "target", "additionalNotes", "richText")
+private val optionalTopicStrings = setOf("parentId", "copiedFromPath", "text", "target", "additionalNotes", "richText",
+    "attachmentName")
 
 /** Android and PC can serialize the same Topic fields in a different order. */
 internal fun equivalentTopicPayload(first: String?, second: String?): Boolean {

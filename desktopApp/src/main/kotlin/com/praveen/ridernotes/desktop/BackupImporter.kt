@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.desktop
 
 import com.praveen.ridernotes.common.DeviceStorage
+import com.praveen.ridernotes.common.topic.TopicPointPosition
 
 import org.json.JSONObject
 import java.io.File
@@ -80,7 +81,8 @@ object BackupImporter {
                     createdAt = it.optLong("createdAt"),
                     additionalNotes = it.nullable("additionalNotes"),
                     richText = it.nullable("richText"),
-                    updatedAt = it.optLong("updatedAt").coerceAtLeast(0L)
+                    updatedAt = it.optLong("updatedAt").coerceAtLeast(0L),
+                    attachmentName = it.nullable("attachmentName")
                 )
             },
             placements = library.optJSONArray("placements").objects().map {
@@ -91,7 +93,8 @@ object BackupImporter {
                     order = it.optInt("order"),
                     important = it.optBoolean("important"),
                     color = it.optString("color", "WHITE"),
-                    updatedAt = it.optLong("updatedAt").coerceAtLeast(0L)
+                    updatedAt = it.optLong("updatedAt").coerceAtLeast(0L),
+                    position = TopicPointPosition.read(it)
                 )
             },
             colorLegend = library.optJSONObject("colorLegend")?.let { legend ->

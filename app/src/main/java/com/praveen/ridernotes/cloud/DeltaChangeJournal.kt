@@ -220,7 +220,7 @@ object DeltaChangeJournal {
                     old.important != new.important -> if (new.important) "Starred: $title" else "Unstarred: $title"
                     old.color != new.color -> "Highlight changed: $title → ${new.color}"
                     old.groupId != new.groupId -> "Point moved: $title"
-                    old.order != new.order -> "Point reordered: $title"
+                    old.order != new.order || old.position != new.position -> "Point reordered: $title"
                     else -> "Placement updated: $title"
                 }
             }

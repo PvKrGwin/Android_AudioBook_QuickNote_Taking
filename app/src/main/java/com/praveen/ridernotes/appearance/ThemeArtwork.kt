@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
@@ -72,7 +73,8 @@ object PersonalArtwork {
 internal fun storyArtRoot(context: Context): File = File(context.noBackupFilesDir,"story-art")
 
 @Composable
-fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier, revision: Long = 0L, preview: Boolean = false) {
+fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier, revision: Long = 0L,
+                 preview: Boolean = false, onLoaded: (() -> Unit)? = null) {
     val context = LocalContext.current
     val measurer = rememberTextMeasurer()
     val environmentPath = MobileSceneArtwork.environmentAsset(theme)
@@ -103,6 +105,9 @@ fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier
             }
         }.value
     }
+    // Both an image and a completed fallback drawing are valid backgrounds.
+    // A thumbnail finishing in the theme picker cannot release the launch clock.
+    if (loaded != null && !preview && onLoaded != null) SideEffect { onLoaded() }
     val bitmap = loaded?.first
     val fullScene = loaded?.second == true
     BoxWithConstraints(modifier.background(Color(theme.base))) {

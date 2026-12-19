@@ -188,8 +188,8 @@ object SavedVoiceNoteRepository {
     }
 
     /** Backfill imported and existing note groups whenever one member has a link. */
-    fun synchronizeYouTubeLinks(context: Context): Int {
-        val notes = load(context).filter {
+    fun synchronizeYouTubeLinks(context: Context, visibleNotes: List<SavedVoiceNote> = load(context)): Int {
+        val notes = visibleNotes.filter {
             YouTubeSourceLink.isSupportedSourceApp(it.sourceApp)
         }
         val knownLinks = linkedMapOf<String, String>()

@@ -11,6 +11,95 @@ import org.json.JSONObject
 import java.io.File
 
 class TopicLibraryTest {
+    private fun orderedFixture(): TopicLibrary {
+        val items = listOf("a", "b", "c", "d").mapIndexed { index, id ->
+            TopicItem(id, "TEXT", "Point $id", null, null, 100L + index)
+        }
+        val rows = items.mapIndexed { index, item -> TopicPlacement(item.id, "folder", item.id, index) }
+        return TopicLibrary(items = items, placements = rows + TopicPlacement("linked", "other", "a", 0))
+    }
+
+    private fun TopicLibrary.pointIds() =
+        placementsByLatestEdit(placements.filter { it.groupId == "folder" }).map { it.id }
+
+    @Test
+    fun arrowsExchangeVisibleNeighborsWithoutRetimestampingOrMovingLinkedPoints() {
+        val original = orderedFixture()
+        assertEquals(listOf("d", "c", "b", "a"), original.pointIds())
+        val moved = original.movePoint("a", -1, "b")
+        assertEquals(listOf("d", "c", "a", "b"), moved.pointIds())
+        assertSame(original.items, moved.items)
+        assertEquals(listOf("a", "b"), moved.placements.zip(original.placements)
+            .filter { (a, b) -> a != b }.map { it.first.id })
+        assertTrue(moved.placements.all { it.updatedAt == 0L })
+        val twice = moved.movePoint("a", -1, "c")
+        assertEquals(listOf("d", "a", "c", "b"), twice.pointIds())
+        assertEquals(moved, twice.movePoint("a", 1, "c"))
+        assertEquals(original, moved.movePoint("a", 1, "b"))
+    }
+
+    @Test
+    fun edgesStaleTapsAndOtherFoldersNeverIssueAWrite() {
+        val library = orderedFixture()
+        assertSame(library, library.movePoint("d", -1))
+        assertSame(library, library.movePoint("a", 1))
+        assertSame(library, library.movePoint("a", -1, "linked"))
+        assertSame(library, library.movePoint("c", 1, "gone"))
+        assertSame(library, library.movePoint("c", 0))
+        assertSame(library, library.movePoint("b", 2))
+        assertSame(library, library.movePoint("linked", -1))
+        assertSame(library, library.movePoint("linked", 1))
+        val moved = library.movePoint("d", 1, "c")
+        assertSame(moved, moved.movePoint("d", 1, "c"))
+    }
+
+    @Test
+    fun filteredMoveLeavesHiddenRowsInTheirSlotsAndLaterEditsStillRise() {
+        val initial = orderedFixture()
+        val moved = initial.movePoint("a", -1, "c")
+        assertEquals(listOf("d", "a", "b", "c"), moved.pointIds())
+        val edited = moved.copy(items = moved.items.map {
+            if (it.id == "c") it.copy(updatedAt = 900L) else it
+        })
+        assertEquals(listOf("c", "d", "a", "b"), edited.pointIds())
+        val starred = moved.copy(placements = moved.placements.map {
+            if (it.id == "c") it.withLocalChanges(850L) { p -> p.copy(important = true) } else it
+        })
+        assertEquals(listOf("c", "d", "a", "b"), starred.pointIds())
+    }
+
+    @Test
+    fun duplicateOldSortKeysStillMoveAndPersistWithOriginalAttachmentName() {
+        val initial = orderedFixture()
+        val tied = initial.copy(
+            items = initial.items.map {
+                if (it.id == "c") it.copy(type = "ATTACHMENT", createdAt = 0L, title = "My diagram",
+                    target = "assets/internal_0123abcd__.png", attachmentName = "ಚಿತ್ರ → flow.png")
+                else it.copy(createdAt = 0L)
+            },
+            placements = initial.placements.map { it.copy(order = 0) }
+        )
+        val moved = tied.movePoint("c", -1)
+        assertEquals(listOf("a", "c", "b", "d"), moved.pointIds())
+        val json = JSONObject().put("version", 2)
+            .put("items", JSONArray(moved.items.map { it.toJson() }))
+            .put("placements", JSONArray(moved.placements.reversed().map { it.toJson() }))
+        val file = File.createTempFile("topic-order-", ".json")
+        try {
+            file.writeText(json.toString())
+            val loaded = TopicLibraryRepository.readLibrary(file)
+            assertEquals(moved.pointIds(), loaded.pointIds())
+            val item = loaded.items.single { it.type == "ATTACHMENT" }
+            assertEquals("My diagram", item.title)
+            assertEquals("ಚಿತ್ರ → flow.png", item.attachmentDisplayName())
+            assertEquals(tied.pointIds(), loaded.movePoint("c", 1).pointIds())
+            assertFalse(loaded.items.first().toJson().has("attachmentName"))
+            assertFalse(loaded.placements.first { it.id == "a" }.toJson().has("positionId"))
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test
     fun folderCopyRetainsMediaAndCopiesEditablePointsAndPlacementDetails() {
         val source = TopicGroup("source", "Source", null, 0)

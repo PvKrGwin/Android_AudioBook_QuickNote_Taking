@@ -19,6 +19,9 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +37,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -42,32 +46,61 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.praveen.ridernotes.R
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
 
-/**
- * One finite clock per entrance. The caller owns its saveable played flag outside lazy items.
- * Claim before animating so rotation, scrolling and returning from permissions cannot replay it.
- * A paused or disposed entrance settles immediately. The optional opening music is
- * a finite child of this same resumed lifecycle, never an ambient/background loop.
- */
+internal const val OpeningDurationMs = 5_200
+
+/** Start after 120 ms of consecutive frames. A layout or bitmap upload that
+ * misses a frame restarts the stable interval. Also accommodate low refresh rates. */
+internal class StartupFrames {
+    private var first = -1L
+    private var stableSince = -1L
+    private var previous = -1L
+
+    fun accept(frameNs: Long): Boolean {
+        if (first < 0L) first = frameNs
+        if (previous < 0L || frameNs - previous > 40_000_000L) stableSince = frameNs
+        previous = frameNs
+        return frameNs - stableSince >= 120_000_000L || frameNs - first >= 850_000_000L
+    }
+}
+
+internal fun entranceProgress(clock: Float, durationMs: Int) =
+    (clock * OpeningDurationMs / durationMs).coerceIn(0f, 1f)
+
+/** One timeline for every visible part of the opening. Derived states stop
+ * invalidating the shorter animations once they reach their final positions. */
+internal class RiderEntrance(val stars: State<Float>) {
+    val header = derivedStateOf(structuralEqualityPolicy()) { entranceProgress(stars.value, 3_000) }
+    val logo = derivedStateOf(structuralEqualityPolicy()) { entranceProgress(stars.value, 2_800) }
+}
+
+/** Claim once, before waiting for data. Leaving the foreground at any point
+ * settles the artwork and cancels the optional audio, including during preparation. */
 @Composable
 internal fun rememberBrandEntrance(
     alreadyPlayed: Boolean,
     onStarted: () -> Unit,
-    durationMillis: Int = 3_000,
-    startupMusicEnabled: Boolean = false
-): State<Float> {
+    dataReady: Boolean,
+    startupMusicEnabled: Boolean
+): RiderEntrance {
     val owner = LocalLifecycleOwner.current
     val progress = remember {
         Animatable(if (alreadyPlayed || !ValueAnimator.areAnimatorsEnabled()) 1f else 0f)
     }
     val onStart by rememberUpdatedState(onStarted)
     val musicEnabled by rememberUpdatedState(startupMusicEnabled)
+    val notesReady by rememberUpdatedState(dataReady)
+    val artwork by rememberUpdatedState(LocalStartupArtworkReady.current)
+    val window = LocalWindowInfo.current
     val app = LocalContext.current.applicationContext
     // Deliberately not keyed by alreadyPlayed: claiming the entrance must not cancel its tween.
     LaunchedEffect(owner, progress) {
@@ -77,17 +110,42 @@ internal fun rememberBrandEntrance(
                 claimed = true
                 onStart()
                 try {
-                    if (ValueAnimator.areAnimatorsEnabled()) {
-                        if (musicEnabled) launch { playRiderStartupMusic(app) { musicEnabled } }
-                        progress.animateTo(1f, tween(durationMillis, easing = LinearEasing))
+                    if (!ValueAnimator.areAnimatorsEnabled()) return@repeatOnLifecycle
+                    fun ready() = notesReady && artwork.value && window.isWindowFocused
+                    // This holds only the decoration. No network request, modal
+                    // splash, recording control or navigation waits on this clock.
+                    val settled = withTimeoutOrNull(10_000L) {
+                        do {
+                            snapshotFlow { ready() }.first { it }
+                            val frames = StartupFrames()
+                            while (ready() && !frames.accept(withFrameNanos { it })) Unit
+                        } while (!ready())
+                        true
                     }
+                    if (settled != true || !ValueAnimator.areAnimatorsEnabled()) return@repeatOnLifecycle
+                    if (musicEnabled) {
+                        val begin = CompletableDeferred<Unit>()
+                        launch {
+                            try {
+                                playRiderStartupMusic(app,
+                                    enabled = { musicEnabled && ready() && ValueAnimator.areAnimatorsEnabled() },
+                                    onFirstNote = { begin.complete(Unit) })
+                            } finally {
+                                // Muted, unavailable or interrupted audio still allows a silent entrance.
+                                begin.complete(Unit)
+                            }
+                        }
+                        begin.await()
+                    }
+                    if (ready() && ValueAnimator.areAnimatorsEnabled())
+                        progress.animateTo(1f, tween(OpeningDurationMs, easing = LinearEasing))
                 } finally {
                     withContext(NonCancellable) { progress.snapTo(1f) }
                 }
             }
         }
     }
-    return progress.asState()
+    return remember(progress) { RiderEntrance(progress.asState()) }
 }
 
 /** Decorative drawing stays above the app surface and below Android dialog windows. */
@@ -105,12 +163,10 @@ internal fun RiderOpeningScaffold(
 /** The moving foreground blends into the exact existing logo, which is the final still. */
 @Composable
 internal fun RiderArrivalLogo(
-    alreadyPlayed: Boolean,
-    onStarted: () -> Unit,
+    progress: State<Float>,
     modifier: Modifier = Modifier
 ) {
-    val progress = rememberBrandEntrance(alreadyPlayed, onStarted, durationMillis = 2_800)
-    val moving by remember { derivedStateOf { progress.value < 1f } }
+    val moving by remember(progress) { derivedStateOf { progress.value < 1f } }
     Box(modifier, contentAlignment = Alignment.Center) {
         Box(
             Modifier.size(170.dp)

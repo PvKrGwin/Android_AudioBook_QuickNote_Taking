@@ -5,9 +5,12 @@ folder or subfolder, choose **Add point → ZIP archive** on Android or **+ ZIP*
 Windows, and select the `.zip` file. Uppercase `.ZIP` filenames are accepted too.
 The general file attachment option continues to accept ZIP files and other files.
 
-ZIP points show their archive type and filename, even when the point heading has
-been renamed. Expand the point and use **Open ZIP** to hand the file to an
-installed archive/file app.
+Enter a heading for each new picture, file or ZIP point. Android asks before
+file selection and Windows asks after selection. The collapsed point shows the
+heading. Expand it to see the original filename separately. Changing the heading
+keeps that name, and replacing the file updates the name without changing the
+heading. Older points retain their existing headings. Use **Open ZIP** in the
+expanded details to hand the file to an installed archive app.
 If the device has no suitable app, Rider Notes reports that it could not open the
 file.
 

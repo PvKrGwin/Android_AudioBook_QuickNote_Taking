@@ -10,6 +10,17 @@ class TopicAttachmentFilesTest {
     private val id = "a0b1c2d3-1234-5678-90ab-1234567890ab"
 
     @Test
+    fun headingsAreRequiredAndFilenameIsIndependentOfTheHeadingOrInternalPath() {
+        assertTrue(runCatching { TopicAttachmentFiles.requireHeading(" \t ") }.isFailure)
+        assertEquals("Book cover", TopicAttachmentFiles.requireHeading("  Book cover  "))
+        val file = TopicItem(id, "ATTACHMENT", "Book cover", null, "assets/${id}_old.jpg", 10L)
+        assertEquals("old.jpg", file.attachmentDisplayName())
+        val replacement = file.copy(target = "assets/${id}_abcd1234_new_.jpg", attachmentName = "new★.jpg")
+        assertEquals("Book cover", replacement.title)
+        assertEquals("new★.jpg", replacement.copy(title = "Chapter 2").attachmentDisplayName())
+    }
+
+    @Test
     fun zipClassificationUsesTheFileExtensionOnEitherPlatform() {
         assertTrue(TopicAttachmentFiles.isZip("assets/${id}_research.ZIP"))
         assertTrue(TopicAttachmentFiles.isZip("C:\\notes\\research.zip"))

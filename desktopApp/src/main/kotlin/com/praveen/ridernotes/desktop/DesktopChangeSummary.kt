@@ -179,6 +179,14 @@ object DesktopChangeSummaryBuilder {
                 "Point unlinked: ${oldItems[placement.itemId]?.displayName()} ← ${oldGroups[placement.groupId]?.name}"
             )
         }
+        // The serialized order is a tie-breaker, not the number displayed in a folder.
+        fun numbers(snapshot: BackupSnapshot) = buildMap<String, Int> {
+            snapshot.placementsByLatestEdit().groupBy { it.groupId }.values.forEach { siblings ->
+                siblings.forEachIndexed { index, point -> put(point.id, index + 1) }
+            }
+        }
+        val oldNumbers by lazy { numbers(base) }
+        val newNumbers by lazy { numbers(current) }
         (oldPlacements.keys intersect newPlacements.keys).sorted().forEach { id ->
             val old = oldPlacements.getValue(id)
             val new = newPlacements.getValue(id)
@@ -194,9 +202,10 @@ object DesktopChangeSummaryBuilder {
                 "topic-placement:$id:move",
                 "Point moved: $itemName · ${oldGroups[old.groupId]?.name} → ${newGroups[new.groupId]?.name}", target
             )
-            if (old.order != new.order) addTopic(
-                "topic-placement:$id:order", "Point reordered: $itemName · ${old.order + 1} → ${new.order + 1}", target
-            )
+            if ((old.order != new.order || old.position != new.position) && oldNumbers[id] != newNumbers[id]) {
+                addTopic("topic-placement:$id:order",
+                    "Point reordered: $itemName · ${oldNumbers[id]} → ${newNumbers[id]}", target)
+            }
         }
         return DesktopChangeSummary(noteChanges, folderTransfers + topicChanges)
     }

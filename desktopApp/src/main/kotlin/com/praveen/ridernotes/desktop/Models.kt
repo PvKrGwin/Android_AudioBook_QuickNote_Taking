@@ -1,6 +1,10 @@
 package com.praveen.ridernotes.desktop
 
 import com.praveen.ridernotes.common.topic.TopicFolderNode
+import com.praveen.ridernotes.common.topic.TopicAttachmentFiles
+import com.praveen.ridernotes.common.topic.TopicPointOrder
+import com.praveen.ridernotes.common.topic.TopicPointPosition
+import com.praveen.ridernotes.common.topic.TopicPointRow
 import org.json.JSONObject
 import java.io.File
 
@@ -63,8 +67,11 @@ data class DesktopTopicItem(
     val createdAt: Long,
     val additionalNotes: String? = null,
     val richText: String? = null,
-    val updatedAt: Long = 0L
-)
+    val updatedAt: Long = 0L,
+    val attachmentName: String? = null
+) {
+    fun attachmentDisplayName(): String = TopicAttachmentFiles.displayName(target, attachmentName)
+}
 
 data class DesktopTopicPlacement(
     val id: String,
@@ -73,7 +80,8 @@ data class DesktopTopicPlacement(
     val order: Int,
     val important: Boolean,
     val color: String,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val position: TopicPointPosition? = null
 )
 
 data class BackupSnapshot(
@@ -93,16 +101,16 @@ data class BackupSnapshot(
 /** Editing a shared point updates every placement; placement edits stay local to its folder. */
 internal fun BackupSnapshot.placementsByLatestEdit(
     candidates: List<DesktopTopicPlacement> = placements
-): List<DesktopTopicPlacement> {
+): List<DesktopTopicPlacement> = pointOrder().sorted(candidates)
+
+internal fun BackupSnapshot.pointOrder(): TopicPointOrder<DesktopTopicPlacement> {
     val itemById = items.associateBy { it.id }
-    return candidates.sortedWith(
-        compareByDescending<DesktopTopicPlacement> { placement ->
-            val item = itemById[placement.itemId]
-            maxOf(item?.createdAt ?: 0L, item?.updatedAt ?: 0L, placement.updatedAt)
-        }.thenByDescending { itemById[it.itemId]?.createdAt ?: 0L }
-            .thenBy { it.order }
-            .thenBy { it.id }
-    )
+    return TopicPointOrder { p ->
+        val item = itemById[p.itemId]
+        val created = item?.createdAt ?: 0L
+        TopicPointRow(p, p.id, p.groupId, p.order, maxOf(created, item?.updatedAt ?: 0L, p.updatedAt),
+            created, p.position)
+    }
 }
 
 // Reuse these payloads for both the local library and cloud deltas. Omitting the
@@ -114,8 +122,10 @@ internal fun DesktopTopicItem.toTopicJson(): JSONObject = JSONObject()
     .put("additionalNotes", additionalNotes ?: JSONObject.NULL)
     .put("richText", richText ?: JSONObject.NULL)
     .apply { if (updatedAt > 0L) put("updatedAt", updatedAt) }
+    .apply { attachmentName?.let { put("attachmentName", it) } }
 
 internal fun DesktopTopicPlacement.toTopicJson(): JSONObject = JSONObject()
     .put("id", id).put("groupId", groupId).put("itemId", itemId)
     .put("order", order).put("important", important).put("color", color)
     .apply { if (updatedAt > 0L) put("updatedAt", updatedAt) }
+    .apply { position?.writeTo(this) }

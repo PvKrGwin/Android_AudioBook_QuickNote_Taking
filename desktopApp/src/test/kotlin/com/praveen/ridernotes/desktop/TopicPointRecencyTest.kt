@@ -12,6 +12,32 @@ import kotlin.test.assertTrue
 
 class TopicPointRecencyTest {
     @Test
+    fun manualMoveMatchesVisibleOrderSurvivesCloudAndDoesNotTouchSharedItems() = withFixture { initial ->
+        fun folder(snapshot: BackupSnapshot) =
+            snapshot.placementsByLatestEdit(snapshot.placements.filter { it.groupId == "g" }).map { it.id }
+        assertEquals(listOf("p-new", "p-old"), folder(initial))
+        assertTrue(BackupEditor.movePlacement(initial, "p-new", -1) === initial)
+        assertTrue(BackupEditor.movePlacement(initial, "p-old", 1) === initial)
+        assertTrue(BackupEditor.movePlacement(initial, "p-old", -1, "p-shared") === initial)
+        val moved = BackupEditor.movePlacement(initial, "p-new", 1, "p-old")
+        assertEquals(listOf("p-old", "p-new"), folder(moved))
+        assertEquals(initial.items, moved.items)
+        assertEquals(initial.placements.last(), moved.placements.last())
+        assertEquals(folder(moved), folder(BackupImporter.reload(moved)))
+        assertTrue(BackupEditor.movePlacement(moved, "p-new", 1, "p-old") === moved)
+        val entries = DesktopDeltaJournal.reconcile(moved)
+        DesktopDeltaCloudTransport.publish(moved, entries, SyncManifestCodec.next(moved.syncManifest), null)
+        val restored = BackupImporter.import(moved.sourceZip)
+        try {
+            assertEquals(folder(moved), folder(restored))
+            val edited = BackupEditor.updateEditablePoint(restored, "new", "Next edit", "Some changes")
+            assertEquals(listOf("p-new", "p-old"), folder(edited))
+        } finally {
+            restored.extractedRoot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun newestEditsOverrideManualOrderAndLegacyPointsUseCreationTime() = withFixture { initial ->
         assertEquals(listOf("p-new", "p-old", "p-shared"), initial.placementsByLatestEdit().map { it.id })
         val edited = initial.copy(

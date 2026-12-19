@@ -42,13 +42,16 @@ class TopicZipAttachmentTest {
         var restored: BackupSnapshot? = null
         try {
             val added = BackupEditor.addAttachment(
-                BackupImporter.reopen(backup, working), "sub", source, "Read the included examples"
+                BackupImporter.reopen(backup, working), "sub", source, "Read the included examples",
+                heading = "Reading list"
             )
             val item = added.items.single()
             val originalPlacement = added.placements.single()
             val originalTarget = requireNotNull(item.target)
             val originalAsset = File(added.libraryRoot, originalTarget)
             assertEquals("ATTACHMENT", item.type)
+            assertEquals("Reading list", item.title)
+            assertEquals(source.name, item.attachmentDisplayName())
             assertEquals("sub", originalPlacement.groupId)
             assertTrue(TopicAttachmentFiles.isZip(originalTarget))
             assertEquals(source.name, TopicAttachmentFiles.displayName(originalTarget))
@@ -71,6 +74,7 @@ class TopicZipAttachmentTest {
             assertEquals(item.id, updated.id)
             assertEquals("ATTACHMENT", updated.type)
             assertEquals("Examples for this topic", updated.title)
+            assertEquals(replacement.name, updated.attachmentDisplayName())
             assertEquals("Read the included examples", updated.additionalNotes)
             assertEquals(linked.placements, replaced.placements)
             assertTrue(TopicAttachmentFiles.isZip(replacedTarget))

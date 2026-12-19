@@ -10,6 +10,13 @@ object TopicAttachmentFiles {
 
     fun displayName(target: String?): String = fileName(target).replaceFirst(generatedIdPrefix, "")
 
+    /** Stored targets may contain sanitized characters and a replacement ID. */
+    fun displayName(target: String?, originalName: String?): String =
+        originalName?.takeIf { it.isNotBlank() } ?: displayName(target)
+
+    fun requireHeading(input: String): String =
+        input.trim().also { require(it.isNotBlank()) { "Enter a heading for this attachment." } }
+
     fun openMimeType(target: String?, reportedMimeType: String?): String =
         if (isZip(target)) "application/zip"
         else reportedMimeType?.trim()?.takeIf(String::isNotEmpty) ?: "*/*"

@@ -19,11 +19,14 @@ import com.praveen.ridernotes.desktop.DesktopOutlinedButton as OutlinedButton
 import com.praveen.ridernotes.desktop.DesktopTextButton as TextButton
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image as ComposeImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -48,6 +52,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -74,7 +79,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -785,7 +792,7 @@ private fun RiderNotesDesktopApp(
         }.onFailure { status = "Could not restore the previous local copy: ${it.message}" }
     }
 
-    fun markChanged(updated: BackupSnapshot) {
+    fun commitChanges(updated: BackupSnapshot, promptToSync: Boolean) {
         if (DesktopWriteGate.readOnly) {
             showCloudChangeDialog = true
             status = "Read-only until the newer Cloud 1 revision is resolved"
@@ -847,8 +854,10 @@ private fun RiderNotesDesktopApp(
         dirty = true
         localChangedAt = changedAt
         status = persistenceError ?: "Local changes are ready — Sync now is recommended"
-        showSyncPrompt = true
+        if (promptToSync) showSyncPrompt = true
     }
+
+    fun markChanged(updated: BackupSnapshot) = commitChanges(updated, promptToSync = true)
 
     fun publishNow(
         forceAgainstRemote: SyncManifest? = null,
@@ -2146,6 +2155,18 @@ private fun RiderNotesDesktopApp(
                     TopicsScreen(
                         loaded, ::markChanged, audioPlayer, searchQuery,
                         onSearchQueryChange = { searchQuery = it },
+                        readOnly = cloudWriteLocked,
+                        onMovePoint = { id, delta, neighborId ->
+                            // Reject a queued second click on an obsolete row before writing its snapshot.
+                            if (snapshot !== loaded || pendingOfflineSnapshot != null || DesktopWriteGate.readOnly) {
+                                false
+                            } else {
+                                val updated = BackupEditor.movePlacement(loaded, id, delta, neighborId)
+                                // Keep undo, dirty tracking and revision checks for each consecutive move.
+                                if (updated !== loaded) commitChanges(updated, promptToSync = false)
+                                updated !== loaded
+                            }
+                        },
                         pendingTopicAudio = pendingTopicRecordings[sourcePath],
                         onPendingTopicAudio = { draft ->
                             pendingTopicRecordings = if (draft == null) pendingTopicRecordings - sourcePath
@@ -2957,6 +2978,8 @@ private fun TopicsScreen(
     audioPlayer: DesktopAudioPlayer,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
+    readOnly: Boolean,
+    onMovePoint: (String, Int, String) -> Boolean,
     pendingTopicAudio: Pair<String, File>?,
     onPendingTopicAudio: (Pair<String, File>?) -> Unit,
     onWarning: (String) -> Unit,
@@ -2997,8 +3020,10 @@ private fun TopicsScreen(
     var pointBody by remember { mutableStateOf("") }
     var pointRichBody by remember { mutableStateOf(TextFieldValue("")) }
     var pointNotes by remember { mutableStateOf("") }
-    var pendingAttachment by remember { mutableStateOf<File?>(null) }
-    var showAttachmentNotesDialog by remember { mutableStateOf(false) }
+    // Keep the chosen file bound to its destination even if a sync changes the selection.
+    var pendingAttachment by remember(snapshot.extractedRoot.absolutePath) {
+        mutableStateOf<Pair<String, File>?>(null)
+    }
     var showLegendDialog by remember { mutableStateOf(false) }
     var legendColor by remember { mutableStateOf("RED") }
     var legendMeaning by remember { mutableStateOf("") }
@@ -3040,7 +3065,9 @@ private fun TopicsScreen(
 
     fun saveTopicAudio(draft: Pair<String, File>? = pendingTopicAudio) {
         val (groupId, audio) = draft ?: return
-        runCatching { BackupEditor.addAttachment(snapshot, groupId, audio) }
+        // A recorder stop must still save immediately, including automatic stops and retries.
+        val recordedAt = audio.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
+        runCatching { BackupEditor.addAttachment(snapshot, groupId, audio, heading = "Recording · ${formatTime(recordedAt)}") }
             .onSuccess { updated ->
                 if (updated !== snapshot) {
                     onChanged(updated)
@@ -3105,8 +3132,35 @@ private fun TopicsScreen(
     }
 
     val placements = snapshot.placementsByLatestEdit(matchingPlacements
-        .filter { searchMode || it.groupId == selectedGroupId }
+        .filter { it.itemId in itemById && (searchMode || it.groupId == selectedGroupId) }
     )
+    val firstFolderId = placements.firstOrNull()?.groupId
+    val multipleFolders = searchMode && placements.any { it.groupId != firstFolderId }
+    val canReorder = !readOnly && !multipleFolders && snapshot.groups.any { it.id == firstFolderId }
+    fun movePoint(index: Int, delta: Int) {
+        if (!canReorder || DesktopWriteGate.readOnly) return
+        val point = placements.getOrNull(index) ?: return
+        val neighbor = placements.getOrNull(index + delta) ?: return
+        if (point.groupId != neighbor.groupId) return
+        runCatching { onMovePoint(point.id, delta, neighbor.id) }
+            .onSuccess { moved ->
+                if (!moved) return@onSuccess
+                // A keyed lazy list would otherwise anchor a first-row move to the old top point.
+                val first = pointsListState.firstVisibleItemIndex
+                val offset = pointsListState.firstVisibleItemScrollOffset
+                val destination = index + delta
+                val last = pointsListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: first
+                when {
+                    destination <= first -> pointsListState.requestScrollToItem(destination)
+                    destination > last -> pointsListState.requestScrollToItem(first + 1)
+                    else -> pointsListState.requestScrollToItem(first, offset)
+                }
+                pointHighlight = point.id to System.nanoTime()
+            }.onFailure {
+                DeviceStorageAlerts.report(it)
+                onWarning(it.message ?: "Could not move this point.")
+            }
+    }
     val requestedPlacement = requestedPointId?.let { id -> snapshot.placements.firstOrNull { it.id == id } }
     val requestedPointExists = requestedPlacement != null && requestedPlacement.itemId in itemById &&
         snapshot.groups.any { it.id == requestedPlacement.groupId }
@@ -3466,51 +3520,59 @@ private fun TopicsScreen(
         )
     }
 
-    if (showAttachmentNotesDialog) {
-        val zipAttachment = TopicAttachmentFiles.isZip(pendingAttachment?.name)
+    pendingAttachment?.let { (groupId, source) ->
+        val zipAttachment = TopicAttachmentFiles.isZip(source.name)
+        var heading by remember(groupId, source) { mutableStateOf("") }
+        var notes by remember(groupId, source) { mutableStateOf("") }
+        val folderExists = snapshot.groups.any { it.id == groupId }
         DesktopFormDialog(
-            onDismissRequest = {
-                showAttachmentNotesDialog = false
-                pendingAttachment = null
-                pointNotes = ""
-            },
-            title = { Text(if (zipAttachment) "ZIP archive notes" else "Attachment notes") },
+            onDismissRequest = { pendingAttachment = null },
+            title = { Text(if (zipAttachment) "Add ZIP archive" else "Add attachment") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(pendingAttachment?.name ?: "Selected attachment", fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(
-                        pointNotes,
-                        { pointNotes = it },
+                        value = heading,
+                        onValueChange = { heading = it },
+                        label = { Text("Heading") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
                         label = { Text(if (zipAttachment) "Notes about this ZIP archive (optional)"
                             else "Notes about this file or image (optional)") },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Text(source.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!folderExists) Text("This folder is no longer available.", color = MaterialTheme.colorScheme.error)
+                    else if (readOnly) Text("Resolve the newer cloud version to add this file.")
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val source = pendingAttachment
-                    val groupId = selectedGroupId
-                    if (DesktopBattery.lowPercent() != null) {
-                        onWarning(DesktopBattery.attachmentBlocked)
-                    } else if (source != null && groupId != null) {
-                        runCatching { BackupEditor.addAttachment(snapshot, groupId, source, pointNotes) }
-                            .onSuccess(onChanged).onFailure {
-                                DeviceStorageAlerts.report(it)
-                                onWarning(it.message ?: "Could not add this attachment.")
+                TextButton(
+                    enabled = !readOnly && folderExists && heading.isNotBlank(),
+                    onClick = {
+                        if (DesktopBattery.lowPercent() != null) {
+                            onWarning(DesktopBattery.attachmentBlocked)
+                            return@TextButton
+                        }
+                        runCatching {
+                            BackupEditor.addAttachment(snapshot, groupId, source, notes, heading = heading.trim())
+                        }.onSuccess { updated ->
+                            if (updated !== snapshot) {
+                                onChanged(updated)
+                                pendingAttachment = null
                             }
+                        }.onFailure {
+                            DeviceStorageAlerts.report(it)
+                            onWarning(it.message ?: "Could not add this attachment.")
+                        }
                     }
-                    showAttachmentNotesDialog = false
-                    pendingAttachment = null
-                    pointNotes = ""
-                }) { Text(if (zipAttachment) "Add ZIP" else "Add attachment") }
+                ) { Text(if (zipAttachment) "Add ZIP" else "Add attachment") }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showAttachmentNotesDialog = false
-                    pendingAttachment = null
-                    pointNotes = ""
-                }) { Text("Cancel") }
+                TextButton(onClick = { pendingAttachment = null }) { Text("Cancel") }
             }
         )
     }
@@ -3724,9 +3786,7 @@ private fun TopicsScreen(
                     TextButton(onClick = { saveTopicAudio() }) { Text("Retry saving recording") }
                 }
             }
-            if (searchMode || selected != null) {
-                Text("Points: latest edit first", fontSize = 12.sp)
-            }
+            if (multipleFolders) Text("Open a folder to reorder points.", fontSize = 12.sp)
             if (showTopicTools) BoxWithConstraints(Modifier.fillMaxWidth()) {
                 DesktopScrollColumn("Topic tools scrollbar", Modifier.heightIn(max = maxHeight * .48f)) {
                     if (!searchMode) selected?.let { group ->
@@ -3748,24 +3808,21 @@ private fun TopicsScreen(
                             }) { Text("+ Subfolder") }
                             TextButton(onClick = { pointNotes = ""; pointTitle = ""; pointRichBody = TextFieldValue(""); pointDialogMode = "TEXT" }) { Text("+ Text") }
                             TextButton(onClick = { pointNotes = ""; pointDialogMode = "LINK" }) { Text("+ Link") }
-                            TextButton(onClick = {
+                            TextButton(enabled = !readOnly, onClick = {
                                 if (DesktopBattery.lowPercent() != null) {
                                     onWarning(DesktopBattery.attachmentBlocked)
                                     return@TextButton
                                 }
                                 chooseAttachment()?.let { file ->
                                     runCatching { DeviceStorage.requireSpace(snapshot.libraryRoot, file.length()) }
-                                        .onSuccess {
-                                            pendingAttachment = file
-                                            pointNotes = ""
-                                            showAttachmentNotesDialog = true
-                                        }.onFailure {
+                                        .onSuccess { pendingAttachment = group.id to file }
+                                        .onFailure {
                                             DeviceStorageAlerts.report(it)
                                             onWarning(it.message ?: "Could not add this attachment.")
                                         }
                                 }
                             }) { Text("+ File") }
-                            TextButton(onClick = {
+                            TextButton(enabled = !readOnly, onClick = {
                                 if (DesktopBattery.lowPercent() != null) {
                                     onWarning(DesktopBattery.attachmentBlocked)
                                     return@TextButton
@@ -3776,11 +3833,7 @@ private fun TopicsScreen(
                                             "Choose a ZIP archive (.zip)."
                                         }
                                         DeviceStorage.requireSpace(snapshot.libraryRoot, file.length())
-                                    }.onSuccess {
-                                        pendingAttachment = file
-                                        pointNotes = ""
-                                        showAttachmentNotesDialog = true
-                                    }.onFailure {
+                                    }.onSuccess { pendingAttachment = group.id to file }.onFailure {
                                         DeviceStorageAlerts.report(it)
                                         onWarning(it.message ?: "Could not add this ZIP archive.")
                                     }
@@ -3947,6 +4000,8 @@ private fun TopicsScreen(
                                     item = item,
                                     placement = placement,
                                     serialNumber = index + 1,
+                                    onMoveUp = if (canReorder && index > 0) ({ movePoint(index, -1) }) else null,
+                                    onMoveDown = if (canReorder && index < placements.lastIndex) ({ movePoint(index, 1) }) else null,
                                     selected = placement.id in selectedPlacementIds,
                                     highlighted = pointHighlight?.first == placement.id,
                                     detailExpanded = placement.id == jumpExpandedPointId || savedExpanded,
@@ -4097,11 +4152,38 @@ private fun DesktopRichTextField(
 }
 
 @Composable
+private fun PointMoveArrow(pointNumber: Int, up: Boolean, action: (() -> Unit)?) {
+    val tint = if (up) pcStatusColor(Color(0xFF006958), Color(0xFF79E8CB))
+        else pcStatusColor(Color(0xFF69399C), Color(0xFFE0BFFF))
+    TextButton(
+        enabled = action != null,
+        onClick = { action?.invoke() },
+        modifier = Modifier.size(48.dp).semantics {
+            contentDescription = if (up) "Move point $pointNumber up" else "Move point $pointNumber down"
+        },
+        colors = ButtonDefaults.textButtonColors(contentColor = tint),
+        contentPadding = PaddingValues(0.dp)
+    ) {
+        val color = LocalContentColor.current
+        Canvas(Modifier.size(20.dp)) {
+            val tip = Offset(center.x, size.height * (if (up) .12f else .88f))
+            val shoulder = tip.y + size.height * (if (up) .31f else -.31f)
+            val stroke = 2.dp.toPx()
+            drawLine(color, tip, Offset(center.x, size.height - tip.y), stroke, StrokeCap.Round)
+            drawLine(color, tip, Offset(size.width * .19f, shoulder), stroke, StrokeCap.Round)
+            drawLine(color, tip, Offset(size.width * .81f, shoulder), stroke, StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
 private fun TopicPointCard(
     snapshot: BackupSnapshot,
     item: DesktopTopicItem,
     placement: DesktopTopicPlacement,
     serialNumber: Int,
+    onMoveUp: (() -> Unit)?,
+    onMoveDown: (() -> Unit)?,
     selected: Boolean,
     highlighted: Boolean,
     detailExpanded: Boolean,
@@ -4146,8 +4228,6 @@ private fun TopicPointCard(
     val expanded = detailExpanded || isCurrent
     val linkedBrowseUrl = linkedNote?.let(::noteBrowseUrl)
     val zipAttachment = item.type == "ATTACHMENT" && TopicAttachmentFiles.isZip(item.target)
-    val attachmentName = item.target?.takeIf { item.type == "ATTACHMENT" }
-        ?.let(TopicAttachmentFiles::displayName)
     val originalMissing = item.type == "RECORDING" &&
         (linkedNote == null || linkedNote.audioFile?.let {
             it.isFile || DesktopMediaStorage.isCloudOnly(snapshot, it)
@@ -4339,28 +4419,49 @@ private fun TopicPointCard(
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = mode.padding.dp, vertical = (mode.padding / 2).dp),
             verticalArrangement = Arrangement.spacedBy(mode.gap.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = selected, onCheckedChange = onSelectedChange)
-                Text(
-                    "$serialNumber. ${item.title}",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = if (mode == PcReadingMode.COMPACT) 14.sp else 16.sp,
-                    maxLines = if (expanded) Int.MAX_VALUE else 3,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (originalMissing) MaterialTheme.colorScheme.error
-                    else if (linkedBrowseUrl != null) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface,
-                    textDecoration = if (originalMissing) TextDecoration.LineThrough else TextDecoration.None,
-                    modifier = Modifier.weight(1f).then(
-                        if (linkedBrowseUrl != null) Modifier.clickable {
-                            DesktopInteractionSounds.playClick()
-                            openUrl(linkedBrowseUrl)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stacked = maxWidth < 228.dp + 136.dp * LocalDensity.current.fontScale
+                val controls: @Composable () -> Unit = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { onExpandedChange(!detailExpanded) },
+                            modifier = Modifier.size(48.dp).semantics {
+                                contentDescription = if (expanded) "Collapse point $serialNumber" else "Expand point $serialNumber"
+                            },
+                            contentPadding = PaddingValues(0.dp)
+                        ) { Text(if (expanded) "▴" else "▾", fontSize = 16.sp) }
+                        PointMoveArrow(serialNumber, up = true, action = onMoveUp)
+                        PointMoveArrow(serialNumber, up = false, action = onMoveDown)
+                    }
+                }
+                Column {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = selected, onCheckedChange = onSelectedChange)
+                        Text(
+                            "$serialNumber. ${item.title}",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = if (mode == PcReadingMode.COMPACT) 14.sp else 16.sp,
+                            maxLines = if (expanded) Int.MAX_VALUE else 3,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (originalMissing) MaterialTheme.colorScheme.error
+                            else if (linkedBrowseUrl != null) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface,
+                            textDecoration = if (originalMissing) TextDecoration.LineThrough else TextDecoration.None,
+                            modifier = Modifier.weight(1f).then(
+                                if (linkedBrowseUrl != null) Modifier.clickable {
+                                    DesktopInteractionSounds.playClick()
+                                    openUrl(linkedBrowseUrl)
+                                }
+                                else Modifier
+                            )
+                        )
+                        if (placement.important) {
+                            Text("★", color = pcStatusColor(Color(0xFF8A6100), Color(0xFFFFD466)), fontSize = 18.sp)
                         }
-                        else Modifier
-                    )
-                )
-                if (placement.important) Text("★", color = pcStatusColor(Color(0xFF8A6100), Color(0xFFFFD466)), fontSize = 18.sp)
-                PcAction(if (expanded) "▴" else "▾", { onExpandedChange(!detailExpanded) })
+                        if (!stacked) controls()
+                    }
+                    if (stacked) Box(Modifier.align(Alignment.End).horizontalScroll(rememberScrollState())) { controls() }
+                }
             }
             if (originalMissing) {
                 Text(
@@ -4392,7 +4493,9 @@ private fun TopicPointCard(
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("Type: ${if (zipAttachment) "ZIP archive" else item.type}", fontSize = 12.sp)
-                        attachmentName?.let { Text("File: $it", fontSize = 12.sp) }
+                        if (item.type == "ATTACHMENT") {
+                            Text("File: ${item.attachmentDisplayName()}", fontSize = 12.sp)
+                        }
                         pointBody?.takeIf(String::isNotBlank)?.let { body ->
                             if (item.type != "TEXT") Text("Additional notes", fontWeight = FontWeight.SemiBold)
                             Text(pcReadableRichText(TopicRichText.decode(body, item.richText).annotatedString,
@@ -4486,10 +4589,7 @@ private fun TopicPointCard(
                 }
                 }
             } else {
-                if (zipAttachment) {
-                    Text("ZIP archive · $attachmentName", fontSize = 12.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+                if (zipAttachment) Text("ZIP archive", fontSize = 12.sp)
                 if (mode != PcReadingMode.COMPACT) (item.additionalNotes ?: item.text)?.takeIf(String::isNotBlank)?.let {
                     Text(it, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
@@ -4553,6 +4653,7 @@ private fun topicPointMatchesSearch(
         item.title,
         item.text,
         item.additionalNotes,
+        if (item.type == "ATTACHMENT") item.attachmentDisplayName() else null,
         item.target?.let { File(it).name },
         linkedNote?.sourceApp,
         linkedNote?.title,
@@ -4705,6 +4806,8 @@ private fun UserManualScreen() {
                 "The most recent deletion can be restored with Undo before synchronization. " +
                 "Use ⋮ to add the recording to an existing Topic folder or create a new folder/subfolder. " +
                 "Topics can contain text, links, files, recordings, stars, colours, and ordered points. " +
+                "Use the arrows beside the expand button to move a point up or down one place in its folder. " +
+                "Give files and images a heading when you add them. Expand a point to see its filename. " +
                 "Every point has a serial number and checkbox. Selected points can be coloured, starred, unstarred, or deleted together. " +
                 "All deletion actions ask Yes/No first. Deleting a Topic folder also removes its subfolders and Topic placements, " +
                     "but preserves original media recordings that still belong to Notes. " +

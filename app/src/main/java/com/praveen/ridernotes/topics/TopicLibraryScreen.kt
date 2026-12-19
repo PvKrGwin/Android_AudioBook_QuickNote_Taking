@@ -21,15 +21,19 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,6 +49,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -63,15 +68,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -149,8 +160,8 @@ fun TopicLibraryScreen(
     var inputTitle by remember { mutableStateOf("") }
     var inputBody by remember { mutableStateOf("") }
     var inputNotes by remember { mutableStateOf("") }
-    var pendingAttachmentNotes by remember { mutableStateOf<String?>(null) }
-    var zipAttachmentOnly by remember { mutableStateOf(false) }
+    var attachmentDraft by rememberSaveable { mutableStateOf<TopicAttachmentDraft?>(null) }
+    var movingPoint by remember { mutableStateOf(false) }
     var actionPlacement by remember { mutableStateOf<TopicPlacement?>(null) }
     var linkItemId by remember { mutableStateOf<String?>(null) }
     var linkPickerGroupId by remember { mutableStateOf<String?>(null) }
@@ -190,6 +201,7 @@ fun TopicLibraryScreen(
     LaunchedEffect(readOnly) {
         if (readOnly) {
             dialog = null
+            attachmentDraft = null
             addMenuExpanded = false
             groupActionTarget = null
             actionPlacement = null
@@ -238,26 +250,32 @@ fun TopicLibraryScreen(
         inputNotes = ""
         editBody = TextFieldValue("")
         dialog = null
-        zipAttachmentOnly = false
+    }
+    fun beginAttachment(groupId: String, zipOnly: Boolean) {
+        if (!cloudReadOnly && !PhoneBattery.rejectAttachment(context)) {
+            attachmentDraft = TopicAttachmentDraft(groupId, zipOnly)
+        }
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val groupId = currentGroupId
-        if (uri != null && cloudReadOnly) {
+        val draft = attachmentDraft?.takeIf { it.picking } ?: return@rememberLauncherForActivityResult
+        attachmentDraft = null
+        if (cloudReadOnly) {
             mediaMessage = "Topics are read-only during sync. Finish syncing, then add the attachment again."
-        } else if (uri != null && groupId != null && !PhoneBattery.rejectAttachment(context)) {
+        } else if (uri == null) {
+            attachmentDraft = draft.copy(picking = false)
+        } else if (!PhoneBattery.rejectAttachment(context)) {
             runCatching { TopicLibraryRepository.addAttachment(
                 context,
-                groupId,
+                draft.groupId,
                 uri,
-                notes = pendingAttachmentNotes,
-                zipOnly = zipAttachmentOnly
+                heading = draft.heading,
+                notes = draft.notes,
+                zipOnly = draft.zipOnly
             ) }.onSuccess { refresh() }.onFailure {
                 PhoneStorageFeedback.report(context, it)
-                mediaMessage = it.message ?: "Could not add this attachment."
+                attachmentDraft = draft.copy(picking = false, error = it.message ?: "Could not add this attachment.")
             }
         }
-        pendingAttachmentNotes = null
-        zipAttachmentOnly = false
     }
     val replacementPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val itemId = editingItemId
@@ -286,8 +304,8 @@ fun TopicLibraryScreen(
     }
     val itemById = library.items.associateBy { it.id }
     val matchingPlacements = library.placements.filter { placement ->
-        val item = itemById[placement.itemId]
-        val linkedNote = item?.target?.let { target ->
+        val item = itemById[placement.itemId] ?: return@filter false
+        val linkedNote = item.target?.let { target ->
             savedNotes.firstOrNull { it.audioFile.name == target }
         }
         (filterColor == null || placement.color == filterColor) &&
@@ -311,6 +329,55 @@ fun TopicLibraryScreen(
     } else currentGroup?.id?.let { id ->
         library.placementsByLatestEdit(matchingPlacements.filter { it.groupId == id })
     }.orEmpty()
+    val mixedFolders = searchQuery.isNotBlank() && placements.any { it.groupId != placements.first().groupId }
+    val canMovePoints = !readOnly && !movingPoint && !mixedFolders
+    val displayedLibrary = library
+
+    fun movePoint(index: Int, delta: Int) {
+        if (!canMovePoints || movingPoint || cloudReadOnly || folderSelection.isPending ||
+            library !== displayedLibrary) return
+        val selected = placements.getOrNull(index) ?: return
+        val neighbor = placements.getOrNull(index + delta) ?: return
+        if (selected.groupId != neighbor.groupId) return
+        val folder = currentGroupId
+        val query = searchQuery
+        val color = filterColor
+        val starred = filterStarred
+        movingPoint = true
+        mediaScope.launch {
+            try {
+                // The repository also rebuilds the backup. Keep that work off the UI thread.
+                val (latest, error) = withContext(Dispatchers.IO) {
+                    val result = runCatching {
+                        if (!cloudReadOnly) TopicLibraryRepository.move(context, selected.id, delta, neighbor.id)
+                    }
+                    TopicLibraryRepository.load(context) to result.exceptionOrNull()
+                }
+                if (!cloudReadOnly && library === displayedLibrary) {
+                    if (error == null && latest != displayedLibrary && folder == currentGroupId &&
+                        query == searchQuery && color == filterColor && starred == filterStarred) {
+                        // Keep both rows visible when the top item changes its lazy-list key.
+                        val first = listState.firstVisibleItemIndex
+                        val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: first
+                        val destination = childGroups.size + index + delta + if (mediaMessage != null) 1 else 0
+                        when {
+                            destination <= first -> listState.requestScrollToItem(destination)
+                            destination > last -> listState.requestScrollToItem(first + 1)
+                            else -> listState.requestScrollToItem(first, listState.firstVisibleItemScrollOffset)
+                        }
+                        highlightedPointId = selected.id
+                    }
+                    library = latest
+                }
+                if (error != null) {
+                    PhoneStorageFeedback.report(context, error)
+                    mediaMessage = error.message ?: "Could not move this point."
+                }
+            } finally {
+                movingPoint = false
+            }
+        }
+    }
 
     LaunchedEffect(requestedPointId) {
         pendingPoint = null
@@ -526,23 +593,20 @@ fun TopicLibraryScreen(
         }
         resetInput(); refresh()
     }
-    if (dialog == "attachmentNote") InputDialog(
-        if (zipAttachmentOnly) "ZIP archive notes" else "Attachment notes",
-        if (zipAttachmentOnly) "Notes about this ZIP archive (optional)" else "Notes about this file or image (optional)",
-        inputNotes,
-        { inputNotes = it }, ::resetInput
-    ) {
-        if (cloudReadOnly) {
-            mediaMessage = "Topics are read-only during sync. Finish syncing, then add the attachment again."
-            pendingAttachmentNotes = null
-            resetInput()
-        } else if (PhoneBattery.rejectAttachment(context)) {
-            resetInput()
-        } else {
-            pendingAttachmentNotes = inputNotes
-            dialog = null
-            filePicker.launch(TopicAttachmentPicker.mimeTypes(zipAttachmentOnly))
-        }
+    attachmentDraft?.takeUnless { it.picking || readOnly }?.let { draft ->
+        AttachmentPointDialog(
+            draft = draft,
+            onChange = { attachmentDraft = it },
+            onCancel = { attachmentDraft = null },
+            onPick = {
+                val pending = attachmentDraft?.forPicker()
+                if (pending != null && !cloudReadOnly && !PhoneBattery.rejectAttachment(context)) {
+                    attachmentDraft = pending
+                    runCatching { filePicker.launch(TopicAttachmentPicker.mimeTypes(pending.zipOnly)) }
+                        .onFailure { attachmentDraft = draft.copy(error = "Could not open the file picker.") }
+                }
+            }
+        )
     }
     if (dialog == "recordings") {
         AlertDialog(onDismissRequest = { dialog = null }, title = { Text("Add recording") }, text = {
@@ -687,20 +751,12 @@ fun TopicLibraryScreen(
                     dialog = "link"
                 }) { Text("Add web link in this folder") }
                 TextButton(onClick = selectOption {
-                    if (!PhoneBattery.rejectAttachment(context)) {
-                        openPointFolder()
-                        inputNotes = ""
-                        zipAttachmentOnly = false
-                        dialog = "attachmentNote"
-                    }
+                    openPointFolder()
+                    beginAttachment(placement.groupId, zipOnly = false)
                 }) { Text("Add file in this folder") }
                 TextButton(onClick = selectOption {
-                    if (!PhoneBattery.rejectAttachment(context)) {
-                        openPointFolder()
-                        inputNotes = ""
-                        zipAttachmentOnly = true
-                        dialog = "attachmentNote"
-                    }
+                    openPointFolder()
+                    beginAttachment(placement.groupId, zipOnly = true)
                 }) { Text("Add ZIP archive in this folder") }
                 TextButton(onClick = selectOption {
                     openPointFolder()
@@ -952,8 +1008,8 @@ fun TopicLibraryScreen(
                 folderSelection.afterFeedback { toolsExpanded = !toolsExpanded }
             })
         }
-        if (currentGroup != null || searchQuery.isNotBlank()) {
-            Text("Points: latest edit first", style = MaterialTheme.typography.labelSmall,
+        if (mixedFolders && !readOnly) {
+            Text("Open a folder to reorder its points.", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (!toolsExpanded && (selectedPlacementIds.isNotEmpty() || filtering || searchQuery.isNotBlank())) {
@@ -1248,7 +1304,18 @@ fun TopicLibraryScreen(
                 ) {
                     Column(Modifier.padding(horizontal = mode.padding.dp, vertical = (mode.padding / 2).dp),
                         verticalArrangement = Arrangement.spacedBy(mode.gap.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        TopicPointHeader(
+                            pointNumber = displayIndex + 1,
+                            expanded = expanded,
+                            onExpand = { toggleExpanded(placement.id, expanded) },
+                            onOptions = if (readOnly) null else openPointOptions,
+                            onMoveUp = if (canMovePoints && displayIndex > 0) {
+                                { movePoint(displayIndex, -1) }
+                            } else null,
+                            onMoveDown = if (canMovePoints && displayIndex < placements.lastIndex) {
+                                { movePoint(displayIndex, 1) }
+                            } else null
+                        ) {
                             Checkbox(
                                 checked = placement.id in selectedPlacementIds,
                                 onCheckedChange = { checked ->
@@ -1271,10 +1338,6 @@ fun TopicLibraryScreen(
                                 )
                             }
                             if (placement.important) Text("★", color = adaptiveStatusColor(Color(0xFF8A6100), Color(0xFFFFD466)), fontWeight = FontWeight.Bold)
-                            ReadingAction(if (expanded) "▴" else "▾", onClick = {
-                                toggleExpanded(placement.id, expanded)
-                            })
-                            if (!readOnly) ReadingAction("⋮", onClick = openPointOptions, description = "Topic point options")
                         }
                         if (!expanded && mode != ReadingMode.COMPACT && item.type == TopicLibraryRepository.TYPE_TEXT) {
                             item.text?.takeIf { it.isNotBlank() }?.let {
@@ -1306,8 +1369,8 @@ fun TopicLibraryScreen(
                             }
                             Text(if (zipAttachment) "ZIP archive" else item.type.lowercase().replaceFirstChar { it.uppercase() },
                                 style = MaterialTheme.typography.labelSmall)
-                            if (zipAttachment) {
-                                Text("File: ${TopicAttachmentFiles.displayName(item.target)}",
+                            if (item.type == TopicLibraryRepository.TYPE_ATTACHMENT) {
+                                Text("File: ${item.attachmentDisplayName()}",
                                     style = MaterialTheme.typography.bodySmall)
                             }
                             displayBody?.takeIf(String::isNotBlank)?.let { body ->
@@ -1419,7 +1482,7 @@ fun TopicLibraryScreen(
                                                     val mime = TopicAttachmentFiles.openMimeType(target, context.contentResolver.getType(uri))
                                                     context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
                                                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                        .apply { clipData = ClipData.newRawUri(TopicAttachmentFiles.displayName(target), uri) })
+                                                        .apply { clipData = ClipData.newRawUri(item.attachmentDisplayName(), uri) })
                                                 }.onSuccess { mediaMessage = null }
                                                     .onFailure { mediaMessage = if (zipAttachment) "No app could open this ZIP archive." else "No app could open this attachment." }
                                             }.onFailure {
@@ -1456,19 +1519,11 @@ fun TopicLibraryScreen(
                     TextButton(onClick = { addMenuExpanded = false; dialog = "link" }) { Text("Web link") }
                     TextButton(onClick = {
                         addMenuExpanded = false
-                        if (!PhoneBattery.rejectAttachment(context)) {
-                            inputNotes = ""
-                            zipAttachmentOnly = false
-                            dialog = "attachmentNote"
-                        }
+                        beginAttachment(currentGroup.id, zipOnly = false)
                     }) { Text("File or image") }
                     TextButton(onClick = {
                         addMenuExpanded = false
-                        if (!PhoneBattery.rejectAttachment(context)) {
-                            inputNotes = ""
-                            zipAttachmentOnly = true
-                            dialog = "attachmentNote"
-                        }
+                        beginAttachment(currentGroup.id, zipOnly = true)
                     }) { Text("ZIP archive") }
                     TextButton(onClick = { addMenuExpanded = false; dialog = "recordings" }) { Text("Existing recording") }
                     TextButton(onClick = { addMenuExpanded = false; onStartRecording(currentGroup.id, null) }) { Text("New recording") }
@@ -1497,6 +1552,73 @@ fun TopicLibraryScreen(
             },
             confirmButton = { TextButton(onClick = { legendExpanded = false }) { Text("Close") } }
         )
+    }
+}
+
+@Composable
+private fun TopicPointHeader(
+    pointNumber: Int,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    onOptions: (() -> Unit)?,
+    onMoveUp: (() -> Unit)?,
+    onMoveDown: (() -> Unit)?,
+    heading: @Composable RowScope.() -> Unit
+) {
+    val controls: @Composable () -> Unit = {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            ReadingAction(
+                label = if (expanded) "▴" else "▾",
+                onClick = onExpand,
+                description = if (expanded) "Collapse point $pointNumber" else "Expand point $pointNumber",
+                modifier = Modifier.size(48.dp)
+            )
+            if (onOptions != null) {
+                PointMoveArrow(pointNumber, up = true, onClick = onMoveUp)
+                PointMoveArrow(pointNumber, up = false, onClick = onMoveDown)
+                ReadingAction("⋮", onClick = onOptions, description = "Topic point options", modifier = Modifier.size(48.dp))
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Keep a useful heading width even with large text. All four targets stay together.
+        if (onOptions != null && maxWidth < 272.dp + 112.dp * LocalDensity.current.fontScale) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = heading)
+                Box(Modifier.align(Alignment.End).horizontalScroll(rememberScrollState())) { controls() }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                heading()
+                controls()
+            }
+        }
+    }
+}
+
+@Composable
+private fun PointMoveArrow(pointNumber: Int, up: Boolean, onClick: (() -> Unit)?) {
+    val color = if (up) adaptiveStatusColor(Color(0xFF006958), Color(0xFF79E8CB))
+        else adaptiveStatusColor(Color(0xFF69399C), Color(0xFFE0BFFF))
+    TextButton(
+        onClick = { onClick?.invoke() },
+        enabled = onClick != null,
+        modifier = Modifier.size(48.dp).semantics {
+            contentDescription = if (up) "Move point $pointNumber up" else "Move point $pointNumber down"
+        },
+        shape = CircleShape,
+        colors = ButtonDefaults.textButtonColors(contentColor = color),
+        contentPadding = PaddingValues(0.dp)
+    ) {
+        val tint = LocalContentColor.current
+        Canvas(Modifier.size(20.dp)) {
+            val tip = Offset(center.x, size.height * (if (up) .12f else .88f))
+            val wingY = tip.y + size.height * (if (up) .31f else -.31f)
+            val stroke = 2.dp.toPx()
+            drawLine(tint, tip, Offset(center.x, size.height - tip.y), stroke, StrokeCap.Round)
+            drawLine(tint, tip, Offset(size.width * .19f, wingY), stroke, StrokeCap.Round)
+            drawLine(tint, tip, Offset(size.width * .81f, wingY), stroke, StrokeCap.Round)
+        }
     }
 }
 
@@ -1699,8 +1821,47 @@ private fun MobileRichTextField(
 @Composable private fun InputDialog(title: String, label: String, value: String, onChange: (String) -> Unit, onCancel: () -> Unit, enabled: Boolean = true, error: String? = null, onSave: () -> Unit) =
     AlertDialog(onDismissRequest = onCancel, title = { Text(title) }, text = { Column { OutlinedTextField(value, onChange, label = { Text(label) }); error?.let { Text(it, color = MaterialTheme.colorScheme.error) } } }, confirmButton = { TextButton(enabled = enabled, onClick = onSave) { Text("Save") } }, dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } })
 
-@Composable private fun TwoInputDialog(title: String, firstLabel: String, secondLabel: String, first: String, second: String, onFirst: (String) -> Unit, onSecond: (String) -> Unit, onCancel: () -> Unit, onSave: () -> Unit) =
-    AlertDialog(onDismissRequest = onCancel, title = { Text(title) }, text = { Column { OutlinedTextField(first, onFirst, label = { Text(firstLabel) }); Spacer(Modifier.height(8.dp)); OutlinedTextField(second, onSecond, label = { Text(secondLabel) }) } }, confirmButton = { TextButton(onClick = onSave) { Text("Save") } }, dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } })
+@Composable
+private fun AttachmentPointDialog(
+    draft: TopicAttachmentDraft,
+    onChange: (TopicAttachmentDraft) -> Unit,
+    onCancel: () -> Unit,
+    onPick: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(if (draft.zipOnly) "Add ZIP archive" else "Add file or image") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = draft.heading,
+                    onValueChange = { onChange(draft.copy(heading = it)) },
+                    label = { Text("Heading") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = draft.notes,
+                    onValueChange = { onChange(draft.copy(notes = it)) },
+                    label = { Text("Notes (optional)") },
+                    minLines = 2,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                draft.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = draft.heading.isNotBlank(), onClick = onPick) {
+                Text(if (draft.zipOnly) "Choose ZIP" else "Choose file")
+            }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+    )
+}
 
 @Composable private fun ThreeInputDialog(
     title: String,
@@ -1834,6 +1995,7 @@ private fun topicSearchMatches(item: TopicItem?, note: SavedVoiceNote?, query: S
         item?.title,
         item?.text,
         item?.additionalNotes,
+        item?.takeIf { it.type == TopicLibraryRepository.TYPE_ATTACHMENT }?.attachmentDisplayName(),
         item?.target,
         note?.sourceApp,
         note?.title,

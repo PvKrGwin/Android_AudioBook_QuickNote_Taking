@@ -658,10 +658,12 @@ class BackupEditingTest {
             snapshot, groupId, "Reference", "https://example.com", "Read section four"
         )
         snapshot = BackupEditor.addAttachment(
-            snapshot, groupId, attachment, "Diagram from the experiment"
+            snapshot, groupId, attachment, "Diagram from the experiment", heading = "  First sketch  "
         )
 
         assertEquals("Read section four", snapshot.items.first { it.type == "LINK" }.additionalNotes)
+        assertEquals("First sketch", snapshot.items.first { it.type == "ATTACHMENT" }.title)
+        assertEquals("diagram.png", snapshot.items.first { it.type == "ATTACHMENT" }.attachmentDisplayName())
         assertEquals("Diagram from the experiment", snapshot.items.first { it.type == "ATTACHMENT" }.additionalNotes)
     }
 

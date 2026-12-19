@@ -176,6 +176,7 @@ import com.praveen.ridernotes.voice.VoiceCommandListener
 import com.praveen.ridernotes.voice.VoiceCommandStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
@@ -185,6 +186,8 @@ import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+
+private enum class InitialNotes { LOADING, READY, FAILED }
 
 class MainActivity : ComponentActivity() {
     private val foregroundEntryPolicy by lazy {
@@ -233,7 +236,7 @@ class MainActivity : ComponentActivity() {
                 transcriptionBacklogMessage.value = transcriptionBacklog.statusMessage()
                 transcriptionBacklogBusy.value = transcriptionBacklog.isBusy()
                 if (cloudResolutionProgress.value == null && !transcriptionSnapshotChange && !importingNotesBackup) {
-                    refreshSavedNoteDisplay()
+                    requestNoteDisplay()
                 }
             }
         }
@@ -259,7 +262,7 @@ class MainActivity : ComponentActivity() {
     }
     private val scribStatusListener: () -> Unit = {
         if (!isDestroyed && cloudResolutionProgress.value == null && !transcriptionSnapshotChange && !importingNotesBackup) {
-            refreshSavedNoteDisplay()
+            requestNoteDisplay()
         }
     }
     private val cloudStatusPreferenceListener =
@@ -374,6 +377,10 @@ class MainActivity : ComponentActivity() {
     }
     private val savedNotes = mutableStateOf<List<SavedVoiceNote>>(emptyList())
     private val topicNotes = mutableStateOf<List<SavedVoiceNote>>(emptyList())
+    private val initialNotes = mutableStateOf(InitialNotes.LOADING)
+    private val noteReads = Channel<Long>(Channel.CONFLATED)
+    private var noteReadEpoch = 0L
+    private var checkLinksAfterRead = false
     private val topicRecordingActive = mutableStateOf(false)
     private val topicRecordingStartedAtElapsedMs = mutableStateOf<Long?>(null)
     private val recordingReceiver = object : BroadcastReceiver() {
@@ -462,6 +469,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             RiderNotesTheme {
                 val sound = LocalTapFeedbackOutput.current
+                LaunchedEffect(Unit) { readNoteDisplays() }
                 val handsFree by HandsFreeSession.state.collectAsState()
                 LaunchedEffect(sound) {
                     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -487,12 +495,18 @@ class MainActivity : ComponentActivity() {
                     onProcessTranscriptionBacklog = ::processTranscriptionBacklog,
                     savedNotes = savedNotes,
                     topicNotes = topicNotes,
+                    initialNotes = initialNotes,
                     playingFileName = playingFileName,
                     playingPositionMs = playingPositionMs,
                     playingDurationMs = playingDurationMs,
                     playbackPaused = playbackPaused,
                     mediaPlaybackMessage = mediaPlaybackMessage,
-                    onRefreshNotes = ::refreshSavedNotes,
+                    onRefreshNotes = {
+                        if (initialNotes.value == InitialNotes.FAILED) {
+                            initialNotes.value = InitialNotes.LOADING
+                            requestNoteDisplay(checkLinks = !transcriptionResumeLocked())
+                        } else refreshSavedNotes()
+                    },
                     onPlayNote = ::playOrPauseNote,
                     onStopNote = ::stopNotePlaybackFromControl,
                     onSeekNote = ::seekNotePlayback,
@@ -707,7 +721,7 @@ class MainActivity : ComponentActivity() {
         MediaControlGateway.observeActivePlayback(this)
         refreshSharedLinkStatus()
         refreshGestureActions()
-        refreshSavedNotes()
+        requestNoteDisplay(checkLinks = !transcriptionResumeLocked())
         transcriptionBacklog.start()
         diagnosticMediaSession.isActive = true
         voiceCommandsAvailable.value = VoiceCommandListener.isAvailable(this)
@@ -1321,6 +1335,7 @@ class MainActivity : ComponentActivity() {
             ScribTranscriber.isWriteLocked(this)
 
     private fun beginTranscriptionSnapshotChange() {
+        invalidateNoteReads()
         transcriptionSnapshotChange = true
         transcriptionBacklog.stop()
         if (transcriptionDownloadMessageActive) {
@@ -1333,6 +1348,11 @@ class MainActivity : ComponentActivity() {
     private fun endTranscriptionSnapshotChange() {
         ScribTranscriber.endSnapshotChange(this)
         transcriptionSnapshotChange = false
+        // A restore can interrupt the first scan. Once the caller clears its
+        // import/review flags, retry even if it ended without replacing data.
+        if (initialNotes.value == InitialNotes.LOADING) cloudSyncCompletionHandler.post {
+            if (!isDestroyed && initialNotes.value == InitialNotes.LOADING) requestNoteDisplay()
+        }
     }
 
     private fun refreshSavedNotes() {
@@ -1344,14 +1364,71 @@ class MainActivity : ComponentActivity() {
         transcriptionBacklog.requestScan()
     }
 
-    /** Display transcription progress without rescanning or modifying the queue. */
+    private data class NoteDisplay(
+        val all: List<SavedVoiceNote>,
+        val visible: List<SavedVoiceNote>,
+        val summary: TranscriptionQueueSummary
+    )
+
+    private fun readNoteDisplay(): NoteDisplay {
+        val all = SavedVoiceNoteRepository.load(applicationContext, includeTopicOnly = true)
+        return NoteDisplay(all, all.filterNot { it.topicOnly }, TranscriptionQueueSummary.from(all))
+    }
+
+    private fun noteReadBlocked() =
+        transcriptionSnapshotChange || importingNotesBackup || cloudResolutionProgress.value != null
+
+    private fun requestNoteDisplay(checkLinks: Boolean = false) {
+        if (noteReadBlocked()) return
+        checkLinksAfterRead = checkLinksAfterRead || checkLinks
+        noteReads.trySend(noteReadEpoch)
+    }
+
+    /** One reader, with at most one follow-up when Scrib reports several changes.
+     * Scanning transcripts, metadata and local files must not compete with drawing. */
+    private suspend fun readNoteDisplays() {
+        for (epoch in noteReads) {
+            if (epoch != noteReadEpoch || noteReadBlocked()) continue
+            val display = withContext(Dispatchers.IO) {
+                try { readNoteDisplay() } catch (_: Exception) { null }
+            }
+            if (epoch != noteReadEpoch || noteReadBlocked()) continue
+            if (display == null) {
+                if (initialNotes.value == InitialNotes.LOADING) initialNotes.value = InitialNotes.FAILED
+                continue
+            }
+            if (checkLinksAfterRead) {
+                checkLinksAfterRead = false
+                // Keep writes serialized with UI edits and recheck the cloud guard.
+                if (transcriptionForeground && !transcriptionResumeLocked() &&
+                    SavedVoiceNoteRepository.synchronizeYouTubeLinks(this, display.visible) > 0) {
+                    requestNoteDisplay()
+                    continue
+                }
+            }
+            publishNoteDisplay(display)
+        }
+    }
+
+    private fun invalidateNoteReads() {
+        noteReadEpoch++
+        checkLinksAfterRead = false
+    }
+
+    /** A direct edit (including delete's immediate result check) owns the next
+     * display. Never let a slower pre-edit scan overwrite it. */
     private fun refreshSavedNoteDisplay() {
-        if (transcriptionSnapshotChange || importingNotesBackup || cloudResolutionProgress.value != null) return
-        val allNotes = SavedVoiceNoteRepository.load(this, includeTopicOnly = true)
-        savedNotes.value = allNotes.filterNot { it.topicOnly }
-        topicNotes.value = allNotes
-        transcriptionQueueSummary.value = TranscriptionQueueSummary.from(allNotes)
+        if (noteReadBlocked()) return
+        invalidateNoteReads()
+        publishNoteDisplay(readNoteDisplay())
+    }
+
+    private fun publishNoteDisplay(display: NoteDisplay) {
+        savedNotes.value = display.visible
+        topicNotes.value = display.all
+        transcriptionQueueSummary.value = display.summary
         cloudSyncStatus.value = CloudSyncManager.status(this)
+        initialNotes.value = InitialNotes.READY
     }
 
     private fun deleteNotes(notes: List<SavedVoiceNote>): Boolean {
@@ -2342,6 +2419,7 @@ private fun DetectorScreen(
     onProcessTranscriptionBacklog: () -> Unit,
     savedNotes: State<List<SavedVoiceNote>>,
     topicNotes: State<List<SavedVoiceNote>>,
+    initialNotes: State<InitialNotes>,
     playingFileName: State<String?>,
     playingPositionMs: State<Long>,
     playingDurationMs: State<Long>,
@@ -2400,14 +2478,13 @@ private fun DetectorScreen(
     val readingPreferences = LocalReadingPreferences.current
     val readingSettings = readingPreferences.settings
     val selectedTab = remember { mutableStateOf(readingSettings.startTab) }
-    // Keep these outside the Home lazy item so scrolling/tab changes cannot replay an entrance.
-    var headerEntrancePlayed by rememberSaveable { mutableStateOf(false) }
-    var logoEntrancePlayed by rememberSaveable { mutableStateOf(false) }
-    var starFlourishPlayed by rememberSaveable { mutableStateOf(false) }
-    val headerEntrance = rememberBrandEntrance(headerEntrancePlayed, { headerEntrancePlayed = true },
-        startupMusicEnabled = readingSettings.startupMusic)
-    val starFlourish = rememberBrandEntrance(
-        starFlourishPlayed, { starFlourishPlayed = true }, durationMillis = 5_200
+    // Keep the shared clock outside lazy items so scrolling or a tab change cannot replay it.
+    var entrancePlayed by rememberSaveable { mutableStateOf(false) }
+    val entrance = rememberBrandEntrance(
+        alreadyPlayed = entrancePlayed,
+        onStarted = { entrancePlayed = true },
+        dataReady = initialNotes.value == InitialNotes.READY,
+        startupMusicEnabled = readingSettings.startupMusic
     )
     val expandedSources = remember { mutableStateOf(readingPreferences.expandedNoteSources()) }
     val expandedTitles = remember { mutableStateOf(readingPreferences.expandedNoteTitles()) }
@@ -2567,7 +2644,8 @@ private fun DetectorScreen(
     }
     val cloudWriteLocked = cloudSyncStatus.value.pendingRemote != null ||
         cloudSyncStatus.value.syncState == CloudSyncManager.SyncState.CLOUD_UPDATE_AVAILABLE
-    val topicPickerLibrary = remember { mutableStateOf(TopicLibraryRepository.load(context)) }
+    // The long-press action loads the current snapshot before it opens the picker.
+    val topicPickerLibrary = remember { mutableStateOf(TopicLibrary()) }
     val topicPickerGroupId = remember { mutableStateOf<String?>(null) }
     val topicPickerCreatingFolder = remember { mutableStateOf(false) }
     val topicPickerNewFolderName = remember { mutableStateOf("") }
@@ -2581,8 +2659,9 @@ private fun DetectorScreen(
         )
     }
     val setupGuideIsDemo = remember { mutableStateOf(false) }
-    val selectedNotes = savedNotes.value.filter {
-        it.audioFile.absolutePath in selectedNotePaths.value
+    val selectedNotes = remember(savedNotes.value, selectedNotePaths.value) {
+        if (selectedNotePaths.value.isEmpty()) emptyList()
+        else savedNotes.value.filter { it.audioFile.absolutePath in selectedNotePaths.value }
     }
 
     fun advanceSetupGuide() {
@@ -2978,7 +3057,7 @@ private fun DetectorScreen(
     }
 
     DeviceStorageDialog()
-    RiderOpeningScaffold(starFlourish) { innerPadding ->
+    RiderOpeningScaffold(entrance.stars) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -3000,12 +3079,12 @@ private fun DetectorScreen(
                 if (maxWidth < ((148f + 64f * actionCount) * fontScale).dp) {
                     // Give the brand and enlarged system text room instead of squeezing the title.
                     Column {
-                        RiderBrandHeader(headerEntrance, Modifier.fillMaxWidth())
+                        RiderBrandHeader(entrance.header, Modifier.fillMaxWidth())
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { actions() }
                     }
                 } else {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        RiderBrandHeader(headerEntrance, Modifier.weight(1f))
+                        RiderBrandHeader(entrance.header, Modifier.weight(1f))
                         actions()
                     }
                 }
@@ -3233,7 +3312,15 @@ private fun DetectorScreen(
             }
             Spacer(Modifier.height(2.dp))
 
-            when (selectedTab.value) {
+            if (initialNotes.value != InitialNotes.READY && (selectedTab.value == 1 ||
+                (selectedTab.value == 3 && !topicRecordingActive.value))) {
+                if (initialNotes.value == InitialNotes.LOADING) {
+                    Text("Loading saved notes…", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    Text("Saved notes could not be loaded.")
+                    ReadingAction("Retry", onClick = onRefreshNotes)
+                }
+            } else when (selectedTab.value) {
                 0 -> {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -3241,8 +3328,7 @@ private fun DetectorScreen(
                     ) {
                         item {
                             RiderArrivalLogo(
-                                alreadyPlayed = logoEntrancePlayed,
-                                onStarted = { logoEntrancePlayed = true },
+                                progress = entrance.logo,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(170.dp)
@@ -3802,13 +3888,15 @@ private fun DetectorScreen(
 
                 1 -> {
                     val notesSearchActive = notesSearchQuery.value.isNotBlank()
-                    val filteredNotes = savedNotes.value.filter {
-                        !notesSearchActive || savedNoteSearchMatches(it, notesSearchQuery.value)
-                    }
-                    val sortedNotes = when (readingSettings.noteOrder) {
-                        NoteOrder.NEWEST -> filteredNotes.sortedByDescending { it.recordedAtEpochMs }
-                        NoteOrder.OLDEST -> filteredNotes.sortedBy { it.recordedAtEpochMs }
-                        NoteOrder.TITLE -> filteredNotes.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+                    val sortedNotes = remember(savedNotes.value, notesSearchQuery.value, readingSettings.noteOrder) {
+                        val filteredNotes = if (!notesSearchActive) savedNotes.value else savedNotes.value.filter {
+                            savedNoteSearchMatches(it, notesSearchQuery.value)
+                        }
+                        when (readingSettings.noteOrder) {
+                            NoteOrder.NEWEST -> filteredNotes.sortedByDescending { it.recordedAtEpochMs }
+                            NoteOrder.OLDEST -> filteredNotes.sortedBy { it.recordedAtEpochMs }
+                            NoteOrder.TITLE -> filteredNotes.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+                        }
                     }
                     val notesBySource = remember(sortedNotes, readingSettings.notesGrouped) {
                         if (readingSettings.notesGrouped) {
@@ -3899,7 +3987,7 @@ private fun DetectorScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            if (selectedNotes.isNotEmpty()) "${selectedNotes.size} selected" else "${filteredNotes.size} notes",
+                            if (selectedNotes.isNotEmpty()) "${selectedNotes.size} selected" else "${sortedNotes.size} notes",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
