@@ -77,6 +77,47 @@ class CommandSpeechBoundaryTest {
         repeat(60) { assertNull(frame(1600, Float.NaN)) }
     }
 
+    @Test fun muchQuieterOngoingSpeechCanEndOnlyAfterASeparateLongerInterval() {
+        repeat(5) { frame(800, .92f) }
+        repeat(21) { frame(65, .88f) }
+        assertTrue(gate.quietSamples < 8_000)
+        assertFalse(gate.endedOverBackground)
+        frame(65, .85f)
+        assertTrue(gate.endedOverBackground)
+        assertEquals(CommandUtteranceDecision.Complete, commandUtteranceDecision(27 * 512L, gate.quietSamples))
+        gate.reset()
+        repeat(30) { frame(65, .88f) }
+        assertEquals(0, gate.quietSamples)
+    }
+
+    @Test fun softSpokenNumberAfterBackGetsItsOwnInterval() {
+        repeat(6) { frame(1600, .9f) }
+        repeat(11) { frame(55, .02f) }
+        repeat(14) { frame(170, .92f) }
+        assertTrue(gate.quietSamples < 8_000)
+        assertFalse(gate.endedOverBackground)
+        repeat(3) { frame(650, .81f) }
+        assertEquals(0, gate.quietSamples)
+        repeat(16) { frame(55, .04f) }
+        assertTrue(gate.quietSamples >= 8_000)
+        assertFalse(gate.endedOverBackground)
+    }
+
+    @Test fun shortBurstOrLoudClickCannotSetTheForegroundForAQuieterVoice() {
+        repeat(4) { frame(4000, .95f) }
+        repeat(25) { frame(100, .85f) }
+        frame(20_000, .93f)
+        repeat(25) { frame(100, .85f) }
+        assertEquals(0, gate.quietSamples)
+    }
+
+    @Test fun competingSpeechAtSimilarLevelStillRequiresAnActualBreak() {
+        repeat(8) { frame(660, .91f) }
+        repeat(86) { frame(180, .85f) }
+        assertEquals(CommandUtteranceDecision.TooLong, commandUtteranceDecision(94 * 512L, gate.quietSamples))
+        assertFalse(gate.endedOverBackground)
+    }
+
     @Test fun aSoftOnsetCannotPinTheEndpointBelowTheRoomForTheWholeCommand() {
         repeat(3) { frame(65, .88f) }
         repeat(4) { frame(1050, .91f) }

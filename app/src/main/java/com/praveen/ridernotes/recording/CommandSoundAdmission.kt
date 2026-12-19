@@ -151,8 +151,14 @@ internal class CommandSpeechBoundary {
     // Rejected but audible input cannot authorize a default rewind.
     var answerEnergy = false
         private set
-    var quietSamples = 0
-        private set
+    private var ordinaryQuiet = 0
+    private var weakerSound = 0
+    private var voicedRun = 0
+    private var foreground = -120.0
+    // The usual endpoint needs 500 ms. A relative drop with speech still
+    // present must last an extra 200 ms. Never add the two runs together.
+    val quietSamples: Int get() = maxOf(ordinaryQuiet, weakerSound - 3_200)
+    val endedOverBackground: Boolean get() = ordinaryQuiet < 8_000 && weakerSound >= 11_200
 
     fun observe(pcm: ShortArray, size: Int, limits: CommandSoundLevels, classify: (ShortArray) -> Float?): Long? {
         require(size in 0..pcm.size)
@@ -160,6 +166,7 @@ internal class CommandSpeechBoundary {
             recent.clear()
             energyGate.reset()
             buffered = 0
+            voicedRun = 0
             previous = -120.0
             beforePrevious = -120.0
             loudestDbfs = null
@@ -190,6 +197,8 @@ internal class CommandSpeechBoundary {
         beforePrevious = previous
         previous = db
         val strongSpeech = probability != null && probability >= .60f
+        val voicedFrame = strongSpeech && db >= limits.admissionDbfs
+        voicedRun = if (voicedFrame) voicedRun + 1 else 0
         if (start == null) {
             // Require at least 3 independently classified speech frames for a
             // short word. A single loud transient cannot take the fast path.
@@ -225,7 +234,16 @@ internal class CommandSpeechBoundary {
         val quiet = db < limits.endpointDbfs ||
             (nearRoom && (probability == null || probability < .35f)) ||
             (speechSupported && probability != null && probability < .20f && db <= peak - 4.0)
-        quietSamples = if (quiet) quietSamples + samples.size else 0
+        // A quieter conversation can keep Silero active well after the
+        // command. Require five consecutive voiced frames, then use the
+        // weakest of the last three as a sustained reference. A click,
+        // noise alone or a single high score cannot establish this level.
+        if (voicedRun >= 5) foreground = maxOf(foreground, sustained)
+        // A new syllable after a pause (e.g. Back ... twenty) gets a fresh
+        // interval even if it is softer than the opening word.
+        if (ordinaryQuiet >= 2_048 && voicedFrame) weakerSound = 0
+        ordinaryQuiet = if (quiet) ordinaryQuiet + samples.size else 0
+        weakerSound = if (db <= minOf(-44.4, foreground - 15.0)) weakerSound + samples.size else 0
     }
 
     fun reset() {
@@ -244,6 +262,9 @@ internal class CommandSpeechBoundary {
         ambient = null
         speechSupported = false
         answerEnergy = false
-        quietSamples = 0
+        ordinaryQuiet = 0
+        weakerSound = 0
+        voicedRun = 0
+        foreground = -120.0
     }
 }

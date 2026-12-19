@@ -933,7 +933,9 @@ internal class HandsFreeCommandCapture(
         }
         when (commandUtteranceDecision(commandAudio.sampleCount - speechStart, commandBoundary.quietSamples)) {
             CommandUtteranceDecision.Complete -> {
-                describeCapture("Complete", admittedCommandDbfs ?: levels.admissionDbfs)
+                val stage = if (commandBoundary.endedOverBackground)
+                    "Complete · foreground dropped for 700 ms" else "Complete"
+                describeCapture(stage, admittedCommandDbfs ?: levels.admissionDbfs)
                 submitAudio(commandAudio.since(speechStart), directBack = false)
             }
             CommandUtteranceDecision.TooLong -> {
