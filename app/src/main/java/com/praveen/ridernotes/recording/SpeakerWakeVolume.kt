@@ -46,17 +46,24 @@ internal class SpeakerWakePlayback(private val manager: AudioManager, private va
     @Volatile var detail = ""
         private set
 
-    private fun speaker(): SpeakerWakeVolume.Output? {
+    private fun selectedSpeakerId(): Int? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        return runCatching {
-            val output = manager.getAudioDevicesForAttributes(media).singleOrNull() ?: return null
-            if (output.type != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER || !output.isSink ||
-                manager.isVolumeFixed || manager.isStreamMute(AudioManager.STREAM_MUSIC)) return null
-            SpeakerWakeVolume.Output(output.id, manager.getStreamVolume(AudioManager.STREAM_MUSIC),
-                manager.getStreamMinVolume(AudioManager.STREAM_MUSIC),
-                manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
-        }.getOrNull()
+        return manager.getAudioDevicesForAttributes(media).singleOrNull()?.takeIf {
+            it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER && it.isSink
+        }?.id
     }
+
+    private fun speaker(): SpeakerWakeVolume.Output? = runCatching {
+        val id = selectedSpeakerId() ?: return@runCatching null
+        if (manager.isVolumeFixed || manager.isStreamMute(AudioManager.STREAM_MUSIC)) return@runCatching null
+        val min = manager.getStreamMinVolume(AudioManager.STREAM_MUSIC)
+        val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val level = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        // A headset may have connected during these calls. Never pair a stale
+        // speaker ID with a level read from a different device.
+        if (selectedSpeakerId() != id) return@runCatching null
+        SpeakerWakeVolume.Output(id, level, min, max)
+    }.getOrNull()
 
     fun lower() {
         if (volume.pending != null || !runCatching {
