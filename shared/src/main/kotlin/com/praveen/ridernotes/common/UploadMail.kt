@@ -25,6 +25,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.PI
@@ -121,29 +122,30 @@ internal fun UploadMailOverlay(state: UploadMailState, modifier: Modifier = Modi
     val clock = remember(request) { Animatable(0f) }
     var layer by remember { mutableStateOf<Rect?>(null) }
     val density = LocalDensity.current.density
-    val frame = layer
-    val origin = state.origin
-    val other = state.otherButton
-    val route = remember(frame, origin, other, density) {
-        if (frame == null || origin == null) null else uploadMailRoute(
-            frame.width, frame.height, density, origin.translate(-frame.topLeft), other?.translate(-frame.topLeft)
-        )
-    }
+    var flight by remember(request) { mutableStateOf<UploadMailRoute?>(null) }
     LaunchedEffect(request) {
         try {
             // A worker can signal success just before the new label has been laid out.
-            val measured = withTimeoutOrNull(450L) {
-                snapshotFlow { layer != null && state.origin != null }.first { it }
-            }
-            if (measured == true) clock.animateTo(1f, tween(MailDurationMs, easing = LinearEasing))
+            // Lock in one trajectory. Scrolling the second control into view should
+            // update its protected rectangle, never relocate the postbox mid-flight.
+            flight = withTimeoutOrNull(450L) {
+                snapshotFlow {
+                    val frame = layer ?: return@snapshotFlow null
+                    val button = state.origin ?: return@snapshotFlow null
+                    uploadMailRoute(frame.width, frame.height, density, button.translate(-frame.topLeft),
+                        state.otherButton?.translate(-frame.topLeft))
+                }.filterNotNull().first()
+            } ?: return@LaunchedEffect
+            clock.animateTo(1f, tween(MailDurationMs, easing = LinearEasing))
         } finally {
             state.finish(request)
         }
     }
     Canvas(modifier.onGloballyPositioned { layer = it.visibleOnScreen() }.graphicsLayer { }) {
-        if (route == null || frame == null || origin == null) return@Canvas
-        val a = origin.translate(-frame.topLeft).inflate(1f)
-        val b = other?.translate(-frame.topLeft)?.inflate(1f)
+        val route = flight ?: return@Canvas
+        val frame = layer ?: return@Canvas
+        val a = state.origin?.translate(-frame.topLeft)?.inflate(1f) ?: return@Canvas
+        val b = state.otherButton?.translate(-frame.topLeft)?.inflate(1f)
         // Even a tilted envelope, shadow or particle can never cover either green control.
         clipRect(a.left, a.top, a.right, a.bottom, ClipOp.Difference) {
             if (b == null) drawUploadMail(route, clock.value * MailDurationMs)
