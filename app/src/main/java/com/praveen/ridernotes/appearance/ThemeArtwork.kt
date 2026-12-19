@@ -101,7 +101,7 @@ fun ThemeArtwork(theme: ArtTheme, strength: Float, modifier: Modifier = Modifier
                         }
                     }
                     legacy to false
-                }.getOrNull()
+                }.getOrDefault(null to false)
             }
         }.value
     }

@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
@@ -30,15 +31,18 @@ import kotlin.random.Random
  */
 @Composable
 internal fun GoldenStarFlourish(progress: State<Float>, modifier: Modifier = Modifier) {
+    val finished by remember(progress) { derivedStateOf { progress.value >= 1f } }
+    if (finished) return
     val pattern = remember { createGoldenPattern(Random(Random.nextLong())) }
     val fourPointStar = remember { goldenStarShape(4, .20f) }
     val fivePointStar = remember { goldenStarShape(5, .43f) }
-    val visible by remember(progress) {
-        derivedStateOf { progress.value >= .36f && progress.value < 1f }
-    }
-    if (!visible) return
+    // Keep shader geometry fixed. Only the transform and opacity change for each glow.
+    val starGlow = remember { goldenGlow(Color(0xFFFFCE6B)) }
+    val trailGlow = remember { goldenGlow(Color(0xFFFFCF78)) }
 
-    Canvas(modifier.fillMaxSize()) {
+    // Prepare the overlay with the first layout. Stars invalidate their own layer
+    // without re-recording the underlying screen or adding a canvas mid-entrance.
+    Canvas(modifier.fillMaxSize().graphicsLayer { }) {
         val t = progress.value
         if (t < .36f || t >= 1f || size.width <= 0f || size.height <= 0f) return@Canvas
         val reveal = goldenPhase(t, .36f, .80f)
@@ -56,19 +60,12 @@ internal fun GoldenStarFlourish(progress: State<Float>, modifier: Modifier = Mod
                 val position = Offset(tip.x * size.width, tip.y * size.height)
                 // A quiet warm hue travels with the head; no screen-wide opaque flash.
                 if (trail.main) {
-                    val bloom = 42.dp.toPx()
-                    drawCircle(
-                        Brush.radialGradient(
-                            listOf(Color(0xFFFFCF78).copy(alpha = .065f * visibility), Color.Transparent),
-                            center = position, radius = bloom
-                        ),
-                        radius = bloom, center = position
-                    )
+                    drawGoldenGlow(trailGlow, position, 42.dp.toPx(), .065f * visibility)
                 }
                 drawGoldenStar(
                     position, if (trail.main) 3.8.dp.toPx() else 2.7.dp.toPx(),
                     visibility * if (trail.main) .85f else .65f,
-                    fourPointStar, rotation = trail.starRotation
+                    fourPointStar, starGlow, rotation = trail.starRotation
                 )
             }
         }
@@ -85,7 +82,7 @@ internal fun GoldenStarFlourish(progress: State<Float>, modifier: Modifier = Mod
             drawGoldenStar(
                 position, star.radiusDp.dp.toPx() * (.65f + .35f * glow),
                 glow * star.brightness,
-                if (star.fivePoint) fivePointStar else fourPointStar,
+                if (star.fivePoint) fivePointStar else fourPointStar, starGlow,
                 rotation = star.rotation + 12f * age
             )
         }
@@ -193,22 +190,28 @@ private fun DrawScope.drawGoldenTrail(trail: GoldenTrail, reveal: Float, visibil
     }
 }
 
+private fun goldenGlow(color: Color) =
+    Brush.radialGradient(listOf(color, Color.Transparent), center = Offset.Zero, radius = 1f)
+
+private fun DrawScope.drawGoldenGlow(brush: Brush, center: Offset, radius: Float, alpha: Float) {
+    withTransform({
+        translate(center.x, center.y)
+        scale(radius, radius, pivot = Offset.Zero)
+    }) {
+        drawCircle(brush = brush, radius = 1f, center = Offset.Zero, alpha = alpha)
+    }
+}
+
 private fun DrawScope.drawGoldenStar(
     center: Offset,
     radius: Float,
     alpha: Float,
     shape: Path,
+    glow: Brush,
     rotation: Float
 ) {
     if (alpha <= 0f || radius <= 0f) return
-    val bloom = radius * 4f
-    drawCircle(
-        Brush.radialGradient(
-            listOf(Color(0xFFFFCE6B).copy(alpha = .19f * alpha), Color.Transparent),
-            center = center, radius = bloom
-        ),
-        radius = bloom, center = center
-    )
+    drawGoldenGlow(glow, center, radius * 4f, .19f * alpha)
     withTransform({
         translate(center.x, center.y)
         rotate(rotation, pivot = Offset.Zero)
