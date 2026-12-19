@@ -5,6 +5,8 @@ import com.praveen.ridernotes.appearance.*
 import com.praveen.ridernotes.common.DeviceStorageDialog
 import com.praveen.ridernotes.common.DeviceStorageWarning
 import com.praveen.ridernotes.common.LocalButtonClickEffect
+import com.praveen.ridernotes.common.UploadMailState
+import com.praveen.ridernotes.common.uploadMailOrigin
 import com.praveen.ridernotes.recording.PhoneStorageFeedback
 
 import com.praveen.ridernotes.recording.PhoneBattery
@@ -469,14 +471,27 @@ class MainActivity : ComponentActivity() {
         setContent {
             RiderNotesTheme {
                 val sound = LocalTapFeedbackOutput.current
+                val uploadMail = remember { UploadMailState() }
                 LaunchedEffect(Unit) { readNoteDisplays() }
                 val handsFree by HandsFreeSession.state.collectAsState()
-                LaunchedEffect(sound) {
+                LaunchedEffect(sound, uploadMail) {
                     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                        CloudSyncManager.completedUploads.collect { sound.playSyncCompletion() }
+                        try {
+                            // This event is delivered to one collector. Keep chime and art together.
+                            CloudSyncManager.completedUploads.collect {
+                                sound.playSyncCompletion()
+                                val status = CloudSyncManager.status(this@MainActivity)
+                                if (canAnimateUpload(status.syncState, android.animation.ValueAnimator.areAnimatorsEnabled())) {
+                                    uploadMail.show()
+                                }
+                            }
+                        } finally {
+                            uploadMail.cancel()
+                        }
                     }
                 }
                 DetectorScreen(
+                    uploadMail = uploadMail,
                     detectorEnabled = detectorEnabled,
                     onOpenAccessibilitySettings = {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -584,6 +599,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 )
+                UploadMailWindow(uploadMail)
                 // Let an active recording finish before opening a modal cloud review.
                 cloudConflict.value?.takeUnless { recordingBusy.value }?.let { revision ->
                     val formatter = SimpleDateFormat("dd MMM yyyy, h:mm a", Locale.getDefault())
@@ -2403,6 +2419,7 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DetectorScreen(
+    uploadMail: UploadMailState,
     detectorEnabled: State<Boolean>,
     onOpenAccessibilitySettings: () -> Unit,
     microphoneEnabled: State<Boolean>,
@@ -3226,7 +3243,9 @@ private fun DetectorScreen(
                     Button(
                         onClick = onSyncNow,
                         enabled = topSyncEnabled,
-                        modifier = Modifier.weight(1f).syncNowSparkles(topSyncState.sparkleStyle),
+                        modifier = Modifier.weight(1f)
+                            .uploadMailOrigin(uploadMail, green = topSyncState == CloudSyncManager.SyncState.COMPLETED)
+                            .syncNowSparkles(topSyncState.sparkleStyle),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = topSyncColor,
                             contentColor = if (topSyncState == CloudSyncManager.SyncState.OFFLINE_PENDING) {
@@ -3765,7 +3784,10 @@ private fun DetectorScreen(
                                     Button(
                                         onClick = onSyncNow,
                                         enabled = syncEnabled,
-                                        modifier = Modifier.fillMaxWidth().syncNowSparkles(syncState.sparkleStyle),
+                                        modifier = Modifier.fillMaxWidth().uploadMailOrigin(
+                                            uploadMail, green = syncState == CloudSyncManager.SyncState.COMPLETED,
+                                            secondary = true
+                                        ).syncNowSparkles(syncState.sparkleStyle),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = syncContainerColor,
                                             contentColor = if (syncState == CloudSyncManager.SyncState.OFFLINE_PENDING) {

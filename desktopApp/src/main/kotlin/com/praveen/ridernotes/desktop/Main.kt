@@ -8,6 +8,9 @@ import com.praveen.ridernotes.common.DeviceStorageAlerts
 import com.praveen.ridernotes.common.DeviceStorageDialog
 import com.praveen.ridernotes.common.DeviceStorageWarning
 import com.praveen.ridernotes.common.PendingDeviceNotice
+import com.praveen.ridernotes.common.UploadMailOverlay
+import com.praveen.ridernotes.common.UploadMailState
+import com.praveen.ridernotes.common.uploadMailOrigin
 
 import com.praveen.ridernotes.common.CloudStorageFailure
 import com.praveen.ridernotes.common.TopicLink
@@ -101,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -173,11 +177,16 @@ fun main() = application {
             ImageIO.read(it)
         }
     }
+    val windowState = rememberWindowState()
+    val uploadMail = remember { UploadMailState() }
+    // Cancel even while the tray-hidden window has stopped drawing frames.
+    if (!windowVisible || windowState.isMinimized) SideEffect { uploadMail.cancel() }
     Window(
         onCloseRequest = {
             if (trayAvailable) windowVisible = false else exitApplication()
         },
         visible = windowVisible,
+        state = windowState,
         title = "Rider Notes PC"
     ) {
         LaunchedEffect(windowVisible, mediaNoteRequest) {
@@ -202,7 +211,12 @@ fun main() = application {
             CompositionLocalProvider(LocalDialogScrollColumn provides { label, modifier, arrangement, body ->
                 DesktopScrollColumn(label, modifier, verticalArrangement = arrangement, content = body)
             }) {
-                RiderNotesDesktopApp(mediaNoteRequest, tray, appIcon, globalHotkeyAvailable)
+                Box(Modifier.fillMaxSize()) {
+                    RiderNotesDesktopApp(mediaNoteRequest, tray, appIcon, globalHotkeyAvailable, uploadMail) {
+                        windowVisible && !windowState.isMinimized
+                    }
+                    UploadMailOverlay(uploadMail, Modifier.fillMaxSize())
+                }
             }
         }
     }
@@ -213,7 +227,9 @@ private fun RiderNotesDesktopApp(
     externalMediaNoteRequest: Int,
     tray: DesktopTrayController,
     appIcon: BufferedImage,
-    globalHotkeyAvailable: Boolean
+    globalHotkeyAvailable: Boolean,
+    uploadMail: UploadMailState,
+    windowIsVisible: () -> Boolean
 ) {
     val readingPreferences = LocalPcReading.current
     var showAppearance by remember { mutableStateOf(false) }
@@ -247,6 +263,7 @@ private fun RiderNotesDesktopApp(
     var dirty by remember { mutableStateOf(false) }
     var localChangedAt by remember { mutableStateOf<Long?>(null) }
     var syncSucceeded by remember { mutableStateOf(false) }
+    if (dirty || !syncSucceeded) SideEffect { uploadMail.cancel() }
     var undoReturnsDirty by remember { mutableStateOf(false) }
     var undoReturnsSecondaryOnly by remember { mutableStateOf(false) }
     val pendingChanges = remember { DesktopPendingChanges() }
@@ -992,7 +1009,14 @@ private fun RiderNotesDesktopApp(
                         status
                     )
                 }
-                if (syncSucceeded && markerError == null) DesktopInteractionSounds.playSyncComplete()
+                if (syncSucceeded && markerError == null) {
+                    DesktopInteractionSounds.playSyncComplete()
+                    // A cloud load can also turn the button green. Only a publish earns a flight.
+                    val uploaded = if (secondaryZipPath == null) result.primaryUpdated else result.secondaryMirrored
+                    if (uploaded && !dirty && windowIsVisible()) {
+                        uploadMail.show()
+                    }
+                }
                 if (deferredMediaNoteRequest) {
                     deferredMediaNoteRequest = false
                     showMediaNoteDialog = true
@@ -1729,7 +1753,7 @@ private fun RiderNotesDesktopApp(
                     else -> emptySet()
                 }
                 Button(enabled = dirty, onClick = { publishNow() },
-                    modifier = Modifier.desktopStatusShimmer(
+                    modifier = Modifier.uploadMailOrigin(uploadMail, green = !dirty && syncSucceeded).desktopStatusShimmer(
                         syncFeedback,
                         tint = if (dirty) Color(0xFFFFB8C2) else Color(0xFFC2FFD0),
                         cornerRadius = 100.dp
