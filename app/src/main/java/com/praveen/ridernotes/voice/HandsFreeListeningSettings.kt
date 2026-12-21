@@ -22,6 +22,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.FilterChip
+import com.praveen.ridernotes.recording.HandsFreeVoiceRange
 import kotlin.math.roundToInt
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -151,6 +153,10 @@ internal fun HandsFreeListeningSettings(
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Hands-free listening", fontWeight = FontWeight.Bold)
+            if (options.individualOnly) {
+                Text("Individual recording only · A wake phrase starts a note after the chime and announcement.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
             (startError ?: state.message)?.let { message ->
                 Text(
                     message,
@@ -181,10 +187,41 @@ internal fun HandsFreeListeningSettings(
             bluetoothPermissionMessage?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-            if (showCommands) HandsFreeCommandList()
+            if (showCommands) HandsFreeCommandList(individualOnly = options.individualOnly)
             if (showSettings) {
                 Text("Settings", fontWeight = FontWeight.SemiBold)
                 Text("Changes apply the next time you start listening.", style = MaterialTheme.typography.bodySmall)
+                ToggleChoice("Individual recording only", options.individualOnly) { enabled ->
+                    options = options.copy(individualOnly = enabled)
+                    WakeListeningPreferences.write(context, options)
+                }
+                Text("Say a wake phrase and wait for the chime, “Individual mode” and the start beep. Speak your note without saying Record. It saves after 5 seconds without speech or at 40 seconds, whichever comes first. Supported media pauses for the note and resumes after “Recording ended.”",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Voice pitch filter", fontWeight = FontWeight.SemiBold)
+                if (options.personalVoiceEnabled) {
+                    Text("Personal Voice Signature is on. Turn it off to use pitch filtering.",
+                        style = MaterialTheme.typography.bodySmall)
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (range in HandsFreeVoiceRange.entries) {
+                            val label = when (range) {
+                                HandsFreeVoiceRange.ANY -> "Off"
+                                HandsFreeVoiceRange.LOWER -> "Male · lower pitch"
+                                HandsFreeVoiceRange.HIGHER -> "Female · higher pitch"
+                            }
+                            FilterChip(
+                                selected = options.voiceRange == range,
+                                onClick = {
+                                    options = options.copy(voiceRange = range)
+                                    WakeListeningPreferences.write(context, options)
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    Text("Choose the range closest to your voice. The app ignores wake phrases and commands clearly outside it. Similar or overlapping voices, including navigation prompts, can still get through.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 ToggleChoice("Pause when Bluetooth signal is weak", options.pauseForWeakBluetooth) { enabled ->
                     bluetoothPermissionMessage = null
                     if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -401,6 +438,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                     state.suspendedForEnvironment && state.suspensionReasons.isEmpty() -> "Hands-free mode is waiting"
                     state.suspendedForEnvironment -> "Hands-free temporarily suspended"
                     state.suspendedForOwner -> "Hands-free mode is waiting"
+                    state.individualOnly -> "Hands-free · Individual recording only"
                     else -> "Hands-free mode is on"
                 },
                 style = MaterialTheme.typography.labelLarge,
@@ -432,7 +470,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (showCommands) HandsFreeCommandList(contentColor)
+                    if (showCommands) HandsFreeCommandList(contentColor, state.individualOnly)
                     if (showDiagnostics) {
                         Text("Diagnostics", fontWeight = FontWeight.SemiBold)
                         WakeSourceReadout(state.startedAtElapsedMs)
@@ -532,7 +570,19 @@ private fun HandsFreeSectionToggle(
 }
 
 @Composable
-private fun HandsFreeCommandList(contentColor: Color = MaterialTheme.colorScheme.primary) {
+private fun HandsFreeCommandList(
+    contentColor: Color = MaterialTheme.colorScheme.primary,
+    individualOnly: Boolean = false
+) {
+    if (individualOnly) {
+        Text("Individual recording only", fontWeight = FontWeight.SemiBold)
+        Text(VoiceWakeAddress.entries.joinToString(" · ") { it.displayName }, style = MaterialTheme.typography.bodySmall)
+        Text("Say one wake phrase. After the chime, “Individual mode” and beep, dictate your note. The app saves it after 5 seconds without speech or at 40 seconds and announces the end.",
+            style = MaterialTheme.typography.bodySmall)
+        Text("To finish early, say your wake phrase, wait for the chime and say Stop. Turn this option off to use media commands while waiting for a wake phrase.",
+            style = MaterialTheme.typography.bodySmall)
+        return
+    }
     var showVariants by rememberSaveable { mutableStateOf(false) }
     Text("Commands", fontWeight = FontWeight.SemiBold)
     Text("Say a wake phrase, wait for the 1.6-second musical wake chime to finish, then a command. Two short descending beeps mean repeat just the command after the alert; no new wake phrase needed.", style = MaterialTheme.typography.bodySmall)

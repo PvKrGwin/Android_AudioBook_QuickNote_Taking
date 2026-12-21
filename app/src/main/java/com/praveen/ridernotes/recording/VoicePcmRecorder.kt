@@ -25,7 +25,8 @@ internal class VoicePcmRecorder(
     private val onPcm: (ShortArray, Int) -> Unit,
     private val onFailure: (String) -> Unit,
     private val requireBuiltInMic: Boolean = false,
-    private val requirePreferredDevice: Boolean = false
+    private val requirePreferredDevice: Boolean = false,
+    private val individualOnly: Boolean = false
 ) {
     private val capturing = AtomicBoolean(false)
     private var input: AudioRecord? = null
@@ -93,6 +94,8 @@ internal class VoicePcmRecorder(
         val routeDeadline = SystemClock.elapsedRealtime() + ROUTE_TIMEOUT_MS
         val preferredRoute = strictPreferred?.let { VoicePcmPreferredRoutePolicy(it, SystemClock.elapsedRealtime()) }
         var confirmedBuiltInMic = false
+        // A delayed main-thread stop cannot add an extra audio frame to a quick note.
+        val budget = if (individualOnly) IndividualNoteSamples() else null
         var failure: Exception? = null
         try {
             while (capturing.get()) {
@@ -133,13 +136,15 @@ internal class VoicePcmRecorder(
                     SystemClock.sleep(10L)
                     continue
                 }
-                for (index in 0 until count) {
+                val keep = budget?.take(count) ?: count
+                if (keep == 0) continue
+                for (index in 0 until keep) {
                     val sample = samples[index].toInt()
                     encoded[index * BYTES_PER_SAMPLE] = sample.toByte()
                     encoded[index * BYTES_PER_SAMPLE + 1] = (sample shr 8).toByte()
                 }
-                if (!wave.append(encoded, count * BYTES_PER_SAMPLE)) break
-                if (capturing.get()) onPcm(samples, count)
+                if (!wave.append(encoded, keep * BYTES_PER_SAMPLE)) break
+                if (capturing.get()) onPcm(samples, keep)
             }
         } catch (error: Exception) {
             failure = error
@@ -270,5 +275,17 @@ internal class VoicePcmRecorder(
             .put("data".toByteArray(Charsets.US_ASCII))
             .putInt(size.toInt())
             .array()
+    }
+}
+
+/** The elapsed-time deadline owns stopping. Cap file length as well as elapsed time. */
+internal class IndividualNoteSamples {
+    private var remaining = (VoicePcmRecorder.SAMPLE_RATE * HandsFreeRecordingLimit.INDIVIDUAL_DURATION_MS / 1_000).toInt()
+
+    fun take(count: Int): Int {
+        require(count >= 0)
+        val keep = minOf(count, remaining)
+        remaining -= keep
+        return keep
     }
 }

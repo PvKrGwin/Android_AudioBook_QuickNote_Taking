@@ -7,6 +7,7 @@ package com.praveen.ridernotes.recording
  */
 internal class HandsFreeRecordingInactivity(private val timeoutMs: Long = TIMEOUT_MS) {
     private var activeLease: ControlLease? = null
+    private var intervalMs = timeoutMs
     private var lastSpeechAtMs = 0L
     private var lastObservedAtMs = 0L
     private var wasEligible = true
@@ -17,13 +18,14 @@ internal class HandsFreeRecordingInactivity(private val timeoutMs: Long = TIMEOU
     init { require(timeoutMs > 0L) }
 
     @Synchronized
-    fun onMicrophoneStarted(lease: ControlLease, nowMs: Long) {
+    fun onMicrophoneStarted(lease: ControlLease, nowMs: Long, individualOnly: Boolean = false) {
         if (lease.owner != ControlOwner.HANDS_FREE || nowMs < 0L) {
             cancel()
             return
         }
         if (activeLease == lease) return
         activeLease = lease
+        intervalMs = if (individualOnly) INDIVIDUAL_TIMEOUT_MS else timeoutMs
         lastSpeechAtMs = nowMs
         lastObservedAtMs = nowMs
         wasEligible = true
@@ -64,14 +66,14 @@ internal class HandsFreeRecordingInactivity(private val timeoutMs: Long = TIMEOU
             // onset never resets the clock. Repeated noise bursts cannot keep
             // extending this one bounded grace interval without confirmed speech.
             RecordingSpeechActivity.POSSIBLE_SPEECH -> {
-                if (nowMs - lastSpeechAtMs < timeoutMs) return false
+                if (nowMs - lastSpeechAtMs < intervalMs) return false
                 val onset = tentativeSpeechAtMs ?: nowMs.also { tentativeSpeechAtMs = it }
                 if (nowMs - onset < TENTATIVE_SPEECH_GRACE_MS) return false
             }
             RecordingSpeechActivity.NO_SPEECH -> Unit
             RecordingSpeechActivity.UNAVAILABLE -> return false
         }
-        if (nowMs - lastSpeechAtMs < timeoutMs) return false
+        if (nowMs - lastSpeechAtMs < intervalMs) return false
         stopRequested = true
         return true
     }
@@ -100,6 +102,7 @@ internal class HandsFreeRecordingInactivity(private val timeoutMs: Long = TIMEOU
     }
 
     companion object {
+        const val INDIVIDUAL_TIMEOUT_MS = 5_000L
         const val TIMEOUT_MS = 15_000L
         const val TENTATIVE_SPEECH_GRACE_MS = 500L
     }

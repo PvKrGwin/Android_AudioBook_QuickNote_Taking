@@ -3,6 +3,7 @@ package com.praveen.ridernotes.recording
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import com.praveen.ridernotes.voice.WakeListeningPreferences
 import android.content.pm.PackageManager
 import android.os.SystemClock
 import androidx.annotation.MainThread
@@ -29,7 +30,8 @@ internal object HandsFreeSession {
         val suspendedForEnvironment: Boolean = false,
         val suspensionReasons: Set<HandsFreeSuspensionReason> = emptySet(),
         val availabilityDetails: String? = null,
-        val lastAvailabilityDetails: String? = null
+        val lastAvailabilityDetails: String? = null,
+        val individualOnly: Boolean = false
     ) {
         val isActive: Boolean get() = startedAtElapsedMs != 0L
         val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
@@ -83,7 +85,8 @@ internal object HandsFreeSession {
         if (batteryTooLow(context)) return "Connect a charger or charge your phone to at least 15% to start hands-free listening."
 
         val startedAt = SystemClock.elapsedRealtime().coerceAtLeast(1L)
-        current.value = State(startedAt, "Starting hands-free listening…")
+        current.value = State(startedAt, "Starting hands-free listening…",
+            individualOnly = WakeListeningPreferences.read(context).individualOnly)
         val intent = Intent(context, VoiceRecordingService::class.java)
             .setAction(VoiceRecordingService.ACTION_ARM_HANDS_FREE)
             .putExtra(VoiceRecordingService.EXTRA_HANDS_FREE_STARTED_AT, startedAt)

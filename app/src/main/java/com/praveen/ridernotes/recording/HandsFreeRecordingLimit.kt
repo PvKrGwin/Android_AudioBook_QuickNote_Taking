@@ -10,7 +10,8 @@ internal class HandsFreeRecordingLimit {
     data class Deadline internal constructor(
         val lease: ControlLease,
         val microphoneStartedAtElapsedMs: Long,
-        val expiresAtElapsedMs: Long
+        val expiresAtElapsedMs: Long,
+        val individualOnly: Boolean = false
     )
 
     @Volatile var activeDeadline: Deadline? = null
@@ -22,7 +23,8 @@ internal class HandsFreeRecordingLimit {
     fun onMicrophoneStarted(
         lease: ControlLease,
         handsFreeRecording: Boolean,
-        startedAtElapsedMs: Long
+        startedAtElapsedMs: Long,
+        individualOnly: Boolean = false
     ): Deadline? {
         if (!handsFreeRecording || lease.owner != ControlOwner.HANDS_FREE || startedAtElapsedMs < 0L) {
             cancel()
@@ -30,7 +32,8 @@ internal class HandsFreeRecordingLimit {
         }
         // A repeated callback for this recording cannot extend its limit.
         activeDeadline?.takeIf { it.lease == lease }?.let { return it }
-        return Deadline(lease, startedAtElapsedMs, startedAtElapsedMs + DURATION_MS)
+        val duration = if (individualOnly) INDIVIDUAL_DURATION_MS else DURATION_MS
+        return Deadline(lease, startedAtElapsedMs, startedAtElapsedMs + duration, individualOnly)
             .also { activeDeadline = it; warnedDeadline = null }
     }
 
@@ -49,7 +52,7 @@ internal class HandsFreeRecordingLimit {
 
     @Synchronized
     fun claimWarning(expected: Deadline, nowElapsedMs: Long): Boolean {
-        if (activeDeadline !== expected || warnedDeadline === expected ||
+        if (expected.individualOnly || activeDeadline !== expected || warnedDeadline === expected ||
             nowElapsedMs < expected.expiresAtElapsedMs - WARNING_LEAD_MS ||
             nowElapsedMs >= expected.expiresAtElapsedMs) return false
         warnedDeadline = expected
@@ -72,7 +75,7 @@ internal class HandsFreeRecordingLimit {
     /** PCM-thread acceptance wins before an old main-thread timeout can stop the note. */
     @Synchronized
     fun continueAfterYes(expected: Deadline, currentLease: ControlLease?, acceptedAtElapsedMs: Long): Deadline? {
-        if (activeDeadline !== expected || warnedDeadline !== expected || currentLease != expected.lease ||
+        if (expected.individualOnly || activeDeadline !== expected || warnedDeadline !== expected || currentLease != expected.lease ||
             acceptedAtElapsedMs < expected.expiresAtElapsedMs - WARNING_LEAD_MS ||
             acceptedAtElapsedMs >= expected.expiresAtElapsedMs) return null
         return Deadline(expected.lease, expected.microphoneStartedAtElapsedMs, acceptedAtElapsedMs + DURATION_MS)
@@ -89,6 +92,7 @@ internal class HandsFreeRecordingLimit {
     }
 
     companion object {
+        const val INDIVIDUAL_DURATION_MS = 40_000L
         const val DURATION_MS = 6 * 60 * 1_000L
         const val WARNING_LEAD_MS = 30_000L
     }

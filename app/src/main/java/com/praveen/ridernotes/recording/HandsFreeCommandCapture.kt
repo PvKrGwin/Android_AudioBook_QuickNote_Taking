@@ -60,6 +60,9 @@ internal class HandsFreeCommandCapture(
     private var peak = 0
     private var sessionPeak = 0
     private val wakeOptions = WakeListeningPreferences.read(context)
+    private val voiceRange = wakeOptions.effectiveVoiceRange
+    private val pitchEnabled = voiceRange != HandsFreeVoiceRange.ANY
+    @Volatile private var pitchStatus = if (pitchEnabled) "Pitch preference · waiting for speech" else ""
     private val sourceSession = HandsFreeSession.state.value.startedAtElapsedMs
     private var sourceStream = Any()
     private val sourceMonitor get() = WakeSourceMonitor.active?.takeIf { it.session == sourceSession }
@@ -238,7 +241,9 @@ internal class HandsFreeCommandCapture(
             // Some players pause as soon as the wake cue takes transient focus.
             // Preserve the original item and play state for this whole wake turn.
             commandPlaybackTarget = lease to MediaControlGateway.voicePlaybackTarget(appContext)
-            commandVolumeTarget = lease to MediaControlGateway.voicePlaybackTarget(appContext, requireIdentifiedPaused = true)
+            if (!wakeOptions.individualOnly) {
+                commandVolumeTarget = lease to MediaControlGateway.voicePlaybackTarget(appContext, requireIdentifiedPaused = true)
+            }
             directBackWindow = directBack
             awaitingRewindDuration = false
             commandAfter = after
@@ -275,9 +280,49 @@ internal class HandsFreeCommandCapture(
         windowGeneration
     }
 
+    /** Check the same bounded utterance for local, Google and Scrib before
+     * any decoder can act on it. Personal enrollment bypasses this preference. */
+    private fun acceptsPitch(audio: FloatArray?, stage: String): Boolean {
+        if (!pitchEnabled) return true
+        val verdict = HandsFreePitchFilter.evaluate(audio ?: FloatArray(0), voiceRange)
+        pitchStatus = "$stage · ${verdict.detail}"
+        return verdict.accepted
+    }
+
+    private fun ignoreOtherPitch(generation: Long, directBack: Boolean) {
+        val action = synchronized(windowLock) {
+            if (!isCurrentWindow(generation)) return
+            val lease = windowLease ?: return
+            commandTurn.ignorePitch(lease, directBack, SystemClock.elapsedRealtime())
+        }
+        if (action == IgnoredPitchAction.CANCEL_SHORTCUT) {
+            // Do not give a rejected shortcut a retry or a default rewind.
+            postIfOpen {
+                if (isCurrentWindow(generation) && endWindow(expectedGeneration = generation)) {
+                    onDiagnostics(commandDiagnostics())
+                    onWakeStatus("Waiting for a wake phrase.")
+                }
+            }
+            return
+        }
+        synchronized(windowLock) {
+            if (!isCurrentWindow(generation)) return
+            localWords = "Ignored · outside selected pitch range"
+            localStatus = "Listening for another utterance in the same command window"
+            resetRequested.set(true)
+            submitted = false
+        }
+        postIfOpen { if (isCurrentWindow(generation)) onDiagnostics(commandDiagnostics()) }
+    }
+
     /** Reader-thread endpoint. Only an unresolved transcript needs the other engines. */
     private fun submitAudio(samples: FloatArray, directBack: Boolean) {
         val generation = claimSubmission(directBack) ?: return samples.fill(0f)
+        if (!acceptsPitch(samples, if (directBack) "Back shortcut" else "Command")) {
+            samples.fill(0f)
+            ignoreOtherPitch(generation, directBack)
+            return
+        }
         // Capture the route-specific embedding on the reader thread, once for
         // this exact utterance. Both local and Scrib results share this evidence.
         val voiceEvidence = personalVoice?.evidence(microphone.signatureRoute, samples,
@@ -484,11 +529,13 @@ internal class HandsFreeCommandCapture(
             cancelPersonalWakeProbe()
             wakeSpeakerFloorDbfs = measuredSpeakerFloor
             lastWakePhrase = phrase
-            clearCommandReadout()
+            if (!wakeOptions.individualOnly) clearCommandReadout()
             lastWakeAt = SystemClock.elapsedRealtime()
-            wakeSpeechStatus = "Wake accepted · command follows the cue"
+            wakeSpeechStatus = if (wakeOptions.individualOnly) "Wake accepted · individual note after the cue"
+                else "Wake accepted · command follows the cue"
             wakeCandidateWords = "Accepted wake · $phrase"
-            wakeCueStatus = "Wake accepted · preparing command microphone"
+            wakeCueStatus = if (wakeOptions.individualOnly) "Wake accepted · preparing acknowledgement"
+                else "Wake accepted · preparing command microphone"
             wakeFocusStatus = ""
             onWakeDetected(phrase)
             onDiagnostics(commandDiagnostics())
@@ -503,6 +550,11 @@ internal class HandsFreeCommandCapture(
             val mode = if (speakerWake) "speaker · transient" else "allow ducking"
             wakeFocusStatus = "Wake audio focus · $mode · " + if (granted) "granted" else "unavailable"
             onDiagnostics(commandDiagnostics())
+            if (wakeOptions.individualOnly) {
+                // No command follows this cue. Preserve the current audio route.
+                playWakeCue(generation)
+                return
+            }
             onWakeStatus("Wake detected · preparing command microphone")
             val audioGeneration = synchronized(windowLock) { ++audioPreparationGeneration }
             val requested = microphone.requestCommandInput {
@@ -808,8 +860,19 @@ internal class HandsFreeCommandCapture(
                 }
             },
             onResult = { played, details ->
-                if (played && isCurrentWindow(generation)) openCommandWindow(generation, details, 0L)
-                else failPendingWake(generation, details)
+                when (afterHandsFreeWakeCue(played, isCurrentWindow(generation) && commandAfter == Long.MAX_VALUE,
+                    wakeOptions.individualOnly)) {
+                    HandsFreeWakeAction.FAIL -> failPendingWake(generation, details)
+                    HandsFreeWakeAction.ASK -> openCommandWindow(generation, details, 0L)
+                    HandsFreeWakeAction.RECORD_INDIVIDUAL -> {
+                        wakeCueStatus = details
+                        lastCommandCapture = "Individual recording only · command skipped"
+                        onDiagnostics(commandDiagnostics())
+                        // Transfer the original input lease to normal note preparation.
+                        // finishCommand checks ownership, expiry and generation again.
+                        finishCommand(generation, VoiceCommand.RecordStandalone)
+                    }
+                }
             }
         )
     }
@@ -1019,6 +1082,14 @@ internal class HandsFreeCommandCapture(
                 localStatus = "No speech break · command not sent"
                 commandLevelStatus = "Command rejected · no 500 ms speech break before the capture limit"
                 describeCapture("No speech break", admittedCommandDbfs ?: levels.admissionDbfs)
+                if (pitchEnabled) {
+                    val audio = commandAudio.since(speechStart)
+                    val accepted = try { acceptsPitch(audio, "Command") } finally { audio.fill(0f) }
+                    if (!accepted) {
+                        claimSubmission(false)?.let { ignoreOtherPitch(it, false) }
+                        return
+                    }
+                }
                 rejectIncompleteCommand(directBack = false)
             }
             CommandUtteranceDecision.KeepListening -> Unit
@@ -1069,7 +1140,8 @@ internal class HandsFreeCommandCapture(
             val interrupted = synchronized(windowLock) {
                 // Acquiring the command mic is intentional and happens before
                 // the cue. Do not spend or invalidate its answer window here.
-                if (commandUntil != 0L && !directBackWindow && commandAfter == Long.MAX_VALUE) null
+                if (!wakeOptions.individualOnly && commandUntil != 0L && !directBackWindow &&
+                    commandAfter == Long.MAX_VALUE) null
                 else {
                     val generation = ++windowGeneration
                     val lease = windowLease
@@ -1094,10 +1166,15 @@ internal class HandsFreeCommandCapture(
             }
         },
         onReady = {
-            detector = ChitChatWakePcm(context, wakeOptions.threshold, retainMatchAudio = personalVoice != null)
-            commandRecognizer = runCatching { CommandWindowPcm(context) }
-                .onFailure(::disableLocalRecognizer).getOrNull()
-            if (commandRecognizer != null) localStatus = "Local command recognizer ready"
+            detector = ChitChatWakePcm(context, wakeOptions.threshold, retainMatchAudio = personalVoice != null,
+                pitchFallback = pitchEnabled)
+            // Saved wake aliases can still need the local decoder on a headset.
+            if (!wakeOptions.individualOnly || personalVoice != null) {
+                commandRecognizer = runCatching { CommandWindowPcm(context) }
+                    .onFailure(::disableLocalRecognizer).getOrNull()
+                if (commandRecognizer != null) localStatus = "Local command recognizer ready"
+            }
+            if (wakeOptions.individualOnly) localStatus = "Individual recording only · commands off"
             postIfOpen(onReady)
         },
         onFailure = { message -> postIfOpen { onFailure(message) } },
@@ -1369,7 +1446,7 @@ internal class HandsFreeCommandCapture(
                     null -> Unit
                 }
             }
-            commandUntil != 0L -> captureCommand(samples, count)
+            commandUntil != 0L -> if (!wakeOptions.individualOnly) captureCommand(samples, count)
             else -> {
                 val now = SystemClock.elapsedRealtime()
                 if (commandTurn.canWake(now) && !wakeQueued.get()) {
@@ -1383,7 +1460,7 @@ internal class HandsFreeCommandCapture(
                         postIfOpen { if (!paused.get() && commandUntil == 0L)
                             onWakeStatus("Waiting for Chit-Chat Notes, Tik-Tik Notes, Panda Notes, Hey Notes or Rider Notes.") }
                     }
-                    inlineBackAudio.accept(samples, count)
+                    if (!wakeOptions.individualOnly) inlineBackAudio.accept(samples, count)
                     if (microphone.signatureRoute == VoiceSignatureRoute.PHONE)
                         sourceMonitor?.append(sourceStream, samples, other, count, lag, personalVoice != null)
                     val matched = active.accept(samples, count)
@@ -1394,10 +1471,21 @@ internal class HandsFreeCommandCapture(
                     if (matched) {
                         val phrase = active.lastMatchedText?.takeIf { it.isNotBlank() }
                             ?: VoiceWakeAddress.displayForKeyword(keyword) ?: "Wake phrase"
-                        if (VoiceWakeAddress.isBackKeyword(keyword)) {
-                            if (!wakeOptions.requiresEnrolledWake) beginInlineBack(phrase)
+                        val shortcut = VoiceWakeAddress.isBackKeyword(keyword)
+                        if (!acceptsPitch(active.lastMatchedAudio, if (shortcut) "Back shortcut" else "Wake")) {
+                            // A stale enhancement of this same utterance must not
+                            // override a sufficiently clear live rejection.
+                            synchronized(windowLock) { if (commandUntil == 0L) windowGeneration++ }
+                            enhancement?.discardQueued()
+                            enhancementWindow?.reset()
+                            inlineBackAudio.reset()
+                            wakeCandidateWords = "Ignored · outside selected pitch range"
+                            postIfOpen { onDiagnostics(commandDiagnostics()) }
+                            return
                         }
-                        else if (personalVoice == null) wake(phrase)
+                        if (shortcut) {
+                            if (!wakeOptions.individualOnly && !wakeOptions.requiresEnrolledWake) beginInlineBack(phrase)
+                        } else if (personalVoice == null) wake(phrase)
                         else speakerRejected = checkNativePersonalWake(keyword, phrase, active.lastMatchedAudio)
                         if (nativeGroup != null)
                             sourceMonitor?.anchor(sourceStream)?.compare(active.lastTimedWords, keyword = true)
@@ -1448,6 +1536,7 @@ internal class HandsFreeCommandCapture(
                 "Mode: ${when {
                     commandTurn.cooldownRemaining(now) > 0L -> "Wake cooldown · ${(commandTurn.cooldownRemaining(now) + 999L) / 1000L}s"
                     directBackWindow -> "Inline Back phrase"
+                    commandUntil == 0L && wakeOptions.individualOnly -> "Waiting for wake phrase · individual notes only"
                     commandUntil == 0L -> "Waiting for wake phrase / Back shortcut"
                     commandAfter == Long.MAX_VALUE -> "Wake acknowledgement pending · commands blocked"
                     else -> "Command window"
@@ -1468,6 +1557,7 @@ internal class HandsFreeCommandCapture(
     private fun commandDiagnostics(): String {
         val age = lastWakeAt?.let { " · ${(SystemClock.elapsedRealtime() - it) / 1000}s ago" }.orEmpty()
         return "Last accepted wake · $lastWakePhrase$age\nLast wake cue · $wakeCueStatus\n" +
+            (if (pitchStatus.isEmpty()) "" else "$pitchStatus\n") +
             (if (wakeFocusStatus.isEmpty()) "" else "$wakeFocusStatus\n") +
             (if (lastCommandCapture.isEmpty()) "" else "Post-cue capture · $lastCommandCapture\n") +
             (if (savedWakeStatus.isEmpty()) "" else "$savedWakeStatus\n") +
@@ -1480,6 +1570,26 @@ internal class HandsFreeCommandCapture(
             "$commandLevelStatus\n$wakeSpeechStatus\n$wakeCandidateWords\n$personalVoiceStatus\nLocal words: $localWords\n$localStatus\n$googleStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
     }
 
+}
+
+internal enum class IgnoredPitchAction { CANCEL_SHORTCUT, KEEP_LISTENING }
+
+/** Ignore an unsolicited Back shortcut. A response in an existing turn
+ * counts as sound for a rewind prompt, never as an affirmative answer. */
+internal fun HandsFreeCommandTurn.ignorePitch(
+    lease: ControlLease, directBack: Boolean, nowMs: Long
+): IgnoredPitchAction {
+    if (directBack) return IgnoredPitchAction.CANCEL_SHORTCUT
+    noteRewindAnswer(lease, nowMs)
+    return IgnoredPitchAction.KEEP_LISTENING
+}
+
+internal enum class HandsFreeWakeAction { FAIL, ASK, RECORD_INDIVIDUAL }
+
+internal fun afterHandsFreeWakeCue(played: Boolean, current: Boolean, individualOnly: Boolean) = when {
+    !played || !current -> HandsFreeWakeAction.FAIL
+    individualOnly -> HandsFreeWakeAction.RECORD_INDIVIDUAL
+    else -> HandsFreeWakeAction.ASK
 }
 
 /** A stale cue completion cannot release a newer internal-audio lease. Used only on main. */

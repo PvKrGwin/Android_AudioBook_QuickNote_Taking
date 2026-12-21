@@ -32,6 +32,7 @@ internal class WakeEnhancementWorker(
     private val transcript = AtomicReference<Transcript?>(null)
     private val decoding = AtomicBoolean()
     private val waiting = WakeClipSlot() // reader-owned, at most one waiting clip
+    private val voiceRange = options.effectiveVoiceRange
     private var spotter: ChitChatWakePcm? = null
     private var earlySpotter: ChitChatWakePcm? = null
     private var verifier: VoiceSignatureVerifier? = null
@@ -148,7 +149,8 @@ internal class WakeEnhancementWorker(
             earlySpotter ?: ChitChatWakePcm(context, options.threshold,
                 retainMatchAudio = true, earlyWake = true).also { earlySpotter = it }
         } else spotter ?: ChitChatWakePcm(context, options.threshold,
-            retainMatchAudio = options.personalVoiceEnabled).also { spotter = it }
+            retainMatchAudio = options.personalVoiceEnabled,
+            pitchFallback = voiceRange != HandsFreeVoiceRange.ANY).also { spotter = it }
         val pcm = ShortArray(audio.size + 4_800) // 300 ms of silence for keyword right context
         for (i in audio.indices) pcm[i] = (audio[i] * 32768f).toInt().coerceIn(-32768, 32767).toShort()
         val phone = VoiceSignatureRoute.PHONE
@@ -190,6 +192,16 @@ internal class WakeEnhancementWorker(
                         rejected = "Only saved wakes · no phone samples for ${address.displayName}"
                         continue
                     }
+                    if (voiceRange != HandsFreeVoiceRange.ANY) {
+                        // Measure the matched words on this beam, before the
+                        // detector resets. Never substitute the whole scene.
+                        val decision = HandsFreePitchFilter.evaluate(detector.lastMatchedAudio ?: FloatArray(0), voiceRange)
+                        if (!decision.accepted) {
+                            rejected = decision.detail
+                            continue
+                        }
+                        return address to "${address.displayName} · ${decision.detail}"
+                    }
                     if (check == null || ids.isEmpty()) return address to "${address.displayName} · default wake"
                     val span = detector.lastMatchedAudio
                     val evidence = check.evidence(phone, span)
@@ -228,6 +240,12 @@ internal class WakeEnhancementWorker(
                 VoiceSignatureLearnedCommands.savedWakeIds(profile, literal.wakeKeyword).isEmpty()) {
                 if (check != null && profile == null) return null to "Phone profile unavailable"
                 onWords(timing)
+                if (voiceRange != HandsFreeVoiceRange.ANY) {
+                    // Literal recovery here requires the entire short endpoint
+                    // to match the wake, so its waveform is the evidence.
+                    val decision = HandsFreePitchFilter.evaluate(audio, voiceRange)
+                    return literal.takeIf { decision.accepted } to "Whole phrase · ${literal.displayName} · ${decision.detail}"
+                }
                 return literal to "Whole phrase · ${literal.displayName} · no saved speaker"
             }
             if (!saved || check == null || profile == null) return null to "No exact wake · no saved speaker"

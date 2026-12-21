@@ -158,6 +158,8 @@ object MediaControlGateway {
     private var voiceNoteContext: VoiceNoteMediaContext? = null
     @Volatile
     private var voiceNoteCommandMedia: VoiceCommandMedia? = null
+    // Never expose a quick note's temporary player to file naming or note metadata.
+    private var individualPlayback: VoiceNoteMediaContext? = null
     private val resumeHandler by lazy { Handler(Looper.getMainLooper()) }
     private var pendingVoiceNoteResume: VoiceNoteResume? = null
     private var resumeApplicationContext: Context? = null
@@ -214,6 +216,7 @@ object MediaControlGateway {
         voiceControlled: Boolean = false
     ): VoiceNoteMediaContext {
         voiceNoteCommandMedia = null
+        individualPlayback = null
         val controller = if (forceStandalone) null else try {
             // A paused or stale session must not turn a spontaneous thought
             // into a media-linked recording.
@@ -428,6 +431,40 @@ object MediaControlGateway {
 
     fun currentVoiceNoteContext(): VoiceNoteMediaContext? = voiceNoteContext
 
+    internal enum class IndividualPlayback { LEAVE_ALONE, HOLD, UNSAFE }
+
+    internal fun individualPlaybackPlan(
+        wasPlaying: Boolean, pendingSameItem: Boolean, identified: Boolean
+    ): IndividualPlayback = when {
+        !wasPlaying && !pendingSameItem -> IndividualPlayback.LEAVE_ALONE
+        !identified -> IndividualPlayback.UNSAFE
+        else -> IndividualPlayback.HOLD
+    }
+
+    /** Anchor to the pre-chime item even if transient audio focus already paused it.
+     * The service verifies pause both before the announcement and before recording. */
+    internal fun prepareIndividualPlayback(context: Context, target: VoicePlaybackTarget): Boolean {
+        val note = voiceNoteContext?.takeIf { it.isStandalone } ?: return false
+        if (target !is VoicePlaybackTarget.Available) return true
+        val pending = pendingVoiceNoteResume?.commandMedia?.hasSameItem(target.media) == true
+        when (individualPlaybackPlan(target.wasPlaying, pending, target.media.item != null)) {
+            IndividualPlayback.LEAVE_ALONE -> return true
+            IndividualPlayback.UNSAFE -> return false
+            IndividualPlayback.HOLD -> Unit
+        }
+        val result = withVoicePlayback(context, target, rejectCompetingPlayback = true) { controller, _, selected ->
+            individualPlayback = note.copy(
+                packageName = controller.packageName,
+                appName = appLabel(context, controller.packageName),
+                wasPlaying = true
+            )
+            voiceNoteCommandMedia = selected.media
+            cancelPendingVoiceResume(selected.media)
+            VoicePlaybackResult(VoicePlaybackStatus.SUCCESS, "")
+        }
+        return result.status == VoicePlaybackStatus.SUCCESS
+    }
+
     fun currentYouTubeIdentity(context: Context): MediaIdentity? {
         val controller = runCatching {
             findControllers(context)
@@ -457,7 +494,7 @@ object MediaControlGateway {
     }
 
     fun ensureVoiceNoteMediaPaused(context: Context): Boolean {
-        val savedContext = voiceNoteContext ?: return true
+        val savedContext = individualPlayback ?: voiceNoteContext ?: return true
         val commandMedia = voiceNoteCommandMedia
         if (savedContext.packageName == null || (!savedContext.wasPlaying && commandMedia == null)) return true
 
@@ -471,14 +508,19 @@ object MediaControlGateway {
             null
         } ?: return false
 
-        val state = controller.playbackState
-        if (commandMedia != null && !isVoicePlaybackState(state)) return false
-        if (!isPlayingState(state)) return true
+        try {
+            val state = controller.playbackState
+            if (commandMedia != null && !isVoicePlaybackState(state)) return false
+            if (!isPlayingState(state)) return true
 
-        if (supports(controller, PlaybackState.ACTION_PAUSE)) {
-            controller.transportControls.pause()
-        } else {
-            dispatchMediaKey(controller, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            if (supports(controller, PlaybackState.ACTION_PAUSE)) {
+                controller.transportControls.pause()
+            } else {
+                dispatchMediaKey(controller, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            }
+        } catch (_: RuntimeException) {
+            // Session removed or access revoked while confirming the pause.
+            return false
         }
         if (commandMedia != null && !savedContext.wasPlaying) {
             voiceNoteContext = savedContext.copy(wasPlaying = true)
@@ -619,7 +661,9 @@ object MediaControlGateway {
         delayMs: Long = 1_500L,
         deferForCall: Boolean = false
     ) {
-        val savedContext = voiceNoteContext
+        val playbackOnly = individualPlayback != null
+        val savedContext = individualPlayback ?: voiceNoteContext
+        individualPlayback = null
         val commandMedia = voiceNoteCommandMedia
         voiceNoteContext = null
         voiceNoteCommandMedia = null
@@ -627,14 +671,15 @@ object MediaControlGateway {
             (commandMedia == null || commandMedia.item != null)
         ) {
             pendingVoiceNoteResume?.scheduled?.let { resumeHandler.removeCallbacks(it) }
-            pendingVoiceNoteResume = VoiceNoteResume(savedContext.packageName, savedContext.appName, delayMs, commandMedia)
+            pendingVoiceNoteResume = VoiceNoteResume(savedContext.packageName, savedContext.appName, delayMs,
+                commandMedia, restoreHandsFreeHold = playbackOnly)
         }
         if (!deferForCall) scheduleVoiceNoteResume(context)
     }
 
     /**
      * Consume the completed note's original media target for an explicit command.
-     * Null means the note was standalone. Missing/stale targets remain unavailable;
+     * Null means the note was standalone without a temporary player. Missing/stale targets remain unavailable;
      * they must never fall back to another app's current media session.
      */
     internal fun finishVoiceNoteForCommand(lease: ControlLease): VoicePlaybackTarget? {
@@ -643,7 +688,8 @@ object MediaControlGateway {
             control.operation != ControlOperation.RECORDING || control.phase != ControlPhase.FINISHING) {
             return VoicePlaybackTarget.Unavailable(playbackOwnershipFailure())
         }
-        val savedContext = voiceNoteContext
+        val savedContext = individualPlayback ?: voiceNoteContext
+        individualPlayback = null
         val media = voiceNoteCommandMedia
         voiceNoteContext = null
         voiceNoteCommandMedia = null

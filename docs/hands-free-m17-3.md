@@ -1,5 +1,15 @@
 # M17.3 hands-free recognition
 
+## Experimental hands-free options
+
+Stop listening, open **Home → Hands-free listening → Show settings**, choose either or both options, then start listening again. Both default to off.
+
+* **Voice pitch filter** is available when **Personal Voice Signature** is off. Choose **Male · lower pitch** or **Female · higher pitch** for your own voice. Try the lower range if higher-pitched navigation prompts trigger commands. The on-device filter compares the pitch of each wake or command with the chosen range. It ignores a clearly opposing range, including during recording. Uncertain, overlapping and short samples go through the usual checks. Pitch cannot identify someone or reliably tell their gender. Navigation speech can still be audible in your note and count as speech for the silence timer.
+* **Individual recording only** skips the command prompt. Say **Hey Notes**, wait for the wake chime, **Individual mode** and the beep, then dictate. The app saves the standalone note after five seconds without detected speech or at 40 seconds, whichever comes first. The clock starts when the recording microphone opens. A short beep signals four seconds left. The app announces **Recording ended**. You can also use the usual Stop command. If speech detection is unavailable, the 40-second cap still applies. Turn this option off for ordinary commands and the regular hands-free note limits.
+* For a playing item exposed through Android media controls, the shortcut remembers the player and item before the wake chime, confirms the pause before recording, and requests playback after the end announcement and the usual delay. A paused item stays paused. The note has no link to the player. Enable notification access to let Rider Notes find active media sessions. A player without an accessible session cannot be controlled. If a detected playing item cannot be identified or its pause cannot be confirmed, the shortcut cancels the start. A call defers resumption. A replacement item or another active player blocks automatic restoration.
+
+To check a build, first use a paused audiobook. Record a short note, leave five seconds of silence and verify that the book stays paused. Next start the book and dictate continuously through the four-second warning. Check that the note ends at 40 seconds, playback resumes after the announcement and neither note contains a media link. Repeat with the other voice range and a navigation prompt, then turn both options off and verify the normal command prompt.
+
 ## Try it on your phone
 
 1. Stop listening. Open **Home → Hands-free listening → Show settings**.

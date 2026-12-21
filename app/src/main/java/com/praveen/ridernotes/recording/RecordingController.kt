@@ -135,7 +135,10 @@ object RecordingController {
     fun blockingCloudRevision(context: Context) = pendingCloudRevision(context)
 
     /** Borrowed lease stays owned on refusal, until the caller finishes its feedback. */
-    internal fun prepareHandsFreeRecording(context: Context, standalone: Boolean, lease: ControlLease): String? {
+    internal fun prepareHandsFreeRecording(
+        context: Context, standalone: Boolean, lease: ControlLease,
+        individualPlayback: MediaControlGateway.VoicePlaybackTarget? = null
+    ): String? {
         val state = ControlOwnership.snapshot
         if (lease.owner != ControlOwner.HANDS_FREE || !ControlOwnership.isCurrent(lease) ||
             state.operation != ControlOperation.INPUT || state.phase != ControlPhase.ACCEPTED) return busyMessage()
@@ -146,11 +149,19 @@ object RecordingController {
         if (!ControlOwnership.promote(lease, ControlOperation.RECORDING)) return busyMessage()
         try {
             MediaControlGateway.prepareForVoiceNote(context, forceStandalone = standalone, voiceControlled = true)
+            if (standalone && individualPlayback != null &&
+                !MediaControlGateway.prepareIndividualPlayback(context, individualPlayback)) {
+                MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
+                return "Recording cancelled. Couldn't safely pause and resume the original media item."
+            }
         } catch (error: RuntimeException) {
             MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
             return "Recording could not start: ${error.javaClass.simpleName}"
         }
-        if (!markPreparing(context, lease, voiceControlled = true)) return busyMessage()
+        if (!markPreparing(context, lease, voiceControlled = true)) {
+            MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
+            return busyMessage()
+        }
         acceptedRecordingId = lease.id
         return null
     }

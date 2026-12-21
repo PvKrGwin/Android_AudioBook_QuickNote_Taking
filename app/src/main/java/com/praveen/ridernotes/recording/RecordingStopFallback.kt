@@ -23,7 +23,8 @@ internal class RecordingStopFallback(
     private val awaitingRewindDuration: () -> Boolean = { false },
     private val awaitingContinuation: () -> Boolean = { false },
     private val onContinuationReply: (RecordingContinuationReply, String, Long) -> Unit = { _, _, _ -> },
-    private val acceptsResult: () -> Boolean = { true }
+    private val acceptsResult: () -> Boolean = { true },
+    private val voiceRange: HandsFreeVoiceRange = HandsFreeVoiceRange.ANY
 ) : AutoCloseable {
     private data class Candidate(val samples: FloatArray, val commandGeneration: Long?)
     private val history = RecentVoiceSamples(16000 * 4)
@@ -116,7 +117,7 @@ internal class RecordingStopFallback(
             val duration = lastSpeechEnd - speechStart
             val minimum = if (speechCommandGeneration != null) MIN_ARMED_SPEECH else MIN_SPEECH
             if (!overlong && duration in minimum..MAX_SPEECH) {
-                submissions.offer(
+                offer(
                     // Pre-roll for an authorized bare command cannot reach back
                     // across the cue to unrelated audio from before its window.
                     Candidate(history.since((speechStart - PRE_ROLL).coerceAtLeast(
@@ -149,7 +150,7 @@ internal class RecordingStopFallback(
     fun prepareForCue() {
         val duration = lastSpeechEnd - speechStart
         if (speechStart >= 0L && !overlong && duration in MIN_SPEECH..MAX_SPEECH) {
-            submissions.offer(Candidate(history.since((speechStart - PRE_ROLL).coerceAtLeast(0L)), null),
+            offer(Candidate(history.since((speechStart - PRE_ROLL).coerceAtLeast(0L)), null),
                 nowMs = history.sampleCount * 1_000L / 16_000L)
         }
         speechStart = -1L
@@ -157,6 +158,20 @@ internal class RecordingStopFallback(
         overlong = false
         quiet = 0
         speechCommandGeneration = null
+    }
+
+    /** Filter both ordinary and pre-cue utterances before Scrib submission.
+     * Rejected speech cannot occupy the decoder or start its cooldown. */
+    private fun offer(candidate: Candidate, nowMs: Long) {
+        if (voiceRange != HandsFreeVoiceRange.ANY) {
+            val decision = HandsFreePitchFilter.evaluate(candidate.samples, voiceRange)
+            if (!decision.accepted) {
+                candidate.samples.fill(0f)
+                onDiagnostic("Scrib fallback · ${decision.detail}")
+                return
+            }
+        }
+        if (!submissions.offer(candidate, nowMs)) candidate.samples.fill(0f)
     }
 
     /** PCM-thread timeout boundary: remove all old audio and invalidate its callback. */

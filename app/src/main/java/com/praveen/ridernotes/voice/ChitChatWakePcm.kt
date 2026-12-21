@@ -13,7 +13,8 @@ internal class ChitChatWakePcm(
     val threshold: Float,
     private val target: Target = Target.Wake,
     private val retainMatchAudio: Boolean = false,
-    private val earlyWake: Boolean = false
+    private val earlyWake: Boolean = false,
+    private val pitchFallback: Boolean = false
 ) : AutoCloseable {
     enum class Target(internal val assetFileName: String) {
         Wake("chit_chat_wake.txt"),
@@ -55,7 +56,8 @@ internal class ChitChatWakePcm(
     private var closed = false
     // A native silence reset can restart token times inside a long-lived stream.
     // Never use an old slice as the speaker evidence for a new detection.
-    private val matchHistory = if (retainMatchAudio && target == Target.Wake) RecentVoiceSamples(16_000 * 4) else null
+    private val matchHistory = if (pitchFallback || (retainMatchAudio && target == Target.Wake))
+        RecentVoiceSamples(16_000 * 4) else null
     var lastMatchedAudio: FloatArray? = null
         private set
 
@@ -94,7 +96,7 @@ internal class ChitChatWakePcm(
                     TimedWakeWords.read(result.tokens, result.timestamps, realStreamSamples)
                 }.getOrNull()
                 lastMatchedAudio = matchHistory?.let { history ->
-                    liveKeywordAudio(history, result.timestamps, earlyWake)
+                    keywordEvidenceAudio(history, result.timestamps, earlyWake, pitchFallback)
                 }
                 lastMatchedKeyword = keyword
                 lastMatchedText = result.tokens.joinToString("").replace('\u2581', ' ').trim()
@@ -145,4 +147,11 @@ internal class ChitChatWakePcm(
         const val BACK_SHORTCUT_KEYWORD = "chit_chat_back"
     }
 }
+
+/** Only the optional pitch preference may use recent audio when in-place decoder
+ * resets leave unusable token times. Personal voice always needs a timed match. */
+internal fun keywordEvidenceAudio(
+    history: RecentVoiceSamples, timestamps: FloatArray, earlyWake: Boolean, pitchFallback: Boolean
+): FloatArray? = liveKeywordAudio(history, timestamps, earlyWake)
+    ?: if (pitchFallback) history.since((history.sampleCount - 20_000L).coerceAtLeast(0L)) else null
 

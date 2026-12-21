@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.voice
 
 import android.content.Context
+import com.praveen.ridernotes.recording.HandsFreeVoiceRange
 
 /** Settings are read at the beginning of each hands-free capture. */
 internal object WakeListeningPreferences {
@@ -21,9 +22,13 @@ internal object WakeListeningPreferences {
         val savedWakesOnly: Boolean = false,
         val pocketBluetoothMic: Boolean = true,
         val lowerSpeakerForWake: Boolean = true,
-        val pocketOnScreenOff: Boolean = false
+        val pocketOnScreenOff: Boolean = false,
+        val voiceRange: HandsFreeVoiceRange = HandsFreeVoiceRange.ANY,
+        val individualOnly: Boolean = false
     ) {
         val threshold: Float get() = if (highSensitivity) 0.15f else 0.25f
+        val effectiveVoiceRange: HandsFreeVoiceRange
+            get() = if (personalVoiceEnabled) HandsFreeVoiceRange.ANY else voiceRange
         val requiresEnrolledWake: Boolean get() = personalVoiceEnabled && savedWakesOnly
     }
 
@@ -32,6 +37,8 @@ internal object WakeListeningPreferences {
 
     fun read(context: Context): Options = preferences(context).let {
         Options(
+            individualOnly = it.getBoolean("individual_only", false),
+            voiceRange = storedVoiceRange(it.getString("hands_free_pitch_range", null)),
             echoCancelled = it.getBoolean("echo_cancelled", true),
             lowerSpeakerForWake = it.getBoolean("lower_speaker_for_wake", true),
             highSensitivity = it.getBoolean("high_sensitivity", false),
@@ -52,8 +59,13 @@ internal object WakeListeningPreferences {
         )
     }
 
+    internal fun storedVoiceRange(value: String?): HandsFreeVoiceRange =
+        HandsFreeVoiceRange.entries.firstOrNull { it.name == value } ?: HandsFreeVoiceRange.ANY
+
     fun write(context: Context, options: Options) {
         preferences(context).edit()
+            .putBoolean("individual_only", options.individualOnly)
+            .putString("hands_free_pitch_range", options.voiceRange.name)
             .putBoolean("echo_cancelled", options.echoCancelled)
             .putBoolean("lower_speaker_for_wake", options.lowerSpeakerForWake)
             .putBoolean("high_sensitivity", options.highSensitivity)

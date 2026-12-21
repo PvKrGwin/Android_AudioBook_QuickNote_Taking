@@ -113,6 +113,8 @@ class VoiceRecordingService : Service() {
     private var handsFreeCapture: HandsFreeCommandCapture? = null
     private var afterHandsFreeCaptureClosed: (() -> Unit)? = null
     private var handsFreeRecording = false
+    // Snapshot at admission. Ending hands-free cannot change an accepted note's limits.
+    private var individualShortcutRecording = false
     private var handsFreeReminderAt = 0L
     private var handsFreeReminderPending = false
     private var handsFreeBatteryStopPending = false
@@ -162,6 +164,7 @@ class VoiceRecordingService : Service() {
             if (stopping) completeStop(lease) else failRecordingStart(message, expectedLease = lease)
         }
         handsFreeRecording = false
+        individualShortcutRecording = false
         stopIdleHandsFreeService()
     }
     private val handsFreeSafetyCheck = object : Runnable {
@@ -244,6 +247,11 @@ class VoiceRecordingService : Service() {
                     // safety check also catches a delayed handler dispatch.
                     return
                 } else {
+                    // A player can restart when transient cue focus is released.
+                    // Recheck only the original playing item, never a new session.
+                    if (individualShortcutRecording) {
+                        MediaControlGateway.ensureVoiceNoteMediaPaused(this@VoiceRecordingService)
+                    }
                     handler.postDelayed(this, CALL_SAFETY_CHECK_MS)
                 }
             }
@@ -1159,6 +1167,11 @@ class VoiceRecordingService : Service() {
     }
 
     private fun showHandsFreeReady(capture: HandsFreeCommandCapture) {
+        if (handsFreeOptions.individualOnly) {
+            HandsFreeSession.updateMessage("Say your wake phrase to start an individual note. Speak after the beep.")
+            updateNotification("Individual recording only · say your wake phrase")
+            return
+        }
         HandsFreeSession.updateMessage("Say Chit-Chat Notes, Tik-Tik Notes, Panda Notes, Hey Notes or Rider Notes.")
         updateNotification(if (capture.preferBluetoothWake)
             "Bluetooth wake listening · standalone notes" else "Hands-free · say your wake phrase")
@@ -1187,9 +1200,11 @@ class VoiceRecordingService : Service() {
                 announceHandsFreeCue(VoiceCommandFeedback.Cue.SESSION_CLOSE, lease, endSessionAfterCue = true)
             }
             VoiceCommand.Record, VoiceCommand.RecordStandalone -> {
+                val shortcut = handsFreeOptions.individualOnly && command == VoiceCommand.RecordStandalone
                 val refusal = runCatching {
                     RecordingController.prepareHandsFreeRecording(this,
-                        standalone = fromPocketBluetooth || command == VoiceCommand.RecordStandalone, lease = lease)
+                        standalone = fromPocketBluetooth || command == VoiceCommand.RecordStandalone, lease = lease,
+                        individualPlayback = if (shortcut) handsFreeCapture?.playbackTargetFor(lease) else null)
                 }.getOrElse { "Hands-free recording could not start." }
                 if (refusal != null) {
                     HandsFreeSession.updateMessage(refusal)
@@ -1205,6 +1220,7 @@ class VoiceRecordingService : Service() {
                 recordingLease = lease
                 handsFreeCommandLease = null
                 handsFreeRecording = true
+                individualShortcutRecording = shortcut
                 handsFreePocketBluetoothRecording = fromPocketBluetooth
                 handsFreePocketBluetoothAddress = (handsFreeCapture?.pocketBluetoothAddress ?:
                     handsFreeAudioState.selectedBluetoothAddress ?: handsFreeBluetoothHandoff.address).takeIf { fromPocketBluetooth }
@@ -1597,7 +1613,8 @@ class VoiceRecordingService : Service() {
         }
         if (voiceControlled) {
             voiceStopDetector = runCatching { VoiceStopDetector(this,
-                linkedMedia = !topicOnly && MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false) }.getOrElse { error ->
+                linkedMedia = !topicOnly && MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false,
+                voiceRange = if (handsFreeRecording) handsFreeOptions.effectiveVoiceRange else HandsFreeVoiceRange.ANY) }.getOrElse { error ->
                 val message = "Offline voice stop could not start. Use Rider Record for a standard note."
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
                 failRecordingStart("$message ${error.javaClass.simpleName}")
@@ -1632,12 +1649,13 @@ class VoiceRecordingService : Service() {
         if (!isCurrentRecording(lease) || stopping || !canStartHandsFreeNote() || !hasSpaceToStartRecording()) return
         if (handsFreePocketBluetoothRecording && !awaitPocketNoteInput(lease)) return
         val cue = when {
+            individualShortcutRecording -> RecordingAnnouncement.Cue.INDIVIDUAL
             topicOnly -> RecordingAnnouncement.Cue.TOPIC
             MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false ->
                 RecordingAnnouncement.Cue.MEDIA
             else -> RecordingAnnouncement.Cue.INDIVIDUAL
         }
-        if (handsFreeRecording && cue == RecordingAnnouncement.Cue.MEDIA) {
+        if (handsFreeRecording && (cue == RecordingAnnouncement.Cue.MEDIA || individualShortcutRecording)) {
             if (!awaitRecordingMediaPause(announceHandsFreeRecordingStart)) return
             pauseRetryDeadlineElapsedMs = 0L
             announcement.play(cue, { playStartBeepAndSchedule(lease) }, { failIndividualAnnouncement(lease) })
@@ -1652,7 +1670,8 @@ class VoiceRecordingService : Service() {
 
     private fun failIndividualAnnouncement(lease: ControlLease) {
         if (!isCurrentRecording(lease) || stopping) return
-        val message = if (handsFreeRecording) "Start announcement couldn't play. Say your wake phrase, then Record again."
+        val message = if (individualShortcutRecording) "Individual mode announcement couldn't play. Say your wake phrase again."
+            else if (handsFreeRecording) "Start announcement couldn't play. Say your wake phrase, then Record again."
             else "Start announcement couldn't play. Tap Record again."
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         failRecordingStart(message, expectedLease = lease)
@@ -1687,7 +1706,8 @@ class VoiceRecordingService : Service() {
             recordingStarted = true
             check(RecordingController.markMicrophoneStarted(lease)) { "Recording ownership expired" }
             scheduleHandsFreeRecordingLimit(lease, microphoneStartedAt)
-            if (handsFreeRecording) handsFreeRecordingInactivity.onMicrophoneStarted(lease, microphoneStartedAt)
+            if (handsFreeRecording) handsFreeRecordingInactivity.onMicrophoneStarted(lease, microphoneStartedAt,
+                individualOnly = individualShortcutRecording)
             if (topicOnly) {
                 val startedAt = SystemClock.elapsedRealtime()
                 RecordingController.topicRecordingStartedAtElapsedMs = startedAt
@@ -1698,10 +1718,12 @@ class VoiceRecordingService : Service() {
                 )
             }
             updateNotification(
-                if (voiceControlled) VOICE_RECORDING_NOTIFICATION
+                if (individualShortcutRecording) INDIVIDUAL_RECORDING_NOTIFICATION
+                else if (voiceControlled) VOICE_RECORDING_NOTIFICATION
                 else "Recording voice note…"
             )
-            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · saves after 15 seconds without speech. Before six minutes, say Yes after the continuation beep to keep recording. To finish sooner, use your wake phrase then Stop, End, Pause, Play or Back.")
+            if (individualShortcutRecording) HandsFreeSession.updateMessage(INDIVIDUAL_RECORDING_NOTIFICATION)
+            else if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · saves after 15 seconds without speech. Before six minutes, say Yes after the continuation beep to keep recording. To finish sooner, use your wake phrase then Stop, End, Pause, Play or Back.")
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "Recording started using $recordingInputLabel " +
@@ -1852,7 +1874,8 @@ class VoiceRecordingService : Service() {
             onContinuationReply = { reply, words, generation ->
                 detector.queueContinuationReply(reply, words, generation)
             },
-            acceptsResult = { detectorFinished.get() || detector.acceptsFallbackResult() }
+            acceptsResult = { detectorFinished.get() || detector.acceptsFallbackResult() },
+            voiceRange = handsFreeOptions.effectiveVoiceRange
         ) else null
         handsFreeStopFallback = fallback
         if (fallback != null) HandsFreeSession.updateDiagnostics(localStatus.get() + "\n" + fallbackStatus.get())
@@ -2099,8 +2122,10 @@ class VoiceRecordingService : Service() {
                     // acknowledgement. The recording file keeps its normal PCM.
                     if (detectorFinished.get() || !detector.suppressesCueAudio()) fallback?.accept(samples, count)
                     val now = SystemClock.elapsedRealtime()
-                    if (handsFreeRecording) {
-                        val eligible = recordingStarted && !stopping && !detector.isHandlingCommand() && voiceWarningTone == null
+                    // Ignore our four-second warning without resetting a quick note's silence clock.
+                    val warningActive = voiceWarningTone != null
+                    if (handsFreeRecording && !(individualShortcutRecording && warningActive)) {
+                        val eligible = recordingStarted && !stopping && !detector.isHandlingCommand() && !warningActive
                         val activity = speechActivity?.accept(samples, count, eligible)
                             ?: RecordingSpeechActivity.UNAVAILABLE
                         if (handsFreeRecordingInactivity.accept(lease, now, activity, eligible)) {
@@ -2118,7 +2143,8 @@ class VoiceRecordingService : Service() {
                                     return@post
                                 }
                                 if (stopRequested.compareAndSet(false, true)) {
-                                    stopAndSave(HANDS_FREE_RECORDING_SILENCE_REASON,
+                                    stopAndSave(if (individualShortcutRecording) INDIVIDUAL_SILENCE_REASON
+                                        else HANDS_FREE_RECORDING_SILENCE_REASON,
                                         deferMediaResume = recordingMediaResumeMustWaitForCall(), expectedLease = lease)
                                 }
                             }
@@ -2162,7 +2188,8 @@ class VoiceRecordingService : Service() {
                 }
             },
             requireBuiltInMic = false,
-            requirePreferredDevice = handsFreePocketBluetoothRecording
+            requirePreferredDevice = handsFreePocketBluetoothRecording,
+            individualOnly = individualShortcutRecording
         )
         voiceRecorder = pcmRecorder
         recorderStage = "start voice PCM capture"
@@ -2377,6 +2404,15 @@ class VoiceRecordingService : Service() {
             playStorageWarning(status, cue) { finishStopAfterAnnouncement(lease) }
         } else if (handsFreeRecording && !saved && reason == "voice capture error") {
             announcement.playResource(R.raw.cue_hands_free_record_unavailable) { finishStopAfterAnnouncement(lease) }
+        } else if (individualShortcutRecording && (reason == INDIVIDUAL_LIMIT_REASON || reason == INDIVIDUAL_SILENCE_REASON)) {
+            // No six-minute or 15-second prompt on the shortcut. Finish the file
+            // and release its microphone before playing the existing end cue.
+            stopHandler.postDelayed({
+                if (!isCurrentRecording(lease)) return@postDelayed
+                HandsFreeSession.updateMessage("Individual note · $reason · recording ended.")
+                updateNotification(if (saved) "Individual note saved · $reason" else "Recording ended · no audio saved")
+                announceRecordEndedAndComplete(null, lease)
+            }, ROUTE_SETTLE_MS)
         } else if (handsFreeRecording && reason == HANDS_FREE_RECORDING_LIMIT_REASON) {
             // Capture and metadata handling have already finished. Do not spend
             // extra recording time speaking the automatic-stop reason.
@@ -2454,7 +2490,8 @@ class VoiceRecordingService : Service() {
     }
 
     private fun scheduleHandsFreeRecordingLimit(lease: ControlLease, microphoneStartedAt: Long) {
-        val deadline = handsFreeRecordingLimit.onMicrophoneStarted(lease, handsFreeRecording, microphoneStartedAt) ?: return
+        val deadline = handsFreeRecordingLimit.onMicrophoneStarted(lease, handsFreeRecording, microphoneStartedAt,
+            individualOnly = individualShortcutRecording) ?: return
         armHandsFreeRecordingLimit(deadline)
     }
 
@@ -2473,6 +2510,10 @@ class VoiceRecordingService : Service() {
         }
         handsFreeRecordingAutoStop = callback
         handler.postDelayed(callback, (deadline.expiresAtElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        if (deadline.individualOnly) {
+            handsFreeRecordingWarning = null
+            return
+        }
         val warning = object : Runnable {
             override fun run() {
                 if (!isCurrentRecording(deadline.lease)) return
@@ -2504,7 +2545,7 @@ class VoiceRecordingService : Service() {
                 deadline, recordingLease, recordingStarted, stopping, SystemClock.elapsedRealtime()
             )) return false
         stopAndSave(
-            HANDS_FREE_RECORDING_LIMIT_REASON,
+            if (deadline.individualOnly) INDIVIDUAL_LIMIT_REASON else HANDS_FREE_RECORDING_LIMIT_REASON,
             deferMediaResume = recordingMediaResumeMustWaitForCall(),
             expectedLease = deadline.lease
         )
@@ -2547,7 +2588,9 @@ class VoiceRecordingService : Service() {
             handler.postDelayed(releaseVoiceWarning, WARNING_BEEP_MS + 50L)
         }
         ButtonEventStore.record(ButtonEvent.recordingResult(
-            if (handsFreeRecording) "Voice note continues · a spoken Yes can renew the six-minute recording window" else "Voice note continues until stopped", true
+            if (individualShortcutRecording) "Individual note · 4 seconds remaining"
+            else if (handsFreeRecording) "Voice note continues · a spoken Yes can renew the six-minute recording window"
+            else "Voice note continues until stopped", true
         ))
     }
 
@@ -2818,6 +2861,7 @@ class VoiceRecordingService : Service() {
         handsFreePocketBluetoothRecording = false
         handsFreePocketBluetoothAddress = null
         handsFreeRecording = false
+        individualShortcutRecording = false
         recordingFlowRequestedAtElapsedMs = 0L
         pauseRetryDeadlineElapsedMs = 0L
         recorderStage = "not started"
@@ -3135,6 +3179,9 @@ class VoiceRecordingService : Service() {
 
         private const val CHANNEL_ID = "rider_notes_recording"
         private const val NOTIFICATION_ID = 2001
+        private const val INDIVIDUAL_RECORDING_NOTIFICATION = "Individual note · 40 seconds maximum · saves after 5 seconds of silence"
+        private const val INDIVIDUAL_LIMIT_REASON = "40-second limit"
+        private const val INDIVIDUAL_SILENCE_REASON = "5 seconds without speech"
         private const val VOICE_RECORDING_NOTIFICATION = "Recording · wake, then Stop, Pause, Play or Back after the beep"
         private const val WAV_HEADER_BYTES = 44L
         private const val MAX_RECORDING_MS = 40_000L

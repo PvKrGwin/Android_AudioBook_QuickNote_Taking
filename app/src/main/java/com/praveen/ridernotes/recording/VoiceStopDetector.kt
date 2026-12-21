@@ -17,12 +17,15 @@ import java.util.Locale
  */
 internal class VoiceStopDetector(
     context: Context,
-    private val linkedMedia: Boolean = true
+    private val linkedMedia: Boolean = true,
+    voiceRange: HandsFreeVoiceRange = HandsFreeVoiceRange.ANY
 ) : AutoCloseable {
+    private val pitch = RecordingCommandPitch(voiceRange)
     private val detector = ChitChatWakePcm(
         context,
         threshold = WakeListeningPreferences.read(context).threshold,
-        target = ChitChatWakePcm.Target.RecordingStop
+        target = ChitChatWakePcm.Target.RecordingStop,
+        pitchFallback = pitch.enabled
     )
     private var closed = false
     private val gate = RecordingStopCommandGate()
@@ -46,7 +49,8 @@ internal class VoiceStopDetector(
     val awaitingContinuation: Boolean get() = synchronized(this) { gate.awaitingContinuation }
     val lastCommandWords: String get() = synchronized(this) { finalCommandWords }
     val commandDiagnostics: String get() = synchronized(this) {
-        "Local recording command words: $finalCommandWords\n$commandStatus"
+        "Local recording command words: $finalCommandWords\n$commandStatus" +
+            pitch.detail?.let { "\n$it" }.orEmpty()
     }
 
     @Synchronized
@@ -97,7 +101,11 @@ internal class VoiceStopDetector(
         }
         if (detector.accept(samples, count)) {
             recordingKeyword(detector.lastMatchedKeyword)?.let { keyword ->
-                gate.match(keyword, detector.lastMatchedText.orEmpty(), SystemClock.elapsedRealtime())?.let { return it }
+                // Gate the matching audio before opening a wake window or
+                // committing an addressed or bare Stop/Exit.
+                if (pitch.accepts(detector.lastMatchedAudio)) {
+                    gate.match(keyword, detector.lastMatchedText.orEmpty(), SystemClock.elapsedRealtime())?.let { return it }
+                }
             }
         }
         val rms = kotlin.math.sqrt((0 until count).sumOf {
@@ -122,10 +130,16 @@ internal class VoiceStopDetector(
         if (generation != commandGeneration) resetCommandCapture(generation)
         val recognizer = commandRecognizer ?: return null
         if (commandUtterance.acceptsDecoderAudio && runCatching {
+                pitch.append(samples, count, speech)
                 recognizer.accept(samples, count)
             }.onFailure(::disableCommandRecognizer).isFailure) return null
         when (commandUtterance.accept(speech, count)) {
             RecordingCommandUtterance.Event.COMPLETE -> {
+                if (!pitch.acceptsCommand()) {
+                    commandStatus = "Recording command ignored by the voice range filter"
+                    resetCommandCapture(generation)
+                    return null
+                }
                 val text = runCatching { recognizer.finish().trim() }
                     .onFailure(::disableCommandRecognizer).getOrNull() ?: return null
                 if (text.isNotBlank()) finalCommandWords = text
@@ -166,6 +180,7 @@ internal class VoiceStopDetector(
                 return event
             }
             RecordingCommandUtterance.Event.TOO_LONG -> {
+                pitch.clear()
                 commandStatus = "Long recording command ignored · waiting for a quiet boundary"
             }
             RecordingCommandUtterance.Event.RESET -> {
@@ -179,6 +194,7 @@ internal class VoiceStopDetector(
 
     private fun resetCommandCapture(generation: Long? = null) {
         commandGeneration = generation
+        pitch.clear()
         commandUtterance.reset()
         commandRecognizer?.let { recognizer ->
             runCatching { recognizer.reset() }.onFailure(::disableCommandRecognizer)
@@ -189,6 +205,7 @@ internal class VoiceStopDetector(
         commandStatus = "Local recording command decoder unavailable: ${error.javaClass.simpleName}"
         runCatching { commandRecognizer?.close() }
         commandRecognizer = null
+        pitch.clear()
         commandUtterance.reset()
     }
 
@@ -287,6 +304,7 @@ internal class VoiceStopDetector(
         pendingContinuationDeadline = null
         pendingContinuationReply = null
         gate.close()
+        pitch.clear()
         try {
             commandRecognizer?.close()
         } finally {
@@ -309,6 +327,44 @@ internal class VoiceStopDetector(
             check(assets.containsAll(listOf(ENCODER, DECODER, JOINER, TOKENS, KEYWORDS)))
             System.loadLibrary("sherpa-onnx-jni")
         }.isSuccess
+    }
+}
+
+/** Temporary, reader-owned copy of a single post-cue command. This never
+ * writes back to the PCM sent to the note file. */
+internal class RecordingCommandPitch(private val range: HandsFreeVoiceRange) {
+    val enabled = range != HandsFreeVoiceRange.ANY
+    // Three-second command cap plus room for its quiet tail and last frame.
+    private val audio = if (enabled) FloatArray(4 * 16_000) else null
+    private var size = 0
+    var detail: String? = null
+        private set
+
+    fun append(samples: ShortArray, count: Int, speech: Boolean) {
+        val output = audio ?: return
+        if (size == 0 && !speech) return
+        val copied = minOf(count, samples.size, output.size - size)
+        for (i in 0 until copied) output[size++] = samples[i] / 32768f
+    }
+
+    fun accepts(clip: FloatArray?): Boolean {
+        if (!enabled || clip == null) return true
+        val decision = HandsFreePitchFilter.evaluate(clip, range)
+        detail = decision.detail
+        return decision.accepted
+    }
+
+    fun acceptsCommand(): Boolean {
+        val clip = audio?.copyOf(size) ?: return true
+        return try { accepts(clip) } finally {
+            clip.fill(0f)
+            clear()
+        }
+    }
+
+    fun clear() {
+        audio?.fill(0f, 0, size)
+        size = 0
     }
 }
 
