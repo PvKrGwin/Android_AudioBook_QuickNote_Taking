@@ -77,6 +77,24 @@ class HandsFreeAudioActivityPolicyTest {
         assertNull(select(available = null).address)
     }
 
+    @Test fun aPausedHeadsetCanBridgeEntryButDisconnectExpiryAndNewSessionsInvalidateIt() {
+        val bridge = HandsFreePocketHeadsetSelection()
+        assertNull(bridge.recent(1_000L))
+        bridge.selected(address, 1_000L)
+        assertNull(bridge.recent(999L))
+        val prior = bridge.recent(6_000L)
+        val selected = HandsFreeAudioHeadsetPolicy.select(emptyList(), phone, true, emptyList(),
+            listOf(media, sco), listOf(sco), prior)
+        assertEquals(address, selected.requestAddress)
+        assertNull(bridge.recent(16_001L))
+        bridge.selected(address, 18_000L)
+        bridge.selected(null, 19_000L)
+        assertNull(bridge.recent(20_000L))
+        bridge.selected(otherAddress, 20_500L)
+        bridge.clear()
+        assertNull(bridge.recent(21_000L))
+    }
+
     @Test fun pausedEmptyRouteCanRetainOnlyThePreviouslySelectedHeadsetStillPresent() {
         fun afterPause(selected: List<HandsFreeAudioHeadsetPolicy.Device>?,
                        prior: String? = address, present: Boolean = true) =

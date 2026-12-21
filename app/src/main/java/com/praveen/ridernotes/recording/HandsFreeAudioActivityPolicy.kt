@@ -14,6 +14,23 @@ internal object HandsFreeAudioSchedule {
     }
 }
 
+/** Short bridge from a selected media route to the first pocket scan. */
+internal class HandsFreePocketHeadsetSelection {
+    private var address: String? = null
+    private var lastAt = 0L
+
+    fun selected(value: String?, now: Long) {
+        address = value?.let(HandsFreeBluetoothRoutePolicy::normalizeAddress)
+        lastAt = now
+    }
+
+    fun recent(now: Long): String? = address?.takeIf {
+        now >= lastAt && now - lastAt <= HandsFreeBluetoothHandoffPolicy.MAX_TIMEOUT_MS
+    }
+
+    fun clear() { address = null }
+}
+
 /** A selected audio address needs a matching communication input/output pair. */
 internal object HandsFreeAudioHeadsetPolicy {
     data class Device(

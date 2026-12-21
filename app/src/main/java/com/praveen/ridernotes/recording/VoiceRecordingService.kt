@@ -137,6 +137,7 @@ class VoiceRecordingService : Service() {
     private val handsFreeSignalBlocked get() = handsFreeSignalPolicy.state.suspended
     private val handsFreeSignalWaiting get() = handsFreeSignalPolicy.state.awaitingReading
     private var handsFreeControllerSignal = false
+    private val pocketHeadset = HandsFreePocketHeadsetSelection()
     private var handsFreePocketDetail = "Pocket detection is off."
     private var handsFreeSignalDetail = "Bluetooth signal check is off."
     private var handsFreeGuardReasons: Set<HandsFreeSuspensionReason> = emptySet()
@@ -543,6 +544,7 @@ class VoiceRecordingService : Service() {
         pocketNoticeResult = null
         pocketBluetoothReady = false
         handsFreeSignalPolicy.reset()
+        pocketHeadset.clear()
         handsFreePocketListening.reset()
         clearPocketBluetoothHandoff()
         handsFreePocketDetected = null
@@ -579,7 +581,8 @@ class VoiceRecordingService : Service() {
             }
             handsFreeAudioMonitor?.pocketChanged(
                 enabled = handsFreeOptions.exitInPocket && handsFreeOptions.pocketBluetoothMic,
-                pocket = handsFreePocketDetected
+                pocket = handsFreePocketDetected,
+                selectedBeforeEntry = pocketHeadset.recent(SystemClock.elapsedRealtime())
             )
             if (HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) updateHandsFreeAvailability()
         }.also { it.start(handsFreeOptions.exitInPocket, screenOffOnly = handsFreeOptions.pocketOnScreenOff) }
@@ -588,6 +591,13 @@ class VoiceRecordingService : Service() {
                 if (handsFreeSignalPolicy.inPocket ||
                     !HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) return@HandsFreeBluetoothSignalMonitor
                 if (sample.routeKnown) {
+                    // Check the display and sensor evidence before the very sample
+                    // that could otherwise latch a distance warning. Stopping the
+                    // signal reader can synchronously publish a final callback.
+                    pocketHeadset.selected(sample.address.takeIf { sample.connected }, SystemClock.elapsedRealtime())
+                    handsFreePocketMonitor?.bluetoothSelected(sample.connected)
+                    if (handsFreeSignalPolicy.inPocket ||
+                        !HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) return@HandsFreeBluetoothSignalMonitor
                     handsFreeControllerSignal = sample.connected &&
                         sample.source == HandsFreeBluetoothSignalMonitor.Source.CONTROLLER_RAW
                 }
@@ -980,6 +990,7 @@ class VoiceRecordingService : Service() {
         handsFreeAnnouncedReasons = null
         handsFreeAvailabilityStarting = false
         handsFreeSignalPolicy.reset()
+        pocketHeadset.clear()
         handsFreeControllerSignal = false
     }
 

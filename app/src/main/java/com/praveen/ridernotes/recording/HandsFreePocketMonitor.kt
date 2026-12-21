@@ -8,6 +8,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -27,6 +30,7 @@ internal class HandsFreePocketMonitor(
     private var running = false
     private var generation = 0L
     private var listener: SensorEventListener? = null
+    private var recheck: SensorRecheck? = null
     private var screenReceiver: BroadcastReceiver? = null
     private var scheduledCheck: Runnable? = null
     private var scheduledAt: Long? = null
@@ -53,7 +57,9 @@ internal class HandsFreePocketMonitor(
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (!running || owner != generation) return
                 // Read the current display state rather than a delayed intent.
-                apply(policy.screenChanged(powerManager.isInteractive, SystemClock.elapsedRealtime()))
+                val interactive = powerManager.isInteractive
+                apply(policy.screenChanged(interactive, SystemClock.elapsedRealtime()))
+                if (!interactive && intent?.action == Intent.ACTION_SCREEN_OFF) checkScreenOffRoute(owner)
             }
         }
         screenReceiver = receiver
@@ -118,7 +124,7 @@ internal class HandsFreePocketMonitor(
                     Sensor.TYPE_PROXIMITY -> {
                         if (event.timestamp <= lastProximityNanos) return
                         lastProximityNanos = event.timestamp
-                        policy.proximity(value, proximity.maximumRange, measuredAt, now, powerManager.isInteractive)
+                        policy.proximity(value, event.sensor.maximumRange, measuredAt, now, powerManager.isInteractive)
                     }
                     Sensor.TYPE_LIGHT -> {
                         if (event.timestamp <= lastLightNanos) return
@@ -126,6 +132,11 @@ internal class HandsFreePocketMonitor(
                         policy.light(value, measuredAt, now, powerManager.isInteractive)
                     }
                     else -> return
+                }
+                // Whichever listener supplies a fresh sample first wins.
+                recheck?.let {
+                    if (event.sensor.type == it.type && event.timestamp >= it.startedAtNanos &&
+                        value.isFinite() && value >= 0f) stopRecheck()
                 }
                 apply(update)
             }
@@ -143,12 +154,54 @@ internal class HandsFreePocketMonitor(
         }
         hasNonWakeSensor = !proximity.isWakeUpSensor || !light.isWakeUpSensor
         running = true
+        val interactive = powerManager.isInteractive
         apply(policy.start(
             enabled = true,
             sensorsAvailable = true,
-            screenInteractive = powerManager.isInteractive,
+            screenInteractive = interactive,
             nowElapsedMs = registeredAtNanos / NANOS_PER_MS
         ))
+        if (!interactive) checkScreenOffRoute(owner)
+    }
+
+    fun bluetoothSelected(selected: Boolean) = onMain {
+        val powerManager = power ?: return@onMain
+        if (!running) return@onMain
+        if (!selected) stopRecheck()
+        apply(policy.bluetoothSelected(selected, powerManager.isInteractive, SystemClock.elapsedRealtime()))
+    }
+
+    // Signal monitoring is optional. Check only the selected output once on
+    // screen-off, without enumerating connected devices or requesting a route.
+    private fun checkScreenOffRoute(owner: Long) {
+        if (!running || generation != owner || listener == null) return
+        val audio = context.getSystemService(AudioManager::class.java) ?: return
+        val communication = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            runCatching { audio.communicationDevice?.type }.getOrNull() else null
+        val selected = when {
+            communication == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                communication == AudioDeviceInfo.TYPE_BLE_HEADSET -> true
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> null
+            else -> runCatching {
+                val media = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
+                val outputs = audio.getAudioDevicesForAttributes(media)
+                // Paused playback can report no route. Preserve earlier evidence
+                // in that case, but invalidate it for an explicit phone route.
+                if (outputs.isEmpty() || outputs.any { it.type == AudioDeviceInfo.TYPE_UNKNOWN }) return@runCatching null
+                outputs.all {
+                    when (it.type) {
+                        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                        AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                        AudioDeviceInfo.TYPE_BLE_BROADCAST, AudioDeviceInfo.TYPE_HEARING_AID -> true
+                        else -> false
+                    }
+                }
+            }.getOrNull()
+        }
+        if (selected != null && running && generation == owner && power?.isInteractive == false) {
+            if (!selected) stopRecheck()
+            apply(policy.bluetoothSelected(selected, false, SystemClock.elapsedRealtime()))
+        }
     }
 
     fun stop() = onMain { stopOnMain() }
@@ -167,7 +220,60 @@ internal class HandsFreePocketMonitor(
         publish(policy.start(true, false, true, SystemClock.elapsedRealtime(), message).state)
     }
 
+    /** A separate registration leaves both normal on-change listeners intact. */
+    private inner class SensorRecheck(val type: Int) : SensorEventListener, Runnable {
+        private val owner = generation
+        val startedAtNanos = SystemClock.elapsedRealtimeNanos()
+        val lock = timedLock("pocket-recheck", RECHECK_MS + WAKE_LOCK_MARGIN_MS)
+
+        override fun onSensorChanged(event: SensorEvent) {
+            if (!running || generation != owner || recheck !== this || event.sensor.type != type ||
+                event.timestamp < startedAtNanos) return
+            // Share the normal monotonic filters, including timestamps from the
+            // original listener. An alternate proximity sensor has its own range.
+            listener?.onSensorChanged(event)
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+        override fun run() {
+            if (generation == owner && recheck === this) stopRecheck()
+        }
+    }
+
+    private fun startRecheck(request: HandsFreePocketPolicy.Recheck) {
+        val type = when (request) {
+            HandsFreePocketPolicy.Recheck.NONE -> return
+            HandsFreePocketPolicy.Recheck.PROXIMITY -> Sensor.TYPE_PROXIMITY
+            HandsFreePocketPolicy.Recheck.LIGHT -> Sensor.TYPE_LIGHT
+        }
+        val manager = sensors ?: return
+        if (!running || listener == null || recheck?.type == type || power?.isInteractive != false) return
+        stopRecheck()
+        val primary = preferredSensor(manager, type) ?: return
+        val alternate = runCatching { manager.getDefaultSensor(type, !primary.isWakeUpSensor) }.getOrNull()
+        val probe = SensorRecheck(type)
+        recheck = probe
+        val registered = listOfNotNull(alternate, primary).distinct().any { sensor ->
+            (type != Sensor.TYPE_PROXIMITY || (sensor.maximumRange.isFinite() && sensor.maximumRange > 0f)) &&
+                runCatching {
+                    manager.registerListener(probe, sensor, SensorManager.SENSOR_DELAY_NORMAL, handler)
+                }.getOrDefault(false)
+        }
+        if (!registered || !handler.postDelayed(probe, RECHECK_MS)) stopRecheck()
+    }
+
+    private fun stopRecheck() {
+        val probe = recheck ?: return
+        recheck = null
+        handler.removeCallbacks(probe)
+        runCatching { sensors?.unregisterListener(probe) }
+        runCatching { if (probe.lock?.isHeld == true) probe.lock.release() }
+    }
+
     private fun apply(update: HandsFreePocketPolicy.Update) {
+        if (update.sensorWindow == HandsFreePocketPolicy.SensorWindow.END) stopRecheck()
+        else startRecheck(update.recheckSensor)
         val deadline = update.nextCheckAtElapsedMs
         if (deadline != scheduledAt) {
             cancelCheck()
@@ -186,7 +292,7 @@ internal class HandsFreePocketMonitor(
                 scheduledAt = deadline
                 // A wake-up sensor event only keeps the CPU awake for its
                 // callback. Keep this one debounce alive without a session lock.
-                acquireWakeLock((remaining + WAKE_LOCK_MARGIN_MS).coerceAtMost(MAX_WAKE_LOCK_MS))
+                acquireWakeLock((remaining + WAKE_LOCK_MARGIN_MS).coerceAtMost(MAX_DEBOUNCE_LOCK_MS))
                 handler.postDelayed(callback, remaining)
             }
         }
@@ -196,7 +302,7 @@ internal class HandsFreePocketMonitor(
             when (update.sensorWindow) {
                 HandsFreePocketPolicy.SensorWindow.START -> {
                     releaseWakeLock()
-                    acquireWakeLock(MAX_WAKE_LOCK_MS)
+                    acquireWakeLock(ACQUISITION_LOCK_MS)
                 }
                 HandsFreePocketPolicy.SensorWindow.END -> releaseWakeLock()
                 HandsFreePocketPolicy.SensorWindow.KEEP -> Unit
@@ -213,13 +319,15 @@ internal class HandsFreePocketMonitor(
         onChanged(next)
     }
 
+    private fun timedLock(tag: String, timeoutMs: Long): PowerManager.WakeLock? = runCatching {
+        power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "${context.packageName}:$tag")?.apply {
+            setReferenceCounted(false)
+            acquire(timeoutMs)
+        }
+    }.getOrNull()
+
     private fun acquireWakeLock(timeoutMs: Long) {
-        debounceWakeLock = runCatching {
-            power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "${context.packageName}:pocket-check")?.apply {
-                setReferenceCounted(false)
-                acquire(timeoutMs)
-            }
-        }.getOrNull()
+        debounceWakeLock = timedLock("pocket-check", timeoutMs)
     }
 
     private fun releaseWakeLock() {
@@ -239,6 +347,7 @@ internal class HandsFreePocketMonitor(
         running = false
         generation++
         cancelCheck()
+        stopRecheck()
         listener?.let { runCatching { sensors?.unregisterListener(it) } }
         listener = null
         screenReceiver?.let { runCatching { context.unregisterReceiver(it) } }
@@ -252,7 +361,9 @@ internal class HandsFreePocketMonitor(
 
     companion object {
         private const val NANOS_PER_MS = 1_000_000L
+        private const val RECHECK_MS = 2_000L
         private const val WAKE_LOCK_MARGIN_MS = 1_000L
-        private const val MAX_WAKE_LOCK_MS = 5_000L
+        private const val ACQUISITION_LOCK_MS = 5_000L
+        private const val MAX_DEBOUNCE_LOCK_MS = HandsFreePocketPolicy.HEADSET_COVER_DELAY_MS + WAKE_LOCK_MARGIN_MS
     }
 }

@@ -214,6 +214,10 @@ internal fun HandsFreeListeningSettings(
                         "Bypasses both sensors. Every screen-off period longer than 2.5 seconds counts as a pocket, even on a table. Turning the screen on for 1 second clears it."
                         else "Enter after 2.5 seconds with the screen off, proximity near and light below ${HandsFreePocketPolicy.DARK_LUX.toInt()} lux. Exit after 1 second with the screen on, proximity far or light above ${HandsFreePocketPolicy.BRIGHT_LUX.toInt()} lux.",
                         style = MaterialTheme.typography.bodySmall)
+                    if (!options.pocketOnScreenOff) {
+                        Text("With Bluetooth selected, if light stops updating after screen-off, 5 seconds of new proximity coverage can also confirm a pocket.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     ToggleChoice("Use Bluetooth mic when media is paused or idle", options.pocketBluetoothMic) { enabled ->
                         options = options.copy(pocketBluetoothMic = enabled)
                         WakeListeningPreferences.write(context, options)

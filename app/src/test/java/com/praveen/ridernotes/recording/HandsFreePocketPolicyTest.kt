@@ -7,6 +7,62 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HandsFreePocketPolicyTest {
+    private fun headsetWithOldLight() = started(screenInteractive = true).apply {
+        light(60f, 150L, 150L)
+        bluetoothSelected(true, true, 200L)
+        screenChanged(false, 300L)
+    }
+
+    @Test fun newHeadsetCoverageRechecksStaleLightOnceAndSuppressesSignalWhileWaiting() {
+        val policy = headsetWithOldLight()
+        val start = policy.proximity(0f, 5f, 400L, 400L)
+        assertEquals(HandsFreePocketPolicy.Recheck.LIGHT, start.recheckSensor)
+        assertTrue(start.state.suppressSignal)
+        assertEquals(5_400L, start.nextCheckAtElapsedMs)
+        assertEquals(HandsFreePocketPolicy.Recheck.NONE, policy.bluetoothSelected(true, false, 500L).recheckSensor)
+        assertFalse(policy.evaluate(5_399L).state.shouldSuspend)
+        assertTrue(policy.evaluate(5_400L).state.shouldSuspend)
+        assertTrue(policy.evaluate(25_000L).state.suppressSignal)
+        assertTrue(policy.proximity(5f, 5f, 25_100L, 25_100L).state.suppressSignal)
+        assertFalse(policy.evaluate(26_100L).state.suppressSignal)
+    }
+
+    @Test fun freshLightVetoesHeadsetFallbackOrStartsNormalConfirmation() {
+        for (lux in listOf(2f, 3f, 4f, 100f)) {
+            val policy = headsetWithOldLight()
+            policy.proximity(0f, 5f, 400L, 400L)
+            assertFalse(policy.light(lux, 1_000L, 1_000L).state.suppressSignal)
+            assertFalse(policy.evaluate(8_000L).state.shouldSuspend)
+        }
+        val normal = headsetWithOldLight()
+        normal.proximity(0f, 5f, 400L, 400L)
+        assertEquals(3_500L, normal.light(1f, 1_000L, 1_000L).nextCheckAtElapsedMs)
+        assertTrue(normal.evaluate(3_500L).state.shouldSuspend)
+    }
+
+    @Test fun oldCoverageScreenOnFarOrHeadsetLossCannotCompleteFallback() {
+        val stale = headsetWithOldLight()
+        assertFalse(stale.proximity(0f, 5f, 250L, 400L).state.suppressSignal)
+        for (event in listOf("screen", "far", "phone")) {
+            val policy = headsetWithOldLight()
+            policy.proximity(0f, 5f, 400L, 400L)
+            when (event) {
+                "screen" -> policy.screenChanged(true, 4_500L)
+                "far" -> policy.proximity(5f, 5f, 4_500L, 4_500L)
+                else -> policy.bluetoothSelected(false, false, 4_500L)
+            }
+            assertFalse(policy.evaluate(6_000L).state.suppressSignal)
+        }
+    }
+
+    @Test fun headsetDarknessRetriesProximityButCannotAloneSwitchTheMic() {
+        val policy = headsetWithOldLight()
+        assertEquals(HandsFreePocketPolicy.Recheck.PROXIMITY, policy.light(0f, 400L, 400L).recheckSensor)
+        assertEquals(HandsFreePocketPolicy.Recheck.NONE, policy.light(0f, 600L, 600L).recheckSensor)
+        assertFalse(policy.evaluate(6_000L).state.shouldSuspend)
+        assertEquals(8_600L, policy.proximity(0f, 5f, 6_100L, 6_100L).nextCheckAtElapsedMs)
+    }
+
     @Test fun pendingCoverageSuppressesSignalBeforeItCanSwitchMicrophones() {
         val policy = started()
         assertFalse(policy.proximity(0f, 5f, 100L, 100L).state.suppressSignal)

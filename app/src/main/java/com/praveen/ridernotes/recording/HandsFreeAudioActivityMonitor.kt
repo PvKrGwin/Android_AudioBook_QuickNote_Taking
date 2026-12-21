@@ -103,7 +103,7 @@ internal class HandsFreeAudioActivityMonitor(
 
     /** Keep call callbacks and cue ownership alive. Only a confirmed pocket
      * admits media-session reads, headset scans, or a quiet-period timer. */
-    fun pocketChanged(enabled: Boolean, pocket: Boolean?) {
+    fun pocketChanged(enabled: Boolean, pocket: Boolean?, selectedBeforeEntry: String? = null) {
         checkMainThread()
         if (!running) return
         val active = HandsFreeAudioSchedule.observePocket(enabled, pocket, observePocketAudio)
@@ -111,7 +111,12 @@ internal class HandsFreeAudioActivityMonitor(
         observePocketAudio = active
         playingPocketNotice = false
         quiet.clear()
-        if (active) registerPocketRoutes() else unregisterPocketRoutes()
+        if (active) {
+            // Carry selection, never strength or a previous playback timestamp.
+            // The first scan still has to verify the matching communication port.
+            state = state.copy(selectedBluetoothRouteAddress = selectedBeforeEntry)
+            registerPocketRoutes()
+        } else unregisterPocketRoutes()
         poll.run()
     }
 

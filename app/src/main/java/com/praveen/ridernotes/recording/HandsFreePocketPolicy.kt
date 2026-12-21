@@ -19,18 +19,21 @@ internal data class HandsFreePocketState(
 }
 
 /**
- * Default detection requires both sensors. In the explicit screen-only mode
- * any sustained screen-off interval counts as a pocket visit.
+ * Normal detection uses both sensors. With a selected Bluetooth headset and
+ * no light update after lock, sustained new coverage gets a longer recheck.
+ * In the explicit screen-only mode any sustained screen-off interval qualifies.
  * All times use the same monotonic elapsed clock.
  * Registered on-change readings stay valid until replaced or monitoring stops.
  * Proximity values are sensor reports; some devices expose only near/far values.
  */
 internal class HandsFreePocketPolicy {
     enum class SensorWindow { START, KEEP, END }
+    enum class Recheck { NONE, LIGHT, PROXIMITY }
     data class Update(
         val state: HandsFreePocketState,
         val nextCheckAtElapsedMs: Long? = null,
-        val sensorWindow: SensorWindow = SensorWindow.END
+        val sensorWindow: SensorWindow = SensorWindow.END,
+        val recheckSensor: Recheck = Recheck.NONE
     )
 
     private var enabled = false
@@ -49,6 +52,13 @@ internal class HandsFreePocketPolicy {
     private var pendingPocket: Boolean? = null
     private var pendingAt: Long? = null
     private var observedScreenOff = false
+    private var bluetooth = false
+    private var screenOffAt: Long? = null
+    private var coveredAfterLock = false
+    private var retriedLight = false
+    private var retriedProximity = false
+    private var pendingWithoutLight = false
+    private var enteredWithoutLight = false
     private var observedNearWhileOff = false
     private var lastScreenOffReading: String? = null
 
@@ -73,6 +83,12 @@ internal class HandsFreePocketPolicy {
         lastProximityAt = null
         lastLightAt = null
         pocket = false
+        bluetooth = false
+        screenOffAt = null
+        coveredAfterLock = false
+        retriedLight = false
+        retriedProximity = false
+        enteredWithoutLight = false
         observedScreenOff = false
         observedNearWhileOff = false
         lastScreenOffReading = null
@@ -81,6 +97,11 @@ internal class HandsFreePocketPolicy {
     }
 
     fun stop(): Update = start(false, false, true, startedAt)
+
+    fun bluetoothSelected(selected: Boolean, screenInteractive: Boolean, nowElapsedMs: Long): Update {
+        bluetooth = selected
+        return screenChanged(screenInteractive, nowElapsedMs)
+    }
 
     fun screenChanged(screenInteractive: Boolean, nowElapsedMs: Long): Update {
         interactive = screenInteractive
@@ -101,6 +122,9 @@ internal class HandsFreePocketPolicy {
             near = if (reportedProximity != null && proximityMaximumRange != null) {
                 distanceCm < minOf(NEAR_DISTANCE_CM, maximumRangeCm)
             } else null
+            // A sensor callback can be the first observation of screen-off.
+            coveredAfterLock = !screenInteractive && near == true &&
+                measuredAtElapsedMs >= (screenOffAt ?: nowElapsedMs - 250L)
         }
         return screenChanged(screenInteractive, nowElapsedMs)
     }
@@ -137,20 +161,48 @@ internal class HandsFreePocketPolicy {
             !observedScreenOff || (near == true && !observedNearWhileOff) -> SensorWindow.START
             else -> SensorWindow.KEEP
         }
+        if (interactive) {
+            screenOffAt = null
+            coveredAfterLock = false
+            retriedLight = false
+            retriedProximity = false
+        } else if (!observedScreenOff) {
+            screenOffAt = nowElapsedMs
+        }
         observedScreenOff = !interactive
         observedNearWhileOff = !interactive && (observedNearWhileOff || near == true)
 
+        // A pre-lock reading can be the last event ever delivered by a sleeping
+        // light sensor. Never replace a post-lock lux reading or a real FAR.
+        val offAt = screenOffAt
+        val recentNear = offAt != null && coveredAfterLock && near == true
+        val freshLight = offAt != null && (lastLightAt ?: -1L) >= offAt
+        val dark = lightLux?.let { it < DARK_LUX } == true
+        val waitingForLight = !screenOffOnly && bluetooth && recentNear && !freshLight && !dark
+        val recheck = when {
+            screenOffOnly || !bluetooth || interactive || pocket -> Recheck.NONE
+            waitingForLight && !retriedLight -> {
+                retriedLight = true
+                Recheck.LIGHT
+            }
+            freshLight && dark && near != true && !retriedProximity -> {
+                retriedProximity = true
+                Recheck.PROXIMITY
+            }
+            else -> Recheck.NONE
+        }
         val clearEvidence = interactive || (!screenOffOnly &&
-            (near == false || lightLux?.let { it > BRIGHT_LUX } == true))
-        if (!screenOffOnly && !clearEvidence && (near == null || lightLux == null)) {
+            (near == false || (!waitingForLight && lightLux?.let { it > BRIGHT_LUX } == true)))
+        if (!screenOffOnly && !waitingForLight && !clearEvidence && (near == null || lightLux == null)) {
             // Unknown evidence cannot complete a transition or erase the last
             // confirmed state. A later middle-band reading must still hold it.
             clearPending()
-            return Update(readingState(HandsFreePocketStatus.WAITING), sensorWindow = sensorWindow)
+            return Update(readingState(HandsFreePocketStatus.WAITING), sensorWindow = sensorWindow,
+                recheckSensor = recheck)
         }
         val desired = when {
             clearEvidence -> false
-            screenOffOnly || checkNotNull(lightLux) < DARK_LUX -> true
+            screenOffOnly || waitingForLight || dark -> true
             // The middle band holds only the confirmed state. It cannot finish
             // either debounce after the evidence left its threshold region.
             else -> null
@@ -158,20 +210,27 @@ internal class HandsFreePocketPolicy {
         if (desired == null || desired == pocket) {
             clearPending()
         } else {
-            if (pendingPocket != desired) {
+            if (pendingPocket != desired || pendingWithoutLight != waitingForLight) {
                 pendingPocket = desired
+                pendingWithoutLight = waitingForLight
                 // Start from receipt, not a delayed sample's older timestamp.
-                pendingAt = nowElapsedMs + if (desired) ENTER_DELAY_MS else EXIT_DELAY_MS
+                pendingAt = nowElapsedMs + when {
+                    !desired -> EXIT_DELAY_MS
+                    waitingForLight -> HEADSET_COVER_DELAY_MS
+                    else -> ENTER_DELAY_MS
+                }
             }
             if (nowElapsedMs >= checkNotNull(pendingAt)) {
                 pocket = desired
+                enteredWithoutLight = desired && waitingForLight
                 clearPending()
             }
         }
         return Update(
             readingState(if (pocket) HandsFreePocketStatus.POCKET else HandsFreePocketStatus.CLEAR),
             pendingAt,
-            sensorWindow
+            sensorWindow,
+            recheck
         )
     }
 
@@ -185,8 +244,10 @@ internal class HandsFreePocketPolicy {
         val maximum = proximityMaximumRange?.toString() ?: "unavailable"
         val light = lightLux?.let { "$it lux" } ?: "unavailable"
         val decision = when {
+            pendingWithoutLight -> "Bluetooth · rechecking light"
             pendingPocket == true -> "checking pocket"
             pendingPocket == false -> "checking removal"
+            pocket && enteredWithoutLight -> "pocket · Bluetooth coverage without a new light reading"
             pocket -> "pocket"
             status == HandsFreePocketStatus.WAITING -> "waiting"
             else -> "clear"
@@ -199,7 +260,12 @@ internal class HandsFreePocketPolicy {
         val summary = if (screenOffOnly) {
             "Screen-only pocket mode ($decision). Sensors are off."
         } else {
-            val result = if (pendingPocket == true) "Checking for sustained pocket coverage." else status.diagnostic
+            val result = when {
+                pendingWithoutLight -> "Bluetooth · waiting for updated light or 5 seconds of coverage."
+                pendingPocket == true -> "Checking for sustained pocket coverage."
+                enteredWithoutLight -> "Pocket entered after 5 seconds of coverage without a new light reading."
+                else -> status.diagnostic
+            }
             "$result Proximity: $proximity (reported value $reported; sensor maximum $maximum). Light: $light."
         }
         return HandsFreePocketState(
@@ -219,11 +285,13 @@ internal class HandsFreePocketPolicy {
 
     private fun clearPending() {
         pendingPocket = null
+        pendingWithoutLight = false
         pendingAt = null
     }
 
     companion object {
         const val ENTER_DELAY_MS = 2_500L
+        const val HEADSET_COVER_DELAY_MS = 5_000L
         const val EXIT_DELAY_MS = 1_000L
         const val DARK_LUX = 2f
         const val BRIGHT_LUX = 4f
