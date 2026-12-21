@@ -107,12 +107,41 @@ class SpeakerWakeGateTest {
         assertFalse(feed(2_000, 1, POSSIBLE_SPEECH))
     }
 
-    @Test fun silenceLowLevelsAndNonSpeechCannotTrigger() {
+    @Test fun silenceLowLevelsAndBriefNoiseCannotTrigger() {
         assertFalse(feed(0, 40, NO_SPEECH))
         assertFalse(feed(80, 4))
         assertFalse(feed(30_000, 5, NO_SPEECH))
         assertFalse(feed(0, 40, NO_SPEECH))
         assertTrue(feed(500, 2))
+    }
+
+    @Test fun moderateSoundOverPlaybackDipsEvenWhenSpeechIsMaskedOrUnavailable() {
+        for (hint in listOf(NO_SPEECH, RecordingSpeechActivity.UNAVAILABLE, SPEECH)) {
+            gate.reset()
+            now += 5_000L
+            assertFalse(feed(500, 32, hint))
+            assertFalse(feed(710, 5, hint, chunk = 64))
+            assertTrue(feed(710, 1, hint))
+            assertFalse(feed(710, 170, hint))
+        }
+    }
+
+    @Test fun briefGapsBetweenSyllablesDoNotLoseTheFirstStage() {
+        assertFalse(feed(500, 30, NO_SPEECH))
+        assertFalse(feed(800, 3, NO_SPEECH))
+        assertFalse(feed(500, 2, NO_SPEECH))
+        assertTrue(feed(800, 3, NO_SPEECH))
+    }
+
+    @Test fun steadyPlaybackAndShortPeakDoNotCauseRepeatedDips() {
+        assertFalse(feed(600, 120, NO_SPEECH))
+        assertFalse(feed(1_200, 3, NO_SPEECH))
+        assertFalse(feed(600, 80, NO_SPEECH))
+        assertTrue(feed(1_000, 6, NO_SPEECH))
+        assertFalse(feed(1_000, 170, NO_SPEECH))
+        assertFalse(feed(4_000, 8, NO_SPEECH))
+        assertFalse(feed(600, 30, NO_SPEECH))
+        assertTrue(feed(1_000, 6, NO_SPEECH))
     }
 
     @Test fun aBreakInsideTheVolumeDipCannotRearmOrExtendIt() {

@@ -16,6 +16,7 @@ internal class HandsFreePocketListeningPolicy {
     var state = State()
         private set
     private var playbackNoticeTaken = false
+    private var playbackNoticeRetried = false
 
     /** Claim only after the idle mic has closed and the service owns speech.
      * A pause, route change or another playback callback is still the same pocket visit. */
@@ -25,6 +26,14 @@ internal class HandsFreePocketListeningPolicy {
     fun takePlaybackNotice(mediaActive: Boolean?): Boolean {
         if (!needsPlaybackNotice(mediaActive)) return false
         playbackNoticeTaken = true
+        return true
+    }
+
+    /** Focus may still be returning. Re-arm once, then wait for real playback. */
+    fun retryPlaybackNotice(): Boolean {
+        if (!state.waiting || !playbackNoticeTaken || playbackNoticeRetried) return false
+        playbackNoticeRetried = true
+        playbackNoticeTaken = false
         return true
     }
 
@@ -73,7 +82,10 @@ internal class HandsFreePocketListeningPolicy {
     fun reset() { use(WakeMode.PHONE) }
 
     private fun use(mode: WakeMode): State {
-        if (mode == WakeMode.PHONE) playbackNoticeTaken = false
+        if (mode == WakeMode.PHONE) {
+            playbackNoticeTaken = false
+            playbackNoticeRetried = false
+        }
         state = State(mode)
         return state
     }

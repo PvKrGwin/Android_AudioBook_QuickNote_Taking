@@ -27,6 +27,24 @@ class HandsFreePocketListeningPolicyTest {
         assertTrue(policy.takePlaybackNotice(true))
     }
 
+    @Test fun failedPocketSpeechGetsOnlyOneRetryPerVisitAndYieldsToRemovalOrPause() {
+        observe(mediaActive = true, quietSince = null)
+        assertTrue(policy.takePlaybackNotice(true))
+        observe(mediaActive = false, quietSince = null)
+        assertTrue(policy.retryPlaybackNotice())
+        assertFalse(policy.takePlaybackNotice(false))
+        assertFalse(policy.takePlaybackNotice(null))
+        observe(mediaActive = true, quietSince = null)
+        assertTrue(policy.takePlaybackNotice(true))
+        assertFalse(policy.retryPlaybackNotice())
+        assertFalse(policy.needsPlaybackNotice(true))
+        observe(pocket = false, mediaActive = true)
+        assertFalse(policy.retryPlaybackNotice())
+        observe(mediaActive = true, quietSince = null)
+        assertTrue(policy.takePlaybackNotice(true))
+        assertTrue(policy.retryPlaybackNotice())
+    }
+
     @Test fun recheckPlaybackAfterMicClosureAndSkipObsoleteNotices() {
         observe(mediaActive = true, quietSince = null)
         assertTrue(policy.needsPlaybackNotice(true))

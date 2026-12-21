@@ -16,6 +16,38 @@ class HandsFreeAvailabilityLifecycleTest {
         rawControllerRssi = if (classic) -30 else null, measuredAt = time, nowMs = time
     )
 
+    @Test fun coveredPhoneStopsWeakGuardBeforeEntryButWaitsForFullQuietAfterAnnouncement() {
+        val pocket = HandsFreePocketPolicy()
+        val listening = HandsFreePocketListeningPolicy()
+        val quiet = HandsFreeMediaQuietPeriod()
+        pocket.start(true, true, false, 0L)
+        for (ms in 0L..7_000L step 1_000L) weakSample(ms)
+        assertTrue(signal.state.suspended)
+        pocket.proximity(0f, 5f, 7_100L, 7_100L)
+        val pending = pocket.light(0.3f, 7_150L, 7_150L).state
+        assertTrue(pending.entryPending)
+        assertTrue(signal.pocketChanged(pending.suppressSignal))
+        assertFalse(weakSample(8_000L).suspended)
+        assertFalse(pending.shouldSuspend)
+        val confirmed = pocket.evaluate(9_650L).state
+        assertTrue(confirmed.shouldSuspend)
+        assertFalse(signal.pocketChanged(confirmed.suppressSignal))
+        assertTrue(listening.observe(true, true, true, null, true, false, 9_650L).waiting)
+        assertTrue(listening.takePlaybackNotice(true))
+        for (ms in 10_000L..14_000L step 1_000L) {
+            val since = quiet.observe(false, ms, playingPocketNotice = true)
+            assertNull(since)
+            assertTrue(listening.observe(true, true, true, since, false, false, ms).waiting)
+            assertFalse(weakSample(ms).suspended)
+        }
+        for (ms in 14_100L..17_100L step 1_000L) {
+            assertTrue(listening.observe(true, true, true, quiet.observe(false, ms), false, false, ms).waiting)
+        }
+        assertEquals(HandsFreePocketListeningPolicy.WakeMode.BLUETOOTH,
+            listening.observe(true, true, true, quiet.observe(false, 17_101L), false, false, 17_101L).wakeMode)
+        assertFalse(weakSample(17_101L).suspended)
+    }
+
     @Test fun confirmedPocketClearsAwayWarningAndAdmitsHeadsetEvenWithoutSignalRecovery() {
         val listening = HandsFreePocketListeningPolicy()
         for (ms in 0L..7_000L step 1_000L) weakSample(ms)

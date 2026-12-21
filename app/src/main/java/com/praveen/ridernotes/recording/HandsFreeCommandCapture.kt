@@ -77,7 +77,8 @@ internal class HandsFreeCommandCapture(
     private val manager = context.getSystemService(AudioManager::class.java)
     private val speakerGate = if (wakeOptions.lowerSpeakerForWake && !preferBluetoothWake &&
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) SpeakerWakeGate() else null
-    private val speakerPlayback = speakerGate?.let { SpeakerWakePlayback(manager, main) }
+    private val speakerPlayback = speakerGate?.let { SpeakerWakePlayback(manager, main, appContext) }
+    private var speakerSpeechHint = RecordingSpeechActivity.UNAVAILABLE
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).build())
         .setOnAudioFocusChangeListener { }.build()
@@ -567,14 +568,15 @@ internal class HandsFreeCommandCapture(
 
     /** Run only in the idle wake path. A speculative dip never opens a command
      * window, resets the recognizer or grants a wake. Keep Binder calls off PCM. */
-    private fun checkSpeakerWake(samples: ShortArray, count: Int, activity: RecordingSpeechActivity,
-                                 now: Long, speakerRejected: Boolean): Boolean {
+    private fun checkSpeakerWake(samples: ShortArray, count: Int, now: Long): Boolean {
         val gate = speakerGate ?: return false
-        if (!microphone.selectedSpeakerPlaying || speakerRejected || ControlOwnership.snapshot.lease != null) {
+        val hint = speakerSpeechHint
+        speakerSpeechHint = RecordingSpeechActivity.UNAVAILABLE
+        if (!microphone.selectedSpeakerPlaying || ControlOwnership.snapshot.lease != null) {
             gate.reset()
             return false
         }
-        if (!gate.observe(samples, count, activity, now)) return false
+        if (!gate.observe(samples, count, hint, now)) return false
         val epoch = microphoneRouteRevision
         val generation = synchronized(windowLock) { windowGeneration }
         postIfOpen {
@@ -589,7 +591,7 @@ internal class HandsFreeCommandCapture(
     /** Voice activity is a scheduling hint, never evidence of identity or distance. */
     private fun observePersonalWakeSpeech(samples: ShortArray, count: Int, now: Long,
                                           other: ShortArray?, lag: Int, nativeGroup: String?,
-                                          speakerRejected: Boolean): SpeechBatch? {
+                                          speakerRejected: Boolean, foregroundOnset: Boolean): SpeechBatch? {
         val route = microphone.signatureRoute
         val enhance = enhancementWindow != null && route == VoiceSignatureRoute.PHONE
         if (personalVoice == null && !enhance) return null
@@ -625,7 +627,7 @@ internal class HandsFreeCommandCapture(
             return null
         }
         val activity = primarySpeech.classify(detector, samples, count)
-        val foregroundOnset = checkSpeakerWake(samples, count, activity, now, speakerRejected)
+        if (microphone.selectedSpeakerPlaying && !speakerRejected) speakerSpeechHint = activity
         val enrolledGroup = nativeGroup?.takeIf { group ->
             VoiceSignatureLearnedCommands.savedWakeIds(personalVoice?.profile(route), group).isNotEmpty()
         }
@@ -1335,6 +1337,7 @@ internal class HandsFreeCommandCapture(
             admittedCommandDbfs = null
             speakerNoiseFloor.reset()
             speakerGate?.reset()
+            speakerSpeechHint = RecordingSpeechActivity.UNAVAILABLE
             commandLevelStatus = "Command level gate waiting · ${wakeOptions.minimumCommandDbfs} dBFS configured"
             inlineBackAudio.reset()
             enhancement?.discardQueued()
@@ -1370,6 +1373,9 @@ internal class HandsFreeCommandCapture(
             else -> {
                 val now = SystemClock.elapsedRealtime()
                 if (commandTurn.canWake(now) && !wakeQueued.get()) {
+                    // Read the actual microphone before any keyword, enrollment or speech
+                    // model work. The previous speech hint may speed up a dip but is optional.
+                    val foregroundOnset = checkSpeakerWake(samples, count, now)
                     if (microphone.speakerPlaybackActive) speakerNoiseFloor.observe(samples, count)
                     else speakerNoiseFloor.reset()
                     if (cooldownObserved) {
@@ -1403,7 +1409,8 @@ internal class HandsFreeCommandCapture(
                         enhancement?.discardQueued()
                         return
                     }
-                    val batch = observePersonalWakeSpeech(samples, count, now, other, lag, nativeGroup, speakerRejected)
+                    val batch = observePersonalWakeSpeech(samples, count, now, other, lag, nativeGroup,
+                        speakerRejected, foregroundOnset && !speakerRejected)
                     try {
                         // Honor a verified keyword before spending time on
                         // transcription of a possibly unrelated conversation.
@@ -1464,7 +1471,11 @@ internal class HandsFreeCommandCapture(
             (if (wakeFocusStatus.isEmpty()) "" else "$wakeFocusStatus\n") +
             (if (lastCommandCapture.isEmpty()) "" else "Post-cue capture · $lastCommandCapture\n") +
             (if (savedWakeStatus.isEmpty()) "" else "$savedWakeStatus\n") +
-            speakerPlayback?.detail?.takeIf { it.isNotEmpty() }?.let { "$it\n" }.orEmpty() +
+            (speakerPlayback?.let {
+                val status = if (microphone.selectedSpeakerPlaying) "listening for a sound rise"
+                    else "no confirmed phone-speaker playback"
+                "Speaker dip · $status\n" + it.detail.takeIf { s -> s.isNotEmpty() }?.let { s -> "$s\n" }.orEmpty()
+            } ?: "Speaker dip · off or headset wake\n") +
             (if (enhancementStatus.isEmpty()) "" else "$enhancementStatus\n") +
             "$commandLevelStatus\n$wakeSpeechStatus\n$wakeCandidateWords\n$personalVoiceStatus\nLocal words: $localWords\n$localStatus\n$googleStatus\nLast Scrib words: $lastScribWords\nScrib fallback: $scribText"
     }

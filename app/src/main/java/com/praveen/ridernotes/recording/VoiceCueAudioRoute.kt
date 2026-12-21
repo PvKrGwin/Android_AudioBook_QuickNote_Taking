@@ -7,7 +7,7 @@ import android.media.AudioManager
 import android.os.Build
 
 /** Uses the audible headset route without changing the user's system volume. */
-internal class VoiceCueAudioRoute(context: Context) {
+internal class VoiceCueAudioRoute(private val context: Context) {
     private val manager = context.getSystemService(AudioManager::class.java)
 
     private fun usesBluetoothCommunication(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -25,11 +25,7 @@ internal class VoiceCueAudioRoute(context: Context) {
     fun selectedSpeaker(requirePlayback: Boolean): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         return runCatching {
-            if (manager.mode != AudioManager.MODE_NORMAL || usesBluetoothCommunication() ||
-                (requirePlayback && !manager.isMusicActive)) return@runCatching false
-            val outputs = manager.getAudioDevicesForAttributes(
-                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
-            outputs.isNotEmpty() && outputs.all { it.isSink && it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            (!requirePlayback || manager.isMusicActive) && PhoneSpeakerRoute.selectedIds(context, manager) != null
         }.getOrDefault(false)
     }
 

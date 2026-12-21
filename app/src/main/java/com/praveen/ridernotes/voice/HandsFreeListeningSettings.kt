@@ -205,15 +205,21 @@ internal fun HandsFreeListeningSettings(
                     options = options.copy(exitInPocket = enabled)
                     WakeListeningPreferences.write(context, options)
                 }
-                Text("Enter after 2.5 seconds with the screen off, proximity near and light below ${HandsFreePocketPolicy.DARK_LUX.toInt()} lux. Exit after 1 second with the screen on, proximity far or light above ${HandsFreePocketPolicy.BRIGHT_LUX.toInt()} lux.",
-                    style = MaterialTheme.typography.bodySmall)
                 if (options.exitInPocket) {
+                    ToggleChoice("Use pocket mode whenever the screen is off", options.pocketOnScreenOff) { enabled ->
+                        options = options.copy(pocketOnScreenOff = enabled)
+                        WakeListeningPreferences.write(context, options)
+                    }
+                    Text(if (options.pocketOnScreenOff)
+                        "Bypasses both sensors. Every screen-off period longer than 2.5 seconds counts as a pocket, even on a table. Turning the screen on for 1 second clears it."
+                        else "Enter after 2.5 seconds with the screen off, proximity near and light below ${HandsFreePocketPolicy.DARK_LUX.toInt()} lux. Exit after 1 second with the screen on, proximity far or light above ${HandsFreePocketPolicy.BRIGHT_LUX.toInt()} lux.",
+                        style = MaterialTheme.typography.bodySmall)
                     ToggleChoice("Use Bluetooth mic when media is paused or idle", options.pocketBluetoothMic) { enabled ->
                         options = options.copy(pocketBluetoothMic = enabled)
                         WakeListeningPreferences.write(context, options)
                     }
                     Text(if (options.pocketBluetoothMic)
-                        "If media is playing, you hear “You are in pocket mode” once. After 3 seconds of quiet, the headset mic takes over for wake phrases and standalone notes. Starting media during Bluetooth listening ends hands-free. Without a headset, pocket mode ends hands-free."
+                        "The player may briefly pause for “You are in pocket mode”. After 3 seconds of quiet, the headset mic takes over for wake phrases and standalone notes. Starting media during Bluetooth listening ends hands-free. Without a headset, pocket mode ends hands-free."
                         else "Entering a pocket ends hands-free, even with a headset.",
                         style = MaterialTheme.typography.bodySmall)
                 }
@@ -228,7 +234,7 @@ internal fun HandsFreeListeningSettings(
                         options = options.copy(lowerSpeakerForWake = it)
                         WakeListeningPreferences.write(context, options)
                     }
-                    Text("When speech rises above playback, media volume dips slightly for up to 2 seconds. A wake phrase starts the usual command sequence. Your volume changes take priority.",
+                    Text("A new sound above phone playback lowers the speaker slightly for up to 2 seconds while the app checks for a wake phrase. Headset volume stays unchanged. Your volume changes take priority.",
                         style = MaterialTheme.typography.bodySmall)
                 }
                 ToggleChoice("Experimental beamforming", options.beamforming) {

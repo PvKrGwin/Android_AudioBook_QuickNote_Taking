@@ -374,7 +374,9 @@ internal class HandsFreeMicrophone(
         if (closing) error("Pocket listening cancelled.")
         val headset = PocketBluetoothInput.request(manager, address)
         communicationRouteRequested = true
-        val deadline = SystemClock.elapsedRealtime() + ROUTE_TIMEOUT_MS
+        // Opening a sleeping headset can take longer than an audio-gap timeout.
+        // Reserve time within the handoff for routed PCM confirmation as well.
+        val deadline = SystemClock.elapsedRealtime() + POCKET_INPUT_WAIT_MS
         while (!closing) {
             val mic = headset.input()
             if (mic != null && runCatching { audio.setPreferredDevice(mic) }.getOrDefault(false)) {
@@ -384,7 +386,7 @@ internal class HandsFreeMicrophone(
             if (SystemClock.elapsedRealtime() >= deadline) break
             SystemClock.sleep(50L)
         }
-        error("No matching Bluetooth microphone became available within 3 seconds.")
+        error("No matching Bluetooth microphone became available within 8 seconds.")
     }
 
     private fun preferBluetooth(manager: AudioManager, audio: AudioRecord): AudioDeviceInfo? {
@@ -445,7 +447,7 @@ internal class HandsFreeMicrophone(
         val allowed = routing.current()?.bluetoothAllowed == true
         val bluetoothCommand = protectBluetoothCommand(
             allowed, communicationRouteRequested,
-            speakerSelected = selected?.all { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } == true,
+            speakerSelected = selected?.all { it.isSink && PhoneSpeakerRoute.speaker(it.type) } == true,
             bluetoothInput = allowed && bluetoothInputs(manager).isNotEmpty()
         )
         return useHandsFreeSpeakerFilters(echoCancelled, externalOutput, bluetoothCommand)
@@ -519,12 +521,9 @@ internal class HandsFreeMicrophone(
                 // Use confirmed selected output on Android 13+. The legacy path
                 // conservatively uses the existing speaker-filter eligibility.
                 val outputs = selectedMediaOutputs(manager)
-                val phoneSpeaker = outputs?.let { it.isNotEmpty() && it.all { device ->
-                    device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                } } ?: speakerFilters
-                val playing = phoneSpeaker && runCatching { manager.isMusicActive }.getOrDefault(false)
-                speakerMediaActive = echoCancelled && playing
-                verifiedSpeakerMedia = outputs != null && playing
+                val playing = !preferBluetoothWake && runCatching { manager.isMusicActive }.getOrDefault(false)
+                verifiedSpeakerMedia = playing && PhoneSpeakerRoute.selectedIds(context, manager, outputs) != null
+                speakerMediaActive = echoCancelled && (verifiedSpeakerMedia || (outputs == null && speakerFilters && playing))
                 recheckAt = now + ROUTE_RECHECK_MS
             }
             val route = hardwareRead(stereo) { audio.routedDevice }
@@ -631,6 +630,7 @@ internal class HandsFreeMicrophone(
         const val SAMPLE_RATE = 16_000
         const val CHUNK_SAMPLES = 640
         const val ROUTE_TIMEOUT_MS = 3_000L
+        const val POCKET_INPUT_WAIT_MS = 8_000L
         const val ALTERNATE_PROBE_MS = 400L
         const val ROUTE_RECHECK_MS = 500L
         const val BLUETOOTH_WAKE_UNAVAILABLE = "Bluetooth microphone unavailable for pocket listening. Start hands-free listening again."

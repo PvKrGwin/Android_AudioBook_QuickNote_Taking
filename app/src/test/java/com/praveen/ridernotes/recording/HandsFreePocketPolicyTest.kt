@@ -7,6 +7,66 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HandsFreePocketPolicyTest {
+    @Test fun pendingCoverageSuppressesSignalBeforeItCanSwitchMicrophones() {
+        val policy = started()
+        assertFalse(policy.proximity(0f, 5f, 100L, 100L).state.suppressSignal)
+        val pending = policy.light(1f, 100L, 100L).state
+        assertTrue(pending.entryPending)
+        assertTrue(pending.suppressSignal)
+        assertFalse(pending.shouldSuspend)
+        assertFalse(policy.light(Float.NaN, 200L, 200L).state.suppressSignal)
+        assertTrue(policy.light(1f, 300L, 300L).state.suppressSignal)
+        assertFalse(policy.light(3f, 400L, 400L).state.suppressSignal)
+        policy.light(0f, 500L, 500L)
+        val confirmed = policy.evaluate(3_000L).state
+        assertFalse(confirmed.entryPending)
+        assertTrue(confirmed.shouldSuspend)
+        assertTrue(confirmed.suppressSignal)
+        assertTrue(policy.light(Float.NaN, 3_100L, 3_100L).state.suppressSignal)
+        assertTrue(policy.screenChanged(true, 3_200L).state.suppressSignal)
+        assertFalse(policy.evaluate(4_200L).state.suppressSignal)
+    }
+
+    @Test fun screenStateSampledWithSensorsHandlesDelayedScreenBroadcasts() {
+        val policy = started(screenInteractive = true)
+        policy.proximity(0f, 5f, 100L, 100L)
+        val off = policy.light(1f, 200L, 200L, screenInteractive = false)
+        assertTrue(off.state.entryPending)
+        // A screen-on sample at the exact deadline cannot confirm stale coverage.
+        val on = policy.proximity(0f, 5f, 2_700L, 2_700L, screenInteractive = true)
+        assertFalse(on.state.suppressSignal)
+        assertFalse(on.state.shouldSuspend)
+        assertEquals("NEAR · 1.0 lux · checking pocket", on.state.lastScreenOffReading)
+        assertTrue(on.state.diagnostic.contains("Last screen-off reading"))
+        assertNull(policy.stop().state.lastScreenOffReading)
+    }
+
+    @Test fun acquisitionWindowsAreBoundedToScreenOffAndFirstNear() {
+        val policy = started(screenInteractive = true)
+        assertEquals(HandsFreePocketPolicy.SensorWindow.START, policy.screenChanged(false, 200L).sensorWindow)
+        assertEquals(HandsFreePocketPolicy.SensorWindow.KEEP, policy.screenChanged(false, 300L).sensorWindow)
+        assertEquals(HandsFreePocketPolicy.SensorWindow.START, policy.proximity(0f, 5f, 400L, 400L).sensorWindow)
+        assertEquals(HandsFreePocketPolicy.SensorWindow.KEEP, policy.proximity(0f, 5f, 500L, 500L).sensorWindow)
+        assertEquals(HandsFreePocketPolicy.SensorWindow.END, policy.screenChanged(true, 600L).sensorWindow)
+        assertEquals(HandsFreePocketPolicy.SensorWindow.START, policy.screenChanged(false, 700L).sensorWindow)
+    }
+
+    @Test fun screenOnlyIsOptInAndKeepsBothDebouncesWithoutSensors() {
+        val policy = HandsFreePocketPolicy()
+        assertEquals(HandsFreePocketStatus.UNAVAILABLE, policy.start(true, false, false, 100L).state.status)
+        val off = policy.start(true, false, false, 200L, screenOffOnly = true)
+        assertEquals(HandsFreePocketPolicy.SensorWindow.END, off.sensorWindow)
+        assertTrue(off.state.diagnostic.contains("Screen-only"))
+        assertTrue(off.state.suppressSignal)
+        assertFalse(policy.evaluate(2_699L).state.shouldSuspend)
+        assertTrue(policy.evaluate(2_700L).state.shouldSuspend)
+        assertTrue(policy.screenChanged(true, 3_000L).state.suppressSignal)
+        assertTrue(policy.evaluate(3_999L).state.shouldSuspend)
+        assertFalse(policy.evaluate(4_000L).state.suppressSignal)
+        assertFalse(policy.start(false, false, false, 4_100L, screenOffOnly = true).state.suppressSignal)
+        assertEquals(HandsFreePocketStatus.UNAVAILABLE, policy.start(true, false, false, 4_200L).state.status)
+    }
+
     @Test fun darknessAloneOrCoverageWithScreenOnNeverPauses() {
         val policy = started(screenInteractive = true)
         policy.proximity(0f, 5f, 100L, 100L)

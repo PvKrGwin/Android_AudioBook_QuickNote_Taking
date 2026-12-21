@@ -10,22 +10,32 @@ internal enum class HandsFreePocketStatus(val diagnostic: String) {
 
 internal data class HandsFreePocketState(
     val status: HandsFreePocketStatus,
-    val diagnostic: String = status.diagnostic
+    val diagnostic: String = status.diagnostic,
+    val entryPending: Boolean = false,
+    val suppressSignal: Boolean = status == HandsFreePocketStatus.POCKET || entryPending,
+    val lastScreenOffReading: String? = null
 ) {
     val shouldSuspend: Boolean get() = status == HandsFreePocketStatus.POCKET
 }
 
 /**
- * A conservative screen-off estimate, not a way to distinguish a pocket from a
- * covered phone on a table. All times use the same monotonic elapsed clock.
+ * Default detection requires both sensors. In the explicit screen-only mode
+ * any sustained screen-off interval counts as a pocket visit.
+ * All times use the same monotonic elapsed clock.
  * Registered on-change readings stay valid until replaced or monitoring stops.
  * Proximity values are sensor reports; some devices expose only near/far values.
  */
 internal class HandsFreePocketPolicy {
-    data class Update(val state: HandsFreePocketState, val nextCheckAtElapsedMs: Long? = null)
+    enum class SensorWindow { START, KEEP, END }
+    data class Update(
+        val state: HandsFreePocketState,
+        val nextCheckAtElapsedMs: Long? = null,
+        val sensorWindow: SensorWindow = SensorWindow.END
+    )
 
     private var enabled = false
     private var available = false
+    private var screenOffOnly = false
     private var unavailableReason = HandsFreePocketStatus.UNAVAILABLE.diagnostic
     private var startedAt = 0L
     private var interactive = true
@@ -38,16 +48,21 @@ internal class HandsFreePocketPolicy {
     private var pocket = false
     private var pendingPocket: Boolean? = null
     private var pendingAt: Long? = null
+    private var observedScreenOff = false
+    private var observedNearWhileOff = false
+    private var lastScreenOffReading: String? = null
 
     fun start(
         enabled: Boolean,
         sensorsAvailable: Boolean,
         screenInteractive: Boolean,
         nowElapsedMs: Long,
-        unavailableReason: String = HandsFreePocketStatus.UNAVAILABLE.diagnostic
+        unavailableReason: String = HandsFreePocketStatus.UNAVAILABLE.diagnostic,
+        screenOffOnly: Boolean = false
     ): Update {
         this.enabled = enabled
-        available = sensorsAvailable
+        this.screenOffOnly = screenOffOnly
+        available = sensorsAvailable || screenOffOnly
         this.unavailableReason = unavailableReason
         startedAt = nowElapsedMs
         interactive = screenInteractive
@@ -58,6 +73,9 @@ internal class HandsFreePocketPolicy {
         lastProximityAt = null
         lastLightAt = null
         pocket = false
+        observedScreenOff = false
+        observedNearWhileOff = false
+        lastScreenOffReading = null
         clearPending()
         return evaluate(nowElapsedMs)
     }
@@ -73,7 +91,8 @@ internal class HandsFreePocketPolicy {
         distanceCm: Float,
         maximumRangeCm: Float,
         measuredAtElapsedMs: Long,
-        nowElapsedMs: Long
+        nowElapsedMs: Long,
+        screenInteractive: Boolean = interactive
     ): Update {
         if (accepts(measuredAtElapsedMs, lastProximityAt, nowElapsedMs)) {
             lastProximityAt = measuredAtElapsedMs
@@ -83,15 +102,20 @@ internal class HandsFreePocketPolicy {
                 distanceCm < minOf(NEAR_DISTANCE_CM, maximumRangeCm)
             } else null
         }
-        return evaluate(nowElapsedMs)
+        return screenChanged(screenInteractive, nowElapsedMs)
     }
 
-    fun light(lux: Float, measuredAtElapsedMs: Long, nowElapsedMs: Long): Update {
+    fun light(
+        lux: Float,
+        measuredAtElapsedMs: Long,
+        nowElapsedMs: Long,
+        screenInteractive: Boolean = interactive
+    ): Update {
         if (accepts(measuredAtElapsedMs, lastLightAt, nowElapsedMs)) {
             lastLightAt = measuredAtElapsedMs
             lightLux = lux.takeIf { it.isFinite() && it >= 0f }
         }
-        return evaluate(nowElapsedMs)
+        return screenChanged(screenInteractive, nowElapsedMs)
     }
 
     fun evaluate(nowElapsedMs: Long): Update {
@@ -106,16 +130,27 @@ internal class HandsFreePocketPolicy {
             return Update(inactive)
         }
 
-        val clearEvidence = interactive || near == false || lightLux?.let { it > BRIGHT_LUX } == true
-        if (!clearEvidence && (near == null || lightLux == null)) {
+        // Give a non-waking sensor a chance to report before both readings
+        // qualify for the debounce. Repeated events cannot extend the window.
+        val sensorWindow = when {
+            interactive || screenOffOnly -> SensorWindow.END
+            !observedScreenOff || (near == true && !observedNearWhileOff) -> SensorWindow.START
+            else -> SensorWindow.KEEP
+        }
+        observedScreenOff = !interactive
+        observedNearWhileOff = !interactive && (observedNearWhileOff || near == true)
+
+        val clearEvidence = interactive || (!screenOffOnly &&
+            (near == false || lightLux?.let { it > BRIGHT_LUX } == true))
+        if (!screenOffOnly && !clearEvidence && (near == null || lightLux == null)) {
             // Unknown evidence cannot complete a transition or erase the last
             // confirmed state. A later middle-band reading must still hold it.
             clearPending()
-            return Update(readingState(HandsFreePocketStatus.WAITING))
+            return Update(readingState(HandsFreePocketStatus.WAITING), sensorWindow = sensorWindow)
         }
         val desired = when {
             clearEvidence -> false
-            checkNotNull(lightLux) < DARK_LUX -> true
+            screenOffOnly || checkNotNull(lightLux) < DARK_LUX -> true
             // The middle band holds only the confirmed state. It cannot finish
             // either debounce after the evidence left its threshold region.
             else -> null
@@ -135,7 +170,8 @@ internal class HandsFreePocketPolicy {
         }
         return Update(
             readingState(if (pocket) HandsFreePocketStatus.POCKET else HandsFreePocketStatus.CLEAR),
-            pendingAt
+            pendingAt,
+            sensorWindow
         )
     }
 
@@ -148,10 +184,32 @@ internal class HandsFreePocketPolicy {
         val reported = reportedProximity?.toString() ?: "unavailable"
         val maximum = proximityMaximumRange?.toString() ?: "unavailable"
         val light = lightLux?.let { "$it lux" } ?: "unavailable"
+        val decision = when {
+            pendingPocket == true -> "checking pocket"
+            pendingPocket == false -> "checking removal"
+            pocket -> "pocket"
+            status == HandsFreePocketStatus.WAITING -> "waiting"
+            else -> "clear"
+        }
+        if (!interactive) {
+            lastScreenOffReading = if (screenOffOnly) "Screen only · $decision" else "$proximity · $light · $decision"
+        }
+        val history = if (interactive && lastScreenOffReading != null)
+            " Last screen-off reading: $lastScreenOffReading." else ""
+        val summary = if (screenOffOnly) {
+            "Screen-only pocket mode ($decision). Sensors are off."
+        } else {
+            val result = if (pendingPocket == true) "Checking for sustained pocket coverage." else status.diagnostic
+            "$result Proximity: $proximity (reported value $reported; sensor maximum $maximum). Light: $light."
+        }
         return HandsFreePocketState(
             status,
-            "${status.diagnostic} Proximity: $proximity (reported value $reported; sensor maximum $maximum). " +
-                "Light: $light. Screen: ${if (interactive) "on" else "off"}."
+            "$summary Screen: ${if (interactive) "on" else "off"}.$history",
+            entryPending = pendingPocket == true,
+            // Invalid evidence cancels an unconfirmed entry but cannot turn
+            // monitoring back on during an already confirmed pocket visit.
+            suppressSignal = pocket || pendingPocket == true,
+            lastScreenOffReading = lastScreenOffReading
         )
     }
 

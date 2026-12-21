@@ -11,9 +11,11 @@ internal class SpeakerWakeGate {
     private var energy = 0L
     private var speech = 0
     private var possible = 0
-    private var quiet = 0
     private var strongRise = 0
     private var speechRise = 0
+    private var soundRise = 0
+    private var soundGap = 0
+    private var soundBaseline = 0L
     private var releaseLevel = 0L
     private var breakFrames = 0
     private var lastRead = -1L
@@ -25,6 +27,9 @@ internal class SpeakerWakeGate {
         clearFrame()
         strongRise = 0
         speechRise = 0
+        soundRise = 0
+        soundGap = 0
+        soundBaseline = 0L
         releaseLevel = 0L
         breakFrames = 0
         lastRead = -1L
@@ -32,7 +37,7 @@ internal class SpeakerWakeGate {
     }
 
     fun observe(samples: ShortArray, count: Int, activity: RecordingSpeechActivity, nowMs: Long): Boolean {
-        if (count !in 1..samples.size || activity == RecordingSpeechActivity.UNAVAILABLE || nowMs < 0L) {
+        if (count !in 1..samples.size || nowMs < 0L) {
             reset()
             return false
         }
@@ -45,7 +50,6 @@ internal class SpeakerWakeGate {
             val n = minOf(FRAME - samplesInFrame, count - index)
             if (activity == RecordingSpeechActivity.SPEECH) speech += n
             if (activity == RecordingSpeechActivity.POSSIBLE_SPEECH) possible += n
-            if (activity == RecordingSpeechActivity.NO_SPEECH) quiet += n
             val end = index + n
             while (index < end) {
                 val value = samples[index++].toLong()
@@ -64,7 +68,7 @@ internal class SpeakerWakeGate {
     private fun finishFrame(nowMs: Long): Boolean {
         if (releaseLevel > 0L) {
             // The book may still be talking. A return to its old level also ends the foreground turn.
-            breakFrames = if (quiet == FRAME || energy <= releaseLevel) breakFrames + 1 else 0
+            breakFrames = if (energy <= releaseLevel) breakFrames + 1 else 0
             if (breakFrames >= 10) releaseLevel = 0L
         }
         if (filled == history.size && releaseLevel == 0L &&
@@ -80,7 +84,17 @@ internal class SpeakerWakeGate {
                 energy >= background * POWER_9_DB) strongRise + 1 else 0
             speechRise = if (audible && speech >= FRAME / 2 &&
                 energy >= background * POWER_6_DB) speechRise + 1 else 0
-            if (strongRise >= 2 || speechRise >= 2) {
+            // A voice mixed into loud playback can look like noise to the speech
+            // model. Compare with the recent median and freeze it during a
+            // candidate so the voice cannot become its own reference level.
+            if (soundRise == 0) soundBaseline = sorted[history.size / 2]
+            if (energy >= SOUND_MIN_ENERGY && energy >= soundBaseline * POWER_3_DB) {
+                soundRise++
+            } else if (soundRise > 0 && ++soundGap > 2) {
+                soundRise = 0
+                soundGap = 0
+            }
+            if (strongRise >= 2 || speechRise >= 2 || soundRise >= SOUND_FRAMES) {
                 triggeredAt = nowMs
                 reset()
                 releaseLevel = maxOf(MIN_ENERGY, 2L * background)
@@ -98,12 +112,14 @@ internal class SpeakerWakeGate {
         samplesInFrame = 0
         speech = 0
         possible = 0
-        quiet = 0
     }
 
     private companion object {
         const val FRAME = 512 // 32 ms at 16 kHz
         const val MIN_ENERGY = 130L * 130L * FRAME // about −48 dBFS
+        const val SOUND_MIN_ENERGY = 82L * 82L * FRAME // about −52 dBFS
+        const val POWER_3_DB = 1.995262315
+        const val SOUND_FRAMES = 6 // 192 ms, independent of speech classification
         const val POWER_9_DB = 7.943282347 // 10^(9/10)
         const val POWER_6_DB = 3.981071706 // 10^(6/10)
         const val HOLD_MS = SpeakerWakeVolume.WINDOW_MS

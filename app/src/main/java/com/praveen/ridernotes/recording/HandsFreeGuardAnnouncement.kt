@@ -20,7 +20,8 @@ import java.util.Locale
 /** Local, bounded spoken status. It never requests a Bluetooth communication route. */
 internal class HandsFreeGuardAnnouncement(
     context: Context,
-    private val onInternalAudioChanged: (Boolean) -> Unit = {}
+    private val onInternalAudioChanged: (Boolean) -> Unit = {},
+    private val onPocketNotice: (Boolean) -> Unit = {}
 ) : AutoCloseable {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -107,8 +108,8 @@ internal class HandsFreeGuardAnnouncement(
             return
         }
         speech.started = true
-        // The pocket notice must never create a pause that could be mistaken for
-        // the user's quiet interval. With no hold we also skip focus and restore.
+        // Give pocket speech a brief turn on the existing media route. Never
+        // send transport commands or change the volume of the headset.
         if (!speech.overMedia) {
             speech.hold = runCatching { MediaControlGateway.holdHandsFreeMedia(app) }.getOrNull()
         }
@@ -134,7 +135,12 @@ internal class HandsFreeGuardAnnouncement(
                 }
                 // Avoid a focus-induced pause if the media app cannot be safely restored.
                 val wasPlaying = (hold?.target as? MediaControlGateway.VoicePlaybackTarget.Available)?.wasPlaying
-                if (hold?.pauseRequested == true || wasPlaying == false) acquireFocus()
+                if (speech.overMedia) {
+                    speech.noticeActive = true
+                    onPocketNotice(true)
+                    if (!owns(speech)) return
+                    acquireFocus(overMedia = true)
+                } else if (hold?.pauseRequested == true || wasPlaying == false) acquireFocus()
                 val result = runCatching {
                     speech.internalAudioActive = true
                     runCatching { onInternalAudioChanged(true) }
@@ -142,6 +148,7 @@ internal class HandsFreeGuardAnnouncement(
                     prepareSpeechLoudness(speech)
                     // Effect setup can cross a service callback; recheck just before speech.
                     if (!owns(speech) || CallControlGateway.hasOngoingCall(app)) return@runCatching null
+                    engine?.setAudioAttributes(attributes(speech.overMedia))
                     engine?.speak(speech.text, TextToSpeech.QUEUE_FLUSH, Bundle().apply {
                         putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
                         speech.audioSessionId?.let { putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, it) }
@@ -174,13 +181,15 @@ internal class HandsFreeGuardAnnouncement(
         main.post { active?.takeIf { it.id == id }?.let { finish(it, success) } }
     }
 
-    private fun attributes() = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+    private fun attributes(overMedia: Boolean = false) = AudioAttributes.Builder()
+        .setUsage(if (overMedia) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
 
-    private fun acquireFocus() {
-        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-            .setAudioAttributes(attributes()).setOnAudioFocusChangeListener { }.build()
+    private fun acquireFocus(overMedia: Boolean = false) {
+        val gain = if (overMedia) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        val request = AudioFocusRequest.Builder(gain)
+            .setAudioAttributes(attributes(overMedia)).setOnAudioFocusChangeListener { }.build()
         if (runCatching { manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED }
                 .getOrDefault(false)) focus = request
     }
@@ -200,6 +209,10 @@ internal class HandsFreeGuardAnnouncement(
         if (speech.internalAudioActive) {
             speech.internalAudioActive = false
             runCatching { onInternalAudioChanged(false) }
+        }
+        if (speech.noticeActive) {
+            speech.noticeActive = false
+            onPocketNotice(false)
         }
         if (ControlOwnership.isCurrent(speech.lease)) {
             speech.hold?.let { runCatching { MediaControlGateway.restoreHandsFreeMedia(app, it) } }
@@ -225,6 +238,7 @@ internal class HandsFreeGuardAnnouncement(
     ) {
         var started = false
         var internalAudioActive = false
+        var noticeActive = false
         var hold: MediaControlGateway.HandsFreeMediaHold? = null
         var audioSessionId: Int? = null
         var loudnessEnhancer: LoudnessEnhancer? = null

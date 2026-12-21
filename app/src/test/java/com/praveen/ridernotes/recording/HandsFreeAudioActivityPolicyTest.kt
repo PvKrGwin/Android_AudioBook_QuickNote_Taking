@@ -77,6 +77,20 @@ class HandsFreeAudioActivityPolicyTest {
         assertNull(select(available = null).address)
     }
 
+    @Test fun pausedEmptyRouteCanRetainOnlyThePreviouslySelectedHeadsetStillPresent() {
+        fun afterPause(selected: List<HandsFreeAudioHeadsetPolicy.Device>?,
+                       prior: String? = address, present: Boolean = true) =
+            HandsFreeAudioHeadsetPolicy.select(selected, phone, true, emptyList(),
+                listOf(media, sco), if (present) listOf(sco) else emptyList(), prior).requestAddress
+        assertEquals(address, afterPause(emptyList()))
+        assertNull(afterPause(emptyList(), prior = null))
+        assertNull(afterPause(emptyList(), prior = otherAddress))
+        assertNull(afterPause(emptyList(), present = false))
+        assertNull(afterPause(null))
+        assertNull(afterPause(listOf(phone)))
+        assertNull(afterPause(listOf(phone, media)))
+    }
+
     @Test fun aSpeakerOrAnUnselectedHeadsetCannotEnablePocketBluetooth() {
         assertNull(select(inputs = emptyList(), available = emptyList()).address)
         assertTrue(select(inputs = emptyList(), available = emptyList()).routeKnown)

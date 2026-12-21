@@ -62,7 +62,8 @@ internal object HandsFreeAudioHeadsetPolicy {
         communicationKnown: Boolean,
         inputs: List<Device>?,
         outputs: List<Device>?,
-        availableCommunicationDevices: List<Device>?
+        availableCommunicationDevices: List<Device>?,
+        previousSelection: String? = null
     ): Selection {
         val available = availableAddresses(inputs, outputs, availableCommunicationDevices)
         // Some headsets expose the input only after setCommunicationDevice.
@@ -83,6 +84,13 @@ internal object HandsFreeAudioHeadsetPolicy {
             if (!communicationDevice.communication) return result()
             listOf(communicationDevice)
         } else mediaOutputs
+        // A pause can temporarily empty the media strategy. Only retain an
+        // explicitly selected headset from this same visit, still present on
+        // both inventories. A real phone route, ambiguity or an error vetoes it.
+        if (selected != null && selected.isEmpty() && communicationKnown &&
+            previousSelection != null && communicationAddresses.singleOrNull() == previousSelection) {
+            return result(previousSelection.takeIf { it in available }, selectedAddress = previousSelection)
+        }
         if (selected.isNullOrEmpty() || selected.any { !it.known }) return result()
         if (selected.none { it.bluetooth }) return result(routeKnown = communicationKnown)
         if (selected.any { !it.bluetooth }) return result()
@@ -147,13 +155,13 @@ internal class HandsFreeMediaQuietPeriod {
         private set
     private var lastObservedAtMs: Long? = null
 
-    fun observe(mediaActive: Boolean?, nowMs: Long): Long? {
+    fun observe(mediaActive: Boolean?, nowMs: Long, playingPocketNotice: Boolean = false): Long? {
         val previous = lastObservedAtMs
         if (previous != null && (nowMs < previous || nowMs - previous > MAX_OBSERVATION_GAP_MS)) {
             sinceMs = null
         }
         lastObservedAtMs = nowMs
-        sinceMs = if (mediaActive == false) sinceMs ?: nowMs else null
+        sinceMs = if (!playingPocketNotice && mediaActive == false) sinceMs ?: nowMs else null
         return sinceMs
     }
 

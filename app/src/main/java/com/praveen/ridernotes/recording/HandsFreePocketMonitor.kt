@@ -31,22 +31,63 @@ internal class HandsFreePocketMonitor(
     private var scheduledCheck: Runnable? = null
     private var scheduledAt: Long? = null
     private var debounceWakeLock: PowerManager.WakeLock? = null
-    private var deliveryDiagnostic = ""
+    private var hasNonWakeSensor = false
 
     var state = HandsFreePocketState(HandsFreePocketStatus.DISABLED)
         private set
 
-    fun start(enabled: Boolean) = onMain {
+    fun start(enabled: Boolean, screenOffOnly: Boolean = false) = onMain {
         if (!enabled) {
             stopOnMain()
             return@onMain
         }
         if (running) return@onMain
         releaseResources()
-        val manager = sensors
         val powerManager = power
-        if (manager == null || powerManager == null) {
+        if (powerManager == null) {
             unavailable("Pocket detection is unavailable on this device.")
+            return@onMain
+        }
+        val owner = ++generation
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (!running || owner != generation) return
+                // Read the current display state rather than a delayed intent.
+                apply(policy.screenChanged(powerManager.isInteractive, SystemClock.elapsedRealtime()))
+            }
+        }
+        screenReceiver = receiver
+        val screenRegistered = runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                this.context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                this.context.registerReceiver(receiver, filter)
+            }
+            true
+        }.getOrDefault(false)
+        if (!screenRegistered) {
+            unavailable("Screen monitoring could not be started. Listening continues.")
+            return@onMain
+        }
+        if (screenOffOnly) {
+            running = true
+            apply(policy.start(
+                enabled = true,
+                sensorsAvailable = false,
+                screenInteractive = powerManager.isInteractive,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                screenOffOnly = true
+            ))
+            return@onMain
+        }
+        val manager = sensors
+        if (manager == null) {
+            unavailable("Pocket sensors are unavailable on this device.")
             return@onMain
         }
         val proximity = preferredSensor(manager, Sensor.TYPE_PROXIMITY)
@@ -60,7 +101,6 @@ internal class HandsFreePocketMonitor(
             return@onMain
         }
 
-        val owner = ++generation
         val registeredAtNanos = SystemClock.elapsedRealtimeNanos()
         var lastProximityNanos = Long.MIN_VALUE
         var lastLightNanos = Long.MIN_VALUE
@@ -78,12 +118,12 @@ internal class HandsFreePocketMonitor(
                     Sensor.TYPE_PROXIMITY -> {
                         if (event.timestamp <= lastProximityNanos) return
                         lastProximityNanos = event.timestamp
-                        policy.proximity(value, proximity.maximumRange, measuredAt, now)
+                        policy.proximity(value, proximity.maximumRange, measuredAt, now, powerManager.isInteractive)
                     }
                     Sensor.TYPE_LIGHT -> {
                         if (event.timestamp <= lastLightNanos) return
                         lastLightNanos = event.timestamp
-                        policy.light(value, measuredAt, now)
+                        policy.light(value, measuredAt, now, powerManager.isInteractive)
                     }
                     else -> return
                 }
@@ -92,26 +132,8 @@ internal class HandsFreePocketMonitor(
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (!running || owner != generation) return
-                // Read the current display state rather than a delayed intent.
-                apply(policy.screenChanged(powerManager.isInteractive, SystemClock.elapsedRealtime()))
-            }
-        }
         listener = sensorListener
-        screenReceiver = receiver
         val registered = runCatching {
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_SCREEN_ON)
-                addAction(Intent.ACTION_SCREEN_OFF)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                this.context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                this.context.registerReceiver(receiver, filter)
-            }
             manager.registerListener(sensorListener, proximity, SensorManager.SENSOR_DELAY_NORMAL, handler) &&
                 manager.registerListener(sensorListener, light, SensorManager.SENSOR_DELAY_NORMAL, handler)
         }.getOrDefault(false)
@@ -119,8 +141,7 @@ internal class HandsFreePocketMonitor(
             unavailable("Pocket sensors could not be started; listening continues.")
             return@onMain
         }
-        deliveryDiagnostic = if (proximity.isWakeUpSensor && light.isWakeUpSensor) "" else
-            " This device may delay proximity or light updates while the screen is off."
+        hasNonWakeSensor = !proximity.isWakeUpSensor || !light.isWakeUpSensor
         running = true
         apply(policy.start(
             enabled = true,
@@ -158,7 +179,8 @@ internal class HandsFreePocketMonitor(
                     scheduledCheck = null
                     scheduledAt = null
                     releaseWakeLock()
-                    apply(policy.evaluate(SystemClock.elapsedRealtime()))
+                    // A screen broadcast may still be queued when the timer fires.
+                    apply(policy.screenChanged(power?.isInteractive ?: true, SystemClock.elapsedRealtime()))
                 }
                 scheduledCheck = callback
                 scheduledAt = deadline
@@ -168,7 +190,21 @@ internal class HandsFreePocketMonitor(
                 handler.postDelayed(callback, remaining)
             }
         }
-        publish(update.state.copy(diagnostic = update.state.diagnostic + deliveryDiagnostic))
+        // A scheduled debounce already owns the lock. Before the debounce,
+        // allow a short acquisition window for delayed non-wakeup readings.
+        if (running && hasNonWakeSensor && deadline == null) {
+            when (update.sensorWindow) {
+                HandsFreePocketPolicy.SensorWindow.START -> {
+                    releaseWakeLock()
+                    acquireWakeLock(MAX_WAKE_LOCK_MS)
+                }
+                HandsFreePocketPolicy.SensorWindow.END -> releaseWakeLock()
+                HandsFreePocketPolicy.SensorWindow.KEEP -> Unit
+            }
+        }
+        val diagnostic = if (hasNonWakeSensor) update.state.diagnostic +
+            " This device may delay proximity or light updates while the screen is off." else update.state.diagnostic
+        publish(update.state.copy(diagnostic = diagnostic))
     }
 
     private fun publish(next: HandsFreePocketState) {
@@ -207,7 +243,7 @@ internal class HandsFreePocketMonitor(
         listener = null
         screenReceiver?.let { runCatching { context.unregisterReceiver(it) } }
         screenReceiver = null
-        deliveryDiagnostic = ""
+        hasNonWakeSensor = false
     }
 
     private fun onMain(action: () -> Unit) {
