@@ -126,6 +126,13 @@ class SpeakerWakeGateTest {
         }
     }
 
+    @Test fun returningNarrationAfterAWordGapIsNotANewForegroundSound() {
+        assertFalse(feed(800, 96, NO_SPEECH))
+        assertFalse(feed(120, 25, NO_SPEECH))
+        assertFalse(feed(800, 12, NO_SPEECH))
+        assertTrue(feed(1_200, 6, NO_SPEECH))
+    }
+
     @Test fun briefGapsBetweenSyllablesDoNotLoseTheFirstStage() {
         assertFalse(feed(500, 30, NO_SPEECH))
         assertFalse(feed(800, 3, NO_SPEECH))

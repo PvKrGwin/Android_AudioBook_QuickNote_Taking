@@ -3,7 +3,7 @@ package com.praveen.ridernotes.recording
 /** Reader-owned hint for a brief volume dip. Speech alone can be the audiobook.
  * The existing wake detectors still decide whether to accept a phrase. */
 internal class SpeakerWakeGate {
-    private val history = LongArray(24)
+    private val history = LongArray(96)
     private val sorted = LongArray(history.size)
     private var next = 0
     private var filled = 0
@@ -68,15 +68,22 @@ internal class SpeakerWakeGate {
     private fun finishFrame(nowMs: Long): Boolean {
         if (releaseLevel > 0L) {
             // The book may still be talking. A return to its old level also ends the foreground turn.
-            breakFrames = if (energy <= releaseLevel) breakFrames + 1 else 0
-            if (breakFrames >= 10) releaseLevel = 0L
+            if (energy > releaseLevel) {
+                // Do not train the next baseline on the still-loud foreground voice.
+                next = 0
+                filled = 0
+                breakFrames = 0
+                return false
+            }
+            if (++breakFrames >= 10) releaseLevel = 0L
         }
-        if (filled == history.size && releaseLevel == 0L &&
+        if (filled >= MIN_BACKGROUND_FRAMES && releaseLevel == 0L &&
             (triggeredAt < 0L || nowMs - triggeredAt >= COOLDOWN_MS)) {
-            // Prior 768 ms, upper quartile. Short gaps between words should not look like silence.
-            history.copyInto(sorted)
-            sorted.sort()
-            val background = sorted[17]
+            // Start after 768 ms, then retain up to three seconds. A short pause
+            // in narration should not turn the next syllable into a new foreground voice.
+            history.copyInto(sorted, endIndex = filled)
+            sorted.sort(0, filled)
+            val background = sorted[(filled - 1) * 3 / 4]
             // Count a strong onset while VAD settles. A smaller rise needs
             // full speech on both frames, even if the first frame was loud.
             val audible = energy >= MIN_ENERGY
@@ -85,9 +92,9 @@ internal class SpeakerWakeGate {
             speechRise = if (audible && speech >= FRAME / 2 &&
                 energy >= background * POWER_6_DB) speechRise + 1 else 0
             // A voice mixed into loud playback can look like noise to the speech
-            // model. Compare with the recent median and freeze it during a
-            // candidate so the voice cannot become its own reference level.
-            if (soundRise == 0) soundBaseline = sorted[history.size / 2]
+            // model. Freeze the upper quartile during a candidate so the
+            // voice cannot become its own reference level.
+            if (soundRise == 0) soundBaseline = background
             if (energy >= SOUND_MIN_ENERGY && energy >= soundBaseline * POWER_3_DB) {
                 soundRise++
             } else if (soundRise > 0 && ++soundGap > 2) {
@@ -115,6 +122,7 @@ internal class SpeakerWakeGate {
     }
 
     private companion object {
+        const val MIN_BACKGROUND_FRAMES = 24
         const val FRAME = 512 // 32 ms at 16 kHz
         const val MIN_ENERGY = 130L * 130L * FRAME // about −48 dBFS
         const val SOUND_MIN_ENERGY = 82L * 82L * FRAME // about −52 dBFS
