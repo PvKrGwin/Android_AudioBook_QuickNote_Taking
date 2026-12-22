@@ -116,6 +116,7 @@ class VoiceRecordingService : Service() {
     private val handsFreeEnableCue = HandsFreeEnableCue()
     private var handsFreeEndChimePlaying = false
     private var handsFreeCapture: HandsFreeCommandCapture? = null
+    private var missedWakeNoticePending = false
     private var afterHandsFreeCaptureClosed: (() -> Unit)? = null
     private var handsFreeRecording = false
     private var handsFreeReminderAt = 0L
@@ -1117,6 +1118,9 @@ class VoiceRecordingService : Service() {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
                     handsFreeEnableCue.microphoneReady()
                     HandsFreeSession.setMissedWakeToken(capture.missedWakeToken)
+                    // A replacement reader may become ready while another owner
+                    // holds input. Publish its action on the first idle resume.
+                    missedWakeNoticePending = capture.missedWakeToken != null
                     if (capture.preferBluetoothWake && isPocketBluetoothListening() && afterHandsFreeCaptureClosed == null) {
                         pocketBluetoothReady = true
                         clearPocketBluetoothHandoff()
@@ -1163,6 +1167,7 @@ class VoiceRecordingService : Service() {
             onClosed = {
                 if (handsFreeCapture === capture) {
                     HandsFreeSession.setMissedWakeToken(null)
+                    missedWakeNoticePending = false
                     handsFreeCapture = null
                     handler.removeCallbacks(handsFreeHandoffTimeout)
                     val continuation = afterHandsFreeCaptureClosed
@@ -1186,6 +1191,7 @@ class VoiceRecordingService : Service() {
     }
 
     private fun showHandsFreeReady(capture: HandsFreeCommandCapture) {
+        missedWakeNoticePending = false
         HandsFreeSession.updateMessage("Say Chit-Chat Notes, Tik-Tik Notes, Panda Notes, Hey Notes or Rider Notes.")
         updateNotification(if (capture.preferBluetoothWake)
             "Bluetooth wake listening · standalone notes" else "Hands-free · say your wake phrase")
@@ -1480,7 +1486,10 @@ class VoiceRecordingService : Service() {
                     finishHandsFreeCommand(lease)
                 }
             }
-        } else if (handsFreeReminderPending) announceHandsFreeReminder(capture) else capture.continueListening()
+        } else if (handsFreeReminderPending) announceHandsFreeReminder(capture) else {
+            if (missedWakeNoticePending) showHandsFreeReady(capture)
+            capture.continueListening()
+        }
     }
 
     private fun announceHandsFreeReminder(capture: HandsFreeCommandCapture) {
@@ -3159,8 +3168,9 @@ class VoiceRecordingService : Service() {
                 if (listeningStartedAt != 0L) {
                     // This action targets the live reader. Opening the main activity
                     // would end listening and discard its RAM-only history.
-                    val token = handsFreeCapture?.missedWakeToken
-                    if (token != null && recordingLease == null && !handsFreeEnvironmentSuspended &&
+                    val token = HandsFreeSession.state.value.missedWakeToken
+                    if (token != null && token == handsFreeCapture?.missedWakeToken &&
+                        recordingLease == null && !handsFreeEnvironmentSuspended &&
                         afterHandsFreeCaptureClosed == null) {
                         addAction(android.R.drawable.ic_menu_save, "Missed wake",
                             PendingIntent.getService(this@VoiceRecordingService, 2005,
