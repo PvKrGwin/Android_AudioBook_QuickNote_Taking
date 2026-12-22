@@ -23,8 +23,7 @@ internal class RequiredWakeAcknowledgement(
     private val onInternalAudioChanged: (Boolean) -> Unit = {}
 ) {
     enum class Cue(val resourceId: Int, val durationMs: Long, val label: String) {
-        WAKE(R.raw.cue_hands_free_wake_ready, HANDS_FREE_WAKE_CUE_DURATION_MS, "Wake acknowledgement"),
-        RETRY(R.raw.cue_hands_free_retry_alert, 600L, "Repeat-command alert")
+        WAKE(R.raw.cue_hands_free_wake_ready, HANDS_FREE_WAKE_CUE_DURATION_MS, "Wake acknowledgement")
     }
 
     private val app = context.applicationContext

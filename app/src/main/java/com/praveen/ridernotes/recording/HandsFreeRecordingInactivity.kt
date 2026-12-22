@@ -100,7 +100,7 @@ internal class HandsFreeRecordingInactivity(private val timeoutMs: Long = TIMEOU
     }
 
     companion object {
-        const val TIMEOUT_MS = 15_000L
+        const val TIMEOUT_MS = 5_000L
         const val TENTATIVE_SPEECH_GRACE_MS = 500L
     }
 }

@@ -257,7 +257,9 @@ internal class RecordingStopCommandGate {
         if (!isCurrentCue(expectedGeneration)) return false
         phase = Phase.COMMAND_WINDOW
         opensAtMs = nowMs + tailMs.coerceAtLeast(0L)
-        expiresAtMs = opensAtMs + COMMAND_WINDOW_MS
+        val windowMs = if (awaitingRewindDuration) HandsFreeCommandTurn.REWIND_WINDOW_MS
+            else HandsFreeCommandTurn.COMMAND_WINDOW_MS
+        expiresAtMs = opensAtMs + windowMs
         return true
     }
 
@@ -296,7 +298,6 @@ internal class RecordingStopCommandGate {
         // Two bounded wake-player attempts, including cold preparation and output tail.
         const val MAX_WAKE_CUE_HOLD_MS = 15_000L
         const val MAX_CONTINUATION_CUE_HOLD_MS = 12_000L
-        const val COMMAND_WINDOW_MS = 15_000L
         const val WATCHDOG_CUE_TAIL_MS = 350L
     }
 }

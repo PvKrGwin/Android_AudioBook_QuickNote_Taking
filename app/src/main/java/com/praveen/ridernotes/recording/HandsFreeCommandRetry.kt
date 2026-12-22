@@ -1,6 +1,6 @@
 package com.praveen.ridernotes.recording
 
-/** A late retry cue must never reopen input after promotion or a different owner. */
+/** A late rewind question must never reopen input after promotion or a different owner. */
 internal fun canRetryHandsFreeCommand(
     control: ControlState,
     lease: ControlLease,

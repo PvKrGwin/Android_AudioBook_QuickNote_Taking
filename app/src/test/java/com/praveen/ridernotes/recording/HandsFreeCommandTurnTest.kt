@@ -38,16 +38,16 @@ class HandsFreeCommandTurnTest {
         assertFalse(policy.isCurrent(turn))
     }
 
-    @Test fun attemptedAmountAndItsRetryNeverBecomeASilentDefault() {
+    @Test fun attemptedAmountCannotBecomeASilentDefaultOrNewCommand() {
         val policy = HandsFreeCommandTurn()
         policy.begin(lease, 0L)
+        policy.openAfterWake(lease, 100L)
         val prompt = policy.prepareRewindDuration(lease, 1_000L)!!
         policy.resume(prompt, 2_000L)
         policy.noteRewindAnswer(lease, 3_000L)
-        val retry = policy.prepareRetry(lease, 4_000L)!!
-        assertNull(policy.takeSilentRewind(lease, 20_000L))
-        assertEquals(Resume.Ready(36_000L, Stage.REWIND_DURATION), policy.resume(retry, 21_000L))
-        assertNull(policy.takeSilentRewind(lease, 36_000L))
+        assertFalse(policy.canContinueAfterMiss(lease, 3_001L))
+        assertEquals(0L, policy.openAfterWake(lease, 3_002L))
+        assertNull(policy.takeSilentRewind(lease, 17_000L))
         assertNull(policy.takeSilentRewind(lease, 60_000L))
         assertTrue(policy.suspend(lease))
     }
@@ -89,81 +89,61 @@ class HandsFreeCommandTurnTest {
         assertEquals(VoiceCommand.Rewind(10), policy.takeSilentRewind(nextLease, 35_000L))
     }
 
-    @Test fun continuousNoiseGetsOneRetryThenOneSuspensionInsteadOfRenewingWindows() {
+    @Test fun fourSecondsStartAfterTheChimeAndMissesDoNotRenewTheWindow() {
         val policy = HandsFreeCommandTurn()
         val turn = policy.begin(lease, 0L)!!
-        // The PCM endpoint rejects sustained noise after each three-second segment.
-        val retry = policy.prepareRetry(lease, 3_000L)!!
-        assertNull(policy.prepareRetry(lease, 3_001L))
-        assertEquals(Resume.Ready(19_000L, Stage.COMMAND), policy.resume(retry, 4_000L))
-        assertNull(policy.prepareRetry(lease, 7_000L))
+        assertFalse(policy.canContinueAfterMiss(lease, 2_000L))
+        // Include a long headset handoff and playback before the microphone opens.
+        assertEquals(11_500L, policy.openAfterWake(lease, 7_500L))
+        for (now in listOf(8_000L, 10_500L, 11_499L)) {
+            assertTrue(policy.canContinueAfterMiss(lease, now))
+            assertEquals(11_500L, policy.openAfterWake(lease, now))
+            assertFalse(policy.canContinueAfterMiss(nextLease, now))
+        }
+        assertFalse(policy.canContinueAfterMiss(lease, 11_500L))
+        assertNull(policy.prepareRewindDuration(lease, 11_500L))
         assertTrue(policy.suspend(lease))
         assertFalse(policy.suspend(lease))
         assertFalse(policy.isCurrent(turn))
-        assertEquals(Resume.Stale, policy.resume(retry, 7_001L))
-        for (now in 10_000L..100_000L step 3_000L) {
-            assertNull(policy.prepareRetry(lease, now))
-            assertNull(policy.begin(nextLease, now))
-            assertFalse(policy.canWake(now))
-        }
+        assertEquals(0L, policy.openAfterWake(lease, 11_501L))
+        assertFalse(policy.canWake(100_000L))
     }
 
-    @Test fun backAmountHasItsOwnSingleRetryWithinTheOriginalTotalDeadline() {
+    @Test fun explicitBackAtLastMillisecondKeepsItsSeparateAmountQuestion() {
         val policy = HandsFreeCommandTurn()
         val turn = policy.begin(lease, 1_000L)!!
         assertEquals(61_000L, turn.deadlineMs)
-        val commandRetry = policy.prepareRetry(lease, 3_000L)!!
-        assertEquals(Resume.Ready(19_000L, Stage.COMMAND), policy.resume(commandRetry, 4_000L))
-
-        val amountPrompt = policy.prepareRewindDuration(lease, 10_000L)!!
+        assertEquals(7_000L, policy.openAfterWake(lease, 3_000L))
+        val amountPrompt = policy.prepareRewindDuration(lease, 6_999L)!!
         assertEquals(Stage.REWIND_DURATION, amountPrompt.stage)
-        assertNull(policy.prepareRetry(lease, 10_001L))
-        assertNull(policy.prepareRewindDuration(lease, 10_001L))
+        assertNull(policy.prepareRewindDuration(lease, 7_000L))
         assertEquals(Resume.Ready(27_000L, Stage.REWIND_DURATION), policy.resume(amountPrompt, 12_000L))
         assertNull(policy.prepareRewindDuration(lease, 12_001L))
-
-        val amountRetry = policy.prepareRetry(lease, 20_000L)!!
-        assertEquals(Resume.Ready(61_000L, Stage.REWIND_DURATION), policy.resume(amountRetry, 50_000L))
-        assertNull(policy.prepareRetry(lease, 55_000L))
         assertSame(turn, policy.current())
-        assertEquals(61_000L, policy.boundDeadline(lease, 100_000L))
-        assertEquals(58_000L, policy.boundDeadline(lease, 58_000L))
     }
 
-    @Test fun oldCopiedAndDuplicatePromptsCannotConsumeANewerPromptOnTheSameLease() {
+    @Test fun copiedAndDuplicatePromptsCannotReopenTheSameLease() {
         val policy = HandsFreeCommandTurn()
         val turn = policy.begin(lease, 0L)!!
-        val commandPrompt = policy.prepareRetry(lease, 1_000L)!!
-        assertTrue(policy.isCurrentPrompt(commandPrompt))
-        assertFalse(policy.isCurrentPrompt(commandPrompt.copy()))
-        assertEquals(Resume.Stale, policy.resume(commandPrompt.copy(), 2_000L))
-        assertEquals(Resume.Ready(17_000L, Stage.COMMAND), policy.resume(commandPrompt, 2_000L))
-
-        val amountPrompt = policy.prepareRewindDuration(lease, 3_000L)!!
-        assertEquals(Resume.Stale, policy.resume(commandPrompt, 100_000L))
-        assertTrue(policy.isCurrentPrompt(amountPrompt))
-        assertEquals(Resume.Ready(19_000L, Stage.REWIND_DURATION), policy.resume(amountPrompt, 4_000L))
-
-        val amountRetry = policy.prepareRetry(lease, 5_000L)!!
-        assertEquals(Resume.Stale, policy.resume(amountPrompt, 6_000L))
-        assertTrue(policy.isCurrentPrompt(amountRetry))
-        assertEquals(Resume.Ready(21_000L, Stage.REWIND_DURATION), policy.resume(amountRetry, 6_000L))
-        assertEquals(Resume.Stale, policy.resume(amountRetry, 6_001L))
+        val prompt = policy.prepareRewindDuration(lease, 1_000L)!!
+        assertTrue(policy.isCurrentPrompt(prompt))
+        assertFalse(policy.isCurrentPrompt(prompt.copy()))
+        assertEquals(Resume.Stale, policy.resume(prompt.copy(), 2_000L))
+        assertEquals(Resume.Ready(17_000L, Stage.REWIND_DURATION), policy.resume(prompt, 2_000L))
+        assertEquals(Resume.Stale, policy.resume(prompt, 2_001L))
         assertSame(turn, policy.current())
-        assertTrue(turn.id < commandPrompt.id)
-        assertTrue(commandPrompt.id < amountPrompt.id)
-        assertTrue(amountPrompt.id < amountRetry.id)
+        assertTrue(turn.id < prompt.id)
     }
 
     @Test fun exactExpiryConsumesOnlyTheCurrentPromptAndLeavesOneTerminalClaim() {
         val policy = HandsFreeCommandTurn()
         val turn = policy.begin(lease, 1_000L)!!
-        val retry = policy.prepareRetry(lease, 60_999L)!!
+        val question = policy.prepareRewindDuration(lease, 60_999L)!!
         // Identity remains true even at expiry; resume makes the clock decision.
-        assertTrue(policy.isCurrentPrompt(retry))
-        assertEquals(Resume.Expired, policy.resume(retry, 61_000L))
-        assertFalse(policy.isCurrentPrompt(retry))
-        assertEquals(Resume.Stale, policy.resume(retry, 61_001L))
+        assertTrue(policy.isCurrentPrompt(question))
+        assertEquals(Resume.Expired, policy.resume(question, 61_000L))
+        assertFalse(policy.isCurrentPrompt(question))
+        assertEquals(Resume.Stale, policy.resume(question, 61_001L))
         assertSame(turn, policy.current())
         assertNull(policy.prepareRewindDuration(lease, 61_000L))
         assertTrue(policy.suspend(lease))
@@ -173,7 +153,7 @@ class HandsFreeCommandTurnTest {
     @Test fun deadlineIsNeverRenewedByLatePreparationOrACommandWindowNearExpiry() {
         val late = HandsFreeCommandTurn()
         val turn = late.begin(lease, 0L)!!
-        assertNull(late.prepareRetry(lease, 60_000L))
+        assertEquals(0L, late.openAfterWake(lease, 60_000L))
         assertNull(late.prepareRewindDuration(lease, 60_000L))
         assertFalse(late.canWake(120_000L))
         assertNull(late.begin(nextLease, 120_000L))
@@ -181,9 +161,8 @@ class HandsFreeCommandTurnTest {
 
         val timely = HandsFreeCommandTurn()
         timely.begin(lease, 0L)
-        val prompt = timely.prepareRetry(lease, 59_000L)!!
-        assertEquals(Resume.Ready(60_000L, Stage.COMMAND), timely.resume(prompt, 59_999L))
-        assertEquals(60_000L, timely.boundDeadline(lease, 200_000L))
+        assertEquals(60_000L, timely.openAfterWake(lease, 59_999L))
+        assertFalse(timely.canContinueAfterMiss(lease, 60_000L))
     }
 
     @Test fun cooldownStartsAfterTheTerminalCueAndRepeatedResumeDoesNotMoveIt() {
@@ -209,48 +188,42 @@ class HandsFreeCommandTurnTest {
         assertNotNull(policy.begin(nextLease, 105_000L))
     }
 
-    @Test fun successfulCommandCancellationAndNewLeaseRestoreBothStageBudgets() {
+    @Test fun successfulCommandCancellationAndNewLeaseRestoreTheCommandBudget() {
         val policy = HandsFreeCommandTurn()
         val old = policy.begin(lease, 0L)!!
-        val retry = policy.prepareRetry(lease, 1_000L)!!
-        assertEquals(Resume.Ready(17_000L, Stage.COMMAND), policy.resume(retry, 2_000L))
+        assertEquals(5_000L, policy.openAfterWake(lease, 1_000L))
         assertTrue(policy.cancel(lease))
         assertFalse(policy.cancel(lease))
         assertTrue(policy.canWake(2_001L))
         assertEquals(0L, policy.cooldownRemaining(2_001L))
-
         val next = policy.begin(nextLease, 3_000L)!!
-        assertTrue(next.id > retry.id)
+        assertTrue(next.id > old.id)
         assertFalse(policy.isCurrent(old))
         assertFalse(policy.isCurrent(next.copy()))
         assertTrue(policy.isCurrent(next))
         assertEquals(63_000L, next.deadlineMs)
-        val nextRetry = policy.prepareRetry(nextLease, 4_000L)!!
-        assertEquals(Stage.COMMAND, nextRetry.stage)
-        assertEquals(Resume.Ready(20_000L, Stage.COMMAND), policy.resume(nextRetry, 5_000L))
-        val nextAmount = policy.prepareRewindDuration(nextLease, 6_000L)!!
-        assertEquals(Resume.Ready(22_000L, Stage.REWIND_DURATION), policy.resume(nextAmount, 7_000L))
-        assertNotNull(policy.prepareRetry(nextLease, 8_000L))
+        assertEquals(8_500L, policy.openAfterWake(nextLease, 4_500L))
+        assertFalse(policy.canContinueAfterMiss(lease, 4_600L))
+        assertTrue(policy.canContinueAfterMiss(nextLease, 4_600L))
     }
 
     @Test fun staleOldLeaseAndPromptCannotMutateTheNextWake() {
         val policy = HandsFreeCommandTurn()
         val old = policy.begin(lease, 0L)!!
-        val oldPrompt = policy.prepareRetry(lease, 1_000L)!!
+        val oldPrompt = policy.prepareRewindDuration(lease, 1_000L)!!
         assertTrue(policy.cancel(lease))
         val next = policy.begin(nextLease, 2_000L)!!
-        val nextPrompt = policy.prepareRetry(nextLease, 3_000L)!!
+        val nextPrompt = policy.prepareRewindDuration(nextLease, 3_000L)!!
 
         assertFalse(policy.isCurrent(old))
         assertFalse(policy.cancel(lease))
         assertFalse(policy.suspend(lease))
-        assertNull(policy.prepareRetry(lease, 4_000L))
         assertNull(policy.prepareRewindDuration(lease, 4_000L))
-        assertEquals(0L, policy.boundDeadline(lease, 100_000L))
+        assertEquals(0L, policy.openAfterWake(lease, 4_000L))
         assertEquals(Resume.Stale, policy.resume(oldPrompt, 100_000L))
         assertSame(next, policy.current())
         assertTrue(policy.isCurrentPrompt(nextPrompt))
-        assertEquals(Resume.Ready(20_000L, Stage.COMMAND), policy.resume(nextPrompt, 5_000L))
+        assertEquals(Resume.Ready(20_000L, Stage.REWIND_DURATION), policy.resume(nextPrompt, 5_000L))
     }
 
     @Test fun suspensionInvalidatesAPendingCueBeforeItCanReopenInput() {
@@ -267,7 +240,7 @@ class HandsFreeCommandTurnTest {
     @Test fun freeControllerResumeInvalidatesInputWithoutInventingACooldown() {
         val policy = HandsFreeCommandTurn()
         val turn = policy.begin(lease, 0L)!!
-        val prompt = policy.prepareRetry(lease, 1_000L)!!
+        val prompt = policy.prepareRewindDuration(lease, 1_000L)!!
         policy.resumeWake(2_000L)
         assertFalse(policy.isCurrent(turn))
         assertEquals(Resume.Stale, policy.resume(prompt, 2_000L))

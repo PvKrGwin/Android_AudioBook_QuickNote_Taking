@@ -268,7 +268,7 @@ internal fun HandsFreeListeningSettings(
                     steps = 39,
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Minimum command level in dBFS" }
                 )
-                Text("Lower is more sensitive. Short commands need repeated speech detections above the threshold. A sustained rise above room noise can also qualify. This slider applies to commands and rewind amounts after the beep.",
+                Text("Lower is more sensitive. Short commands need repeated speech detections above the threshold. A sustained rise above room noise can also qualify. This slider applies to commands and rewind amounts after the beep. Wake phrases use the separate wake sensitivity setting.",
                     style = MaterialTheme.typography.bodySmall)
                 PersonalVoiceSignatureSettings(
                     options = options,
@@ -535,7 +535,8 @@ private fun HandsFreeSectionToggle(
 private fun HandsFreeCommandList(contentColor: Color = MaterialTheme.colorScheme.primary) {
     var showVariants by rememberSaveable { mutableStateOf(false) }
     Text("Commands", fontWeight = FontWeight.SemiBold)
-    Text("Say a wake phrase, wait for the 1.6-second musical wake chime to finish, then a command. Two short descending beeps mean repeat just the command after the alert; no new wake phrase needed.", style = MaterialTheme.typography.bodySmall)
+    Text("Say a wake phrase and wait for the chime to finish. You have 4 seconds to give a command. Two descending beeps mean the window has closed. Wait 5 seconds before using your wake phrase again.", style = MaterialTheme.typography.bodySmall)
+    Text("After 5 seconds without speech, a hands-free note saves automatically. You’ll hear “Recording ended” before previously playing media resumes.", style = MaterialTheme.typography.bodySmall)
     Text("Wake phrases", fontWeight = FontWeight.SemiBold)
     Text(VoiceWakeAddress.entries.joinToString(" · ") { it.displayName }, style = MaterialTheme.typography.bodySmall)
     Text("After the beep", fontWeight = FontWeight.SemiBold)

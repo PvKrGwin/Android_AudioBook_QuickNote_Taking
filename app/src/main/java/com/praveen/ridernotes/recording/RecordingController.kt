@@ -137,7 +137,8 @@ object RecordingController {
     /** Borrowed lease stays owned on refusal, until the caller finishes its feedback. */
     internal fun prepareHandsFreeRecording(
         context: Context, standalone: Boolean, lease: ControlLease,
-        speakerTarget: MediaControlGateway.VoicePlaybackTarget? = null
+        speakerTarget: MediaControlGateway.VoicePlaybackTarget? = null,
+        voiceCommandMedia: MediaControlGateway.VoiceCommandMedia? = null
     ): String? {
         val state = ControlOwnership.snapshot
         if (lease.owner != ControlOwner.HANDS_FREE || !ControlOwnership.isCurrent(lease) ||
@@ -154,7 +155,7 @@ object RecordingController {
         if (!ControlOwnership.promote(lease, ControlOperation.RECORDING)) return busyMessage()
         try {
             MediaControlGateway.prepareForVoiceNote(context, forceStandalone = standalone,
-                voiceControlled = true, speakerAnchor = anchor)
+                voiceControlled = true, speakerAnchor = anchor, voiceCommandMedia = voiceCommandMedia)
         } catch (error: RuntimeException) {
             MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
             if (anchor != null) return "The speaker media item changed or became unavailable. Say your wake phrase again."

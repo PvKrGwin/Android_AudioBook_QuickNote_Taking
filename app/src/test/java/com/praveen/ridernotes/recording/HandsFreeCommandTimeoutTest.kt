@@ -9,8 +9,8 @@ class HandsFreeCommandTimeoutTest {
         lease: ControlLease,
         expected: Long = 7L,
         current: Long = 7L,
-        deadline: Long = 15_000L,
-        now: Long = 15_000L,
+        deadline: Long = 4_000L,
+        now: Long = 4_000L,
         paused: Boolean = false,
         closed: Boolean = false,
         commandWindowOpen: Boolean = true
@@ -19,10 +19,15 @@ class HandsFreeCommandTimeoutTest {
         paused, closed, commandWindowOpen
     )
 
-    @Test fun onlyElapsedCommandWindowMayRetainItsOriginalInputForAnnouncement() {
+    @Test fun timeoutUsesTheExistingDescendingAlert() {
+        assertEquals(com.praveen.ridernotes.R.raw.cue_hands_free_retry_alert,
+            com.praveen.ridernotes.voice.VoiceCommandFeedback.Cue.WAKE_SUSPENDED.resourceId)
+    }
+
+    @Test fun onlyElapsedCommandWindowMayRetainItsOriginalInputForTone() {
         val machine = ControlStateMachine()
         val lease = checkNotNull(machine.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT))
-        assertFalse(allowed(machine, lease, now = 14_999L))
+        assertFalse(allowed(machine, lease, now = 3_999L))
         assertTrue(allowed(machine, lease))
         assertTrue(machine.isCurrent(lease))
         assertNull(machine.tryAcquire(ControlOwner.BLUETOOTH, ControlOperation.INPUT))
@@ -46,7 +51,7 @@ class HandsFreeCommandTimeoutTest {
         assertFalse(allowed(machine, lease))
     }
 
-    @Test fun aReleasedOrReplacedOwnerCannotSpeakFromAnOldDeadline() {
+    @Test fun aReleasedOrReplacedOwnerCannotPlayAToneFromAnOldDeadline() {
         for (owner in ControlOwner.entries) {
             val machine = ControlStateMachine()
             val old = checkNotNull(machine.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT))
@@ -63,7 +68,7 @@ class HandsFreeCommandTimeoutTest {
         val lease = checkNotNull(machine.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT))
         val turns = HandsFreeCommandTurn()
         val turn = checkNotNull(turns.begin(lease, 1_000L))
-        checkNotNull(turns.prepareRetry(lease, 4_000L))
+        checkNotNull(turns.prepareRewindDuration(lease, 4_000L))
         assertFalse(allowed(machine, lease, now = turn.deadlineMs,
             paused = true, commandWindowOpen = false))
         assertFalse(canExpireHandsFreeTurn(machine.snapshot, turn, turns.current(), turn.deadlineMs - 1L, false))

@@ -9,7 +9,7 @@ class HandsFreeCommandRetryTest {
         paused: Boolean = true, closed: Boolean = false, windowActive: Boolean = false
     ) = canRetryHandsFreeCommand(machine.snapshot, lease, paused, closed, windowActive)
 
-    @Test fun unclearCueReturnsToTheSameReservedInputWithoutExposingAnIdleGap() {
+    @Test fun rewindQuestionReturnsToTheSameReservedInputWithoutExposingAnIdleGap() {
         val machine = ControlStateMachine()
         val lease = checkNotNull(machine.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT))
         assertTrue(canRetry(machine, lease))
@@ -30,7 +30,7 @@ class HandsFreeCommandRetryTest {
         }
     }
 
-    @Test fun commandPromotionAndCleanupPreventAnotherRetryFromTheSameCue() {
+    @Test fun commandPromotionAndCleanupPreventReopeningFromTheSameCue() {
         for (operation in listOf(ControlOperation.PLAYBACK, ControlOperation.RECORDING)) {
             val machine = ControlStateMachine()
             val lease = checkNotNull(machine.tryAcquire(ControlOwner.HANDS_FREE, ControlOperation.INPUT))

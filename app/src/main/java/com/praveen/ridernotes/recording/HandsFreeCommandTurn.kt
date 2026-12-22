@@ -22,7 +22,7 @@ internal class HandsFreeCommandTurn {
     private var nextId = 0L
     private var turn: Turn? = null
     private var stage = Stage.COMMAND
-    private var retryUsed = false
+    private var commandDeadlineMs = 0L
     private var prompt: Prompt? = null
     private var rewindAnswerAfterMs = 0L
     private var rewindAnswerUntilMs = 0L
@@ -36,7 +36,6 @@ internal class HandsFreeCommandTurn {
         return Turn(lease, ++nextId, nowMs + TOTAL_TIMEOUT_MS).also {
             turn = it
             stage = Stage.COMMAND
-            retryUsed = false
             prompt = null
         }
     }
@@ -47,27 +46,28 @@ internal class HandsFreeCommandTurn {
     @Synchronized
     fun isCurrent(turn: Turn): Boolean = this.turn === turn
 
+    /** Only the completed wake chime opens this window. Noise and duplicate
+     * callbacks cannot grant another four seconds or restart the prompt. */
     @Synchronized
-    fun boundDeadline(lease: ControlLease, requestedDeadlineMs: Long): Long =
-        turn?.takeIf { it.lease == lease }?.let { minOf(requestedDeadlineMs, it.deadlineMs) } ?: 0L
-
-    /** Reserve before speaking so duplicate results cannot each start a retry cue. */
-    @Synchronized
-    fun prepareRetry(lease: ControlLease, nowMs: Long): Prompt? {
-        val active = turn?.takeIf { it.lease == lease } ?: return null
-        if (prompt != null || retryUsed || nowMs >= active.deadlineMs) return null
-        retryUsed = true
-        rewindAnswerUntilMs = 0L
-        return Prompt(lease, ++nextId, stage).also { prompt = it }
+    fun openAfterWake(lease: ControlLease, afterMs: Long): Long {
+        val active = turn?.takeIf { it.lease == lease } ?: return 0L
+        if (stage != Stage.COMMAND || afterMs >= active.deadlineMs) return 0L
+        if (commandDeadlineMs == 0L) commandDeadlineMs = minOf(afterMs + COMMAND_WINDOW_MS, active.deadlineMs)
+        return commandDeadlineMs
     }
+
+    /** Unrecognized speech can be discarded within the original time budget. */
+    @Synchronized
+    fun canContinueAfterMiss(lease: ControlLease, nowMs: Long): Boolean =
+        turn?.lease == lease && stage == Stage.COMMAND && nowMs < commandDeadlineMs
 
     /** A recognized Back starts one amount stage without renewing the wake deadline. */
     @Synchronized
     fun prepareRewindDuration(lease: ControlLease, nowMs: Long): Prompt? {
         val active = turn?.takeIf { it.lease == lease } ?: return null
-        if (prompt != null || stage != Stage.COMMAND || nowMs >= active.deadlineMs) return null
+        if (prompt != null || stage != Stage.COMMAND || nowMs >= active.deadlineMs ||
+            (commandDeadlineMs != 0L && nowMs >= commandDeadlineMs)) return null
         stage = Stage.REWIND_DURATION
-        retryUsed = false
         rewindAnswerHeard = false
         rewindAnswerUntilMs = 0L
         return Prompt(lease, ++nextId, stage).also { prompt = it }
@@ -83,7 +83,7 @@ internal class HandsFreeCommandTurn {
         val active = checkNotNull(turn)
         this.prompt = null
         if (afterMs >= active.deadlineMs) return Resume.Expired
-        val deadline = minOf(afterMs + COMMAND_WINDOW_MS, active.deadlineMs)
+        val deadline = minOf(afterMs + REWIND_WINDOW_MS, active.deadlineMs)
         if (prompt.stage == Stage.REWIND_DURATION) {
             rewindAnswerAfterMs = afterMs
             rewindAnswerUntilMs = deadline
@@ -91,7 +91,7 @@ internal class HandsFreeCommandTurn {
         return Resume.Ready(deadline, prompt.stage)
     }
 
-    /** Speech is remembered across an amount retry, excluding the cue and its tail. */
+    /** Only audio after the amount question and its tail counts as an answer. */
     @Synchronized
     fun noteRewindAnswer(lease: ControlLease, nowMs: Long) {
         if (turn?.lease == lease && stage == Stage.REWIND_DURATION && prompt == null &&
@@ -145,9 +145,9 @@ internal class HandsFreeCommandTurn {
 
     private fun clearTurn() {
         turn = null
+        commandDeadlineMs = 0L
         prompt = null
         stage = Stage.COMMAND
-        retryUsed = false
         rewindAnswerAfterMs = 0L
         rewindAnswerUntilMs = 0L
         rewindAnswerHeard = false
@@ -155,7 +155,8 @@ internal class HandsFreeCommandTurn {
 
     companion object {
         const val TOTAL_TIMEOUT_MS = 60_000L
-        const val COMMAND_WINDOW_MS = 15_000L
+        const val COMMAND_WINDOW_MS = 4_000L
+        const val REWIND_WINDOW_MS = 15_000L
         const val COOLDOWN_MS = 5_000L
     }
 }

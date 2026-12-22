@@ -1066,14 +1066,7 @@ class VoiceRecordingService : Service() {
                     // decoder status. Keep those visible through command handling.
                     when (result) {
                         is LockScreenVoiceCommandDetector.Result.Command -> handleHandsFreeCommand(result.command, lease)
-                        LockScreenVoiceCommandDetector.Result.Unclear -> {
-                            val prompt = capture.prepareUnclearRetry(lease)
-                            if (prompt != null) {
-                                HandsFreeSession.updateMessage("Command unclear · wait for the two alert beeps, then repeat just the command.")
-                                announceHandsFreeCue(VoiceCommandFeedback.Cue.UNCLEAR, lease,
-                                    retryCapture = capture, retryPrompt = prompt)
-                            } else suspendHandsFreeCommand(capture, lease)
-                        }
+                        LockScreenVoiceCommandDetector.Result.Unclear -> suspendHandsFreeCommand(capture, lease)
                     }
                 } else {
                     ControlOwnership.release(lease)
@@ -1191,12 +1184,16 @@ class VoiceRecordingService : Service() {
                 announceHandsFreeCue(VoiceCommandFeedback.Cue.SESSION_CLOSE, lease, endSessionAfterCue = true)
             }
             VoiceCommand.Record, VoiceCommand.RecordStandalone -> {
-                val speakerTarget = if (!fromPocketBluetooth && command == VoiceCommand.Record)
-                    handsFreeCapture?.speakerTargetFor(lease) else null
+                val standalone = fromPocketBluetooth || command == VoiceCommand.RecordStandalone
+                val speakerTarget = if (standalone) null else handsFreeCapture?.speakerTargetFor(lease)
+                // A headset player can pause itself when the wake cue takes focus.
+                // Keep its prior state only for the same identified, linked item.
+                val beforeCue = if (standalone || speakerTarget != null) null else
+                    handsFreeCapture?.playbackTargetFor(lease) as? MediaControlGateway.VoicePlaybackTarget.Available
                 val refusal = runCatching {
                     RecordingController.prepareHandsFreeRecording(this,
-                        standalone = fromPocketBluetooth || command == VoiceCommand.RecordStandalone,
-                        lease = lease, speakerTarget = speakerTarget)
+                        standalone = standalone, lease = lease, speakerTarget = speakerTarget,
+                        voiceCommandMedia = beforeCue?.takeIf { it.wasPlaying && it.media.item != null }?.media)
                 }.getOrElse { "Hands-free recording could not start." }
                 if (refusal != null) {
                     if (speakerTarget != null) ButtonEventStore.record(ButtonEvent.recordingResult(refusal, false))
@@ -1230,7 +1227,7 @@ class VoiceRecordingService : Service() {
                 if (prompt != null) {
                     HandsFreeSession.updateMessage("Back · how many seconds?")
                     announceHandsFreeCue(VoiceCommandFeedback.Cue.REWIND_AMOUNT, lease,
-                        retryCapture = capture, retryPrompt = prompt)
+                        promptCapture = capture, rewindPrompt = prompt)
                 } else if (capture != null) suspendHandsFreeCommand(capture, lease)
                 else finishHandsFreeCommand(lease)
             }
@@ -1321,7 +1318,7 @@ class VoiceRecordingService : Service() {
     private fun suspendHandsFreeCommand(capture: HandsFreeCommandCapture, lease: ControlLease) {
         if (handsFreeCapture !== capture || !ControlOwnership.isCurrent(lease) ||
             !capture.suspendTurn(lease)) return
-        // Claim the terminal transition once before speaking. The capture stays
+        // Claim the terminal transition once before playing the tone. The capture stays
         // paused through the cue, then excludes five seconds of wake audio.
         handsFreeCommandLease = lease
         HandsFreeSession.updateMessage("Wake-up suspended · wake listening resumes in 5 seconds.")
@@ -1332,8 +1329,8 @@ class VoiceRecordingService : Service() {
     private fun announceHandsFreeCue(
         cue: VoiceCommandFeedback.Cue,
         lease: ControlLease,
-        retryCapture: HandsFreeCommandCapture? = null,
-        retryPrompt: HandsFreeCommandTurn.Prompt? = null,
+        promptCapture: HandsFreeCommandCapture? = null,
+        rewindPrompt: HandsFreeCommandTurn.Prompt? = null,
         endSessionAfterCue: Boolean = false
     ) {
         val expectedStartedAt = handsFreeStartedAt
@@ -1348,41 +1345,24 @@ class VoiceRecordingService : Service() {
                 } else finishHandsFreeCommand(lease)
                 return
             }
-            if (retryCapture != null && retryPrompt != null) {
+            if (promptCapture != null && rewindPrompt != null) {
                 // Multiple stages deliberately share a lease. An old callback
                 // must neither reopen input nor release a newer same-lease step.
-                if (handsFreeCapture !== retryCapture || !retryCapture.isCurrentPrompt(retryPrompt) ||
+                if (handsFreeCapture !== promptCapture || !promptCapture.isCurrentPrompt(rewindPrompt) ||
                     !canHandleHandsFreeCommand()) return
-                when (retryCapture.resumeAfterPrompt(retryPrompt)) {
+                when (promptCapture.resumeAfterPrompt(rewindPrompt)) {
                     is HandsFreeCommandTurn.Resume.Ready -> {
                         // Capture adopted the reservation without an ownership gap.
                         handsFreeCommandLease = null
                     }
-                    HandsFreeCommandTurn.Resume.Expired -> suspendHandsFreeCommand(retryCapture, lease)
+                    HandsFreeCommandTurn.Resume.Expired -> suspendHandsFreeCommand(promptCapture, lease)
                     HandsFreeCommandTurn.Resume.Stale -> Unit
                 }
             } else finishHandsFreeCommand(lease)
         }
-        val requiredRetry = cue == VoiceCommandFeedback.Cue.UNCLEAR && retryCapture != null && retryPrompt != null
-        fun retryUnavailable() {
-            val capture = retryCapture ?: return
-            val prompt = retryPrompt ?: return
-            if (handsFreeCapture === capture && handsFreeCommandLease == lease &&
-                capture.isCurrentPrompt(prompt) && ControlOwnership.isCurrent(lease) && canHandleHandsFreeCommand()) {
-                HandsFreeSession.updateDiagnostics("Repeat-command alert unavailable · no retry window opened")
-                suspendHandsFreeCommand(capture, lease)
-            }
-        }
-        fun speakCue() {
+        fun playCue() {
             if (handsFreeCommandLease != lease || !ControlOwnership.isCurrent(lease) || !canHandleHandsFreeCommand()) return
             try {
-                if (requiredRetry) {
-                    val capture = checkNotNull(retryCapture)
-                    handsFreePlayback.announceRequiredRetry(lease, capture::commandMicRevision) { played ->
-                        if (played) completeCue() else retryUnavailable()
-                    }
-                    return
-                }
                 handsFreePlayback.announce(cue, lease) {
                     if (cue == VoiceCommandFeedback.Cue.WAKE_SUSPENDED) {
                         handler.postDelayed({ completeCue() }, 80L)
@@ -1390,13 +1370,13 @@ class VoiceRecordingService : Service() {
                 }
             } catch (_: RuntimeException) {
                 handsFreePlayback.cancel()
-                if (requiredRetry) retryUnavailable() else completeCue()
+                completeCue()
             }
         }
-        if (retryCapture != null && retryPrompt != null) {
-            guardPocketReturnFromPhoneCapture(retryCapture)
-            if (!retryCapture.preparePromptAudio(retryPrompt, ::speakCue)) finishHandsFreeCommand(lease)
-        } else afterHandsFreeCommandAudioRelease(lease, ::speakCue)
+        if (promptCapture != null && rewindPrompt != null) {
+            guardPocketReturnFromPhoneCapture(promptCapture)
+            if (!promptCapture.preparePromptAudio(rewindPrompt, ::playCue)) finishHandsFreeCommand(lease)
+        } else afterHandsFreeCommandAudioRelease(lease, ::playCue)
     }
 
     private fun afterHandsFreeCommandAudioRelease(lease: ControlLease, action: () -> Unit) {
@@ -1781,7 +1761,7 @@ class VoiceRecordingService : Service() {
                 if (voiceControlled) VOICE_RECORDING_NOTIFICATION
                 else "Recording voice note…"
             )
-            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · saves after 15 seconds without speech. Before six minutes, say Yes after the continuation beep to keep recording. To finish sooner, use your wake phrase then Stop, End, Pause, Play or Back.")
+            if (handsFreeRecording) HandsFreeSession.updateMessage("Recording · saves after 5 seconds without speech. Before six minutes, say Yes after the continuation beep to keep recording. To finish sooner, use your wake phrase then Stop, End, Pause, Play or Back.")
             ButtonEventStore.record(
                 ButtonEvent.recordingResult(
                     "Recording started using $recordingInputLabel " +
@@ -2001,7 +1981,7 @@ class VoiceRecordingService : Service() {
                                                 }
                                             }) { tailMs, details ->
                                                 if (currentCue() && detector.finishWakeCue(event.generation, tailMs)) {
-                                                    localStatus.set("Recording · say Stop, End, Pause, Play or Back within 15 seconds\n$details")
+                                                    localStatus.set("Recording · say Stop, End, Pause, Play or Back within 4 seconds\n$details")
                                                     HandsFreeSession.updateMessage("Recording · say Stop, End, Pause, Play or Back; no wake phrase needed.")
                                                     updateNotification("Recording · say Stop, Pause, Play or Back")
                                                     publishStopDiagnostics()
@@ -2195,8 +2175,10 @@ class VoiceRecordingService : Service() {
                     // acknowledgement. The recording file keeps its normal PCM.
                     if (detectorFinished.get() || !detector.suppressesCueAudio()) fallback?.accept(samples, count)
                     val now = SystemClock.elapsedRealtime()
-                    if (handsFreeRecording) {
-                        val eligible = recordingStarted && !stopping && !detector.isHandlingCommand() && voiceWarningTone == null
+                    // Skip our own warning beep without granting five new seconds.
+                    // A wake or continuation question still protects its full interaction.
+                    if (handsFreeRecording && voiceWarningTone == null) {
+                        val eligible = recordingStarted && !stopping && !detector.isHandlingCommand()
                         val activity = speechActivity?.accept(samples, count, eligible)
                             ?: RecordingSpeechActivity.UNAVAILABLE
                         if (handsFreeRecordingInactivity.accept(lease, now, activity, eligible)) {
@@ -2206,7 +2188,7 @@ class VoiceRecordingService : Service() {
                                 // A wake or continuation question may have arrived after
                                 // PCM judged the interval quiet. Admit this final stop
                                 // atomically against those newer interactions.
-                                if (voiceWarningTone != null || !detector.claimInactivityStop()) {
+                                if (!detector.claimInactivityStop()) {
                                     if (detector.phase != RecordingStopCommandGate.Phase.STOPPED &&
                                         detector.phase != RecordingStopCommandGate.Phase.CLOSED && !stopRequested.get()) {
                                         handsFreeRecordingInactivity.withdrawPendingStop(lease)
@@ -2231,7 +2213,7 @@ class VoiceRecordingService : Service() {
                                 RecordingStopCommandGate.Phase.WAITING_WAKE -> "waiting for wake or addressed Stop/End"
                                 RecordingStopCommandGate.Phase.WAITING_CUE -> "wake detected · finishing phrase"
                                 RecordingStopCommandGate.Phase.CUE_PLAYING -> "playing wake acknowledgement"
-                                RecordingStopCommandGate.Phase.SUSPENSION_CUE -> "playing wake-up suspended announcement"
+                                RecordingStopCommandGate.Phase.SUSPENSION_CUE -> "playing descending timeout tone"
                                 RecordingStopCommandGate.Phase.CONTINUATION_CUE -> "playing continuation question and beep"
                                 RecordingStopCommandGate.Phase.CONTINUATION_WINDOW -> "listening for Yes or No before the recording deadline"
                                 RecordingStopCommandGate.Phase.CONTINUED_CUE -> "playing recording-continues acknowledgement"
@@ -2514,10 +2496,8 @@ class VoiceRecordingService : Service() {
             stopHandler.postDelayed({
                 if (!isCurrentRecording(lease)) return@postDelayed
                 HandsFreeSession.updateMessage("No speech detected. Recording ended.")
-                updateNotification(if (saved) "No speech for 15 seconds · recording saved" else "No speech detected · recording ended")
-                announcement.playResource(R.raw.cue_hands_free_recording_silent) {
-                    if (isCurrentRecording(lease)) announceRecordEndedAndComplete(null, lease)
-                }
+                updateNotification(if (saved) "No speech for 5 seconds · recording saved" else "No speech detected · recording ended")
+                announceRecordEndedAndComplete(null, lease)
             }, ROUTE_SETTLE_MS)
         } else if (handsFreeRecording && reason == HANDS_FREE_RECORDING_DECLINED_REASON) {
             stopHandler.postDelayed({
@@ -3263,7 +3243,7 @@ class VoiceRecordingService : Service() {
         private const val WAV_HEADER_BYTES = 44L
         private const val MAX_RECORDING_MS = 40_000L
         private const val HANDS_FREE_RECORDING_LIMIT_REASON = "six-minute hands-free recording limit"
-        private const val HANDS_FREE_RECORDING_SILENCE_REASON = "15 seconds without speech"
+        private const val HANDS_FREE_RECORDING_SILENCE_REASON = "5 seconds without speech"
         private const val HANDS_FREE_RECORDING_DECLINED_REASON = "recording continuation declined"
         private const val CALL_SAFETY_CHECK_MS = 500L
         private const val WARNING_WINDOW_MS = 4_000L

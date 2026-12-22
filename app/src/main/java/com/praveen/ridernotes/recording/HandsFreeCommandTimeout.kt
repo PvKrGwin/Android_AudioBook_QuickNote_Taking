@@ -1,7 +1,7 @@
 package com.praveen.ridernotes.recording
 
 /**
- * Only the real command deadline owns the suspension announcement. Cancellation,
+ * Only the real command deadline owns the timeout tone. Cancellation,
  * cue setup, a completed command, or another input owner must stay silent.
  */
 internal fun canAnnounceHandsFreeTimeout(
@@ -21,7 +21,7 @@ internal fun canAnnounceHandsFreeTimeout(
 
 /**
  * Unlike a single capture window, the whole wake turn expires even while its
- * retry/question cue is playing. A promoted command owns a separate lifetime.
+ * rewind question is playing. A promoted command owns a separate lifetime.
  */
 internal fun canExpireHandsFreeTurn(
     control: ControlState,

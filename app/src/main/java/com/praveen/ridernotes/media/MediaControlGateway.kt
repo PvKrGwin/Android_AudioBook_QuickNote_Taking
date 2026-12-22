@@ -890,7 +890,8 @@ object MediaControlGateway {
 
     internal fun voicePlaybackTarget(
         context: Context,
-        requireIdentifiedPaused: Boolean = false
+        requireIdentifiedPaused: Boolean = false,
+        rememberPlaying: Boolean = false
     ): VoicePlaybackTarget = try {
         val controller = findControllers(context).asSequence()
             .filter { controller ->
@@ -904,10 +905,11 @@ object MediaControlGateway {
             }
             .maxByOrNull(::priority)
         if (controller != null) {
-            VoicePlaybackTarget.Available(
-                snapshotVoiceMedia(controller),
-                isPlayingState(controller.playbackState)
-            )
+            val state = controller.playbackState
+            val playing = isPlayingState(state)
+            // Recording handoff checks recent playback for this exact session.
+            if (rememberPlaying && playing) observeLinkedPlayback(controller, state)
+            VoicePlaybackTarget.Available(snapshotVoiceMedia(controller), playing)
         } else {
             VoicePlaybackTarget.Unavailable(if (notificationAccessConnected) noVoiceMedia() else voiceAccessRequired())
         }

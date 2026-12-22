@@ -9,7 +9,7 @@ internal class VoiceCommandFeedback(context: Context) {
     enum class Cue(@RawRes val resourceId: Int) {
         UNCLEAR(R.raw.cue_voice_command_unclear),
         REWIND_AMOUNT(R.raw.cue_hands_free_rewind_amount),
-        WAKE_SUSPENDED(R.raw.cue_hands_free_wake_suspended),
+        WAKE_SUSPENDED(R.raw.cue_hands_free_retry_alert),
         NO_MEDIA(R.raw.cue_voice_no_media),
         NO_RECORDING(R.raw.cue_voice_no_recording),
         RECORD_UNAVAILABLE(R.raw.cue_hands_free_record_unavailable),

@@ -93,24 +93,41 @@ class RecordingStopCommandGateTest {
         assertEquals(Event.Stop("END"), gate.match(Keyword.BARE_STOP, "END", 980L))
     }
 
-    @Test fun timeoutReturnsToWakeAndRejectsLateCueCallbacks() {
+    @Test fun postWakeCommandExpiresOnceFourSecondsAfterTheCueAndTail() {
         val gate = RecordingStopCommandGate()
         gate.match(Keyword.WAKE, "TIK TIK NOTES", 100L)
         val cue = gate.afterAudio(false, 8_000, 600L) as Event.CueRequested
         assertTrue(gate.finishCue(cue.generation, 900L, 80L))
-        assertNull(gate.expire(15_979L))
-        val expired = gate.expire(15_980L) as Event.Expired
+        assertEquals(cue.generation, gate.bareCommandGeneration(4_979L))
+        assertNull(gate.expire(4_979L))
+        assertNull(gate.acceptCommand(VoiceCommand.Stop, "stop", cue.generation, 4_980L))
+        assertNull(gate.match(Keyword.BARE_STOP, "STOP", 4_980L))
+        val expired = gate.expire(4_980L) as Event.Expired
         assertTrue(expired.announceSuspended)
         assertEquals(Phase.SUSPENSION_CUE, gate.phase)
-        assertNull(gate.expire(16_000L))
-        assertFalse(gate.finishCue(cue.generation, 16_000L, 0L))
-        assertNull(gate.bareCommandGeneration(16_000L))
-        assertNull(gate.match(Keyword.BARE_STOP, "END", 16_000L))
-        assertTrue(gate.finishSuspensionCue(expired.generation, 16_000L, 80L))
+        assertNull(gate.expire(4_980L))
+        assertNull(gate.expire(5_000L))
+        assertFalse(gate.finishCue(cue.generation, 5_000L, 0L))
+        assertNull(gate.bareCommandGeneration(5_000L))
+        assertNull(gate.match(Keyword.BARE_STOP, "END", 5_000L))
+        assertTrue(gate.finishSuspensionCue(expired.generation, 5_580L, 80L))
         assertEquals(Phase.WAITING_WAKE, gate.phase)
-        assertTrue(gate.suppressesCueAudio(16_079L))
-        assertFalse(gate.acceptsAudio(16_079L))
-        assertTrue(gate.acceptsAudio(16_080L))
+        assertTrue(gate.suppressesCueAudio(5_659L))
+        assertFalse(gate.acceptsAudio(5_659L))
+        assertTrue(gate.acceptsAudio(5_660L))
+        assertNull(gate.expire(15_980L))
+    }
+
+    @Test fun commandAtLastMillisecondAfterDelayedWakeCueCancelsExpiry() {
+        val gate = RecordingStopCommandGate()
+        gate.match(Keyword.WAKE, "HEY NOTES", 100L)
+        val cue = gate.afterAudio(false, 8_000, 600L) as Event.CueRequested
+        assertNull(gate.expire(5_000L))
+        assertTrue(gate.finishCue(cue.generation, 6_000L, 0L))
+        assertEquals(Event.Stop("stop", VoiceCommand.Stop, "Local command decoder"),
+            gate.acceptCommand(VoiceCommand.Stop, "stop", cue.generation, 9_999L))
+        assertNull(gate.expire(10_000L))
+        assertEquals(Phase.STOPPED, gate.phase)
     }
 
     @Test fun continuousSpeechCannotLeaveWakePendingForever() {
@@ -136,24 +153,24 @@ class RecordingStopCommandGateTest {
         assertEquals(wake.generation, first.generation)
         assertEquals("POUND NOTES", first.words)
         assertTrue(gate.finishCue(first.generation, 900L, 80L))
-        for (now in listOf(1_000L, 8_000L, 15_979L)) {
+        for (now in listOf(1_000L, 3_000L, 4_979L)) {
             assertNull(gate.match(Keyword.WAKE, "HEY NOTES", now))
             assertEquals(first.generation, gate.generation)
             assertEquals(Phase.COMMAND_WINDOW, gate.phase)
             assertNull(gate.afterAudio(false, 8_000, now))
         }
-        assertNull(gate.expire(15_979L))
-        val expired = gate.expire(15_980L) as Event.Expired
+        assertNull(gate.expire(4_979L))
+        val expired = gate.expire(4_980L) as Event.Expired
         assertTrue(expired.announceSuspended)
-        assertTrue(gate.finishSuspensionCue(expired.generation, 16_000L, 80L))
-        val next = gate.match(Keyword.WAKE, "HEY NOTES", 16_080L) as Event.WakeDetected
+        assertTrue(gate.finishSuspensionCue(expired.generation, 5_580L, 80L))
+        val next = gate.match(Keyword.WAKE, "HEY NOTES", 5_660L) as Event.WakeDetected
         assertTrue(next.generation > first.generation)
-        assertFalse(gate.finishCue(first.generation, 16_080L, 0L))
-        val second = gate.afterAudio(false, 8_000, 16_580L) as Event.CueRequested
+        assertFalse(gate.finishCue(first.generation, 5_660L, 0L))
+        val second = gate.afterAudio(false, 8_000, 6_160L) as Event.CueRequested
         gate.close()
-        assertFalse(gate.finishCue(second.generation, 16_680L, 0L))
-        assertNull(gate.match(Keyword.ADDRESSED_STOP, "HEY NOTES STOP", 16_680L))
-        assertFalse(gate.acceptsAudio(16_680L))
+        assertFalse(gate.finishCue(second.generation, 6_260L, 0L))
+        assertNull(gate.match(Keyword.ADDRESSED_STOP, "HEY NOTES STOP", 6_260L))
+        assertFalse(gate.acceptsAudio(6_260L))
     }
 
     @Test fun ignoredDuplicateWakeStillAllowsAnAddressedStopInTheArmedWindow() {
@@ -230,7 +247,7 @@ class RecordingStopCommandGateTest {
         assertNull(gate.acceptCommand(VoiceCommand.Pause, "pause", next.generation, 17_100L))
     }
 
-    @Test fun suspensionSpeechAndTailCannotWakeOrFinishTheRecording() {
+    @Test fun suspensionToneAndTailCannotWakeOrFinishTheRecording() {
         val gate = RecordingStopCommandGate()
         gate.match(Keyword.WAKE, "PAN NOTES", 100L)
         val wake = gate.afterAudio(false, 8_000, 600L) as Event.CueRequested
@@ -306,6 +323,8 @@ class RecordingStopCommandGateTest {
         val gate = RecordingStopCommandGate()
         val amount = gate.requestRewindDuration("Panda Back", 100L)!!
         assertTrue(gate.finishCue(amount.generation, 1_500L, 80L))
+        assertNull(gate.expire(5_580L))
+        assertEquals(amount.generation, gate.bareCommandGeneration(5_580L))
         assertNull(gate.expire(16_579L))
         val stopped = gate.expire(16_580L) as Event.Stop
         assertEquals(VoiceCommand.Rewind(VoiceCommand.DEFAULT_REWIND_SECONDS), stopped.command)
@@ -636,10 +655,10 @@ class RecordingStopCommandGateTest {
 
     @Test fun admittedSilenceStopAndActualVoiceStopAreEachOneWay() {
         val silence = RecordingStopCommandGate()
-        assertTrue(silence.claimInactivityStop(15_000L))
+        assertTrue(silence.claimInactivityStop(5_000L))
         assertEquals(Phase.STOPPED, silence.phase)
-        assertFalse(silence.claimInactivityStop(15_001L))
-        assertNull(silence.match(Keyword.WAKE, "PANDA NOTES", 15_002L))
+        assertFalse(silence.claimInactivityStop(5_001L))
+        assertNull(silence.match(Keyword.WAKE, "PANDA NOTES", 5_002L))
         assertNull(silence.requestContinuation(360_000L, 330_000L))
 
         val voice = RecordingStopCommandGate()

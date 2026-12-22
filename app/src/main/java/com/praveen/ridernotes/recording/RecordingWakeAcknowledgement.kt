@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.annotation.RawRes
 import com.praveen.ridernotes.R
+import com.praveen.ridernotes.voice.VoiceCommandFeedback
 
 /** Main-thread wake cue; recording continues on its existing microphone. */
 internal class RecordingWakeAcknowledgement(
@@ -84,8 +85,8 @@ internal class RecordingWakeAcknowledgement(
         isCurrent: () -> Boolean,
         onReady: (tailMs: Long, diagnostic: String) -> Unit
     ) = playCue(
-        generation, R.raw.cue_hands_free_wake_suspended, 4_500L,
-        "Recording wake suspension cue", ToneGenerator.TONE_PROP_NACK, isCurrent, onReady
+        generation, VoiceCommandFeedback.Cue.WAKE_SUSPENDED.resourceId, 2_000L,
+        "Recording wake timeout tone", ToneGenerator.TONE_PROP_NACK, isCurrent, onReady
     )
 
     private fun playCue(

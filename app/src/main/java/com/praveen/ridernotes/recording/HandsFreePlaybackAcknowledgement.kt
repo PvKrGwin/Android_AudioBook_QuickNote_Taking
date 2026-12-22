@@ -32,7 +32,6 @@ internal class HandsFreePlaybackAcknowledgement(
     private val cueRoute = VoiceCueAudioRoute(context)
     private val prompt = RecordingAnnouncement(context, commandCue = true, audioUsage = cueRoute::usage,
         onInternalAudioChanged = onInternalAudioChanged)
-    private val requiredRetry = RequiredWakeAcknowledgement(context, onInternalAudioChanged)
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private var focus: AudioFocusRequest? = null
     private var activeHold: HandsFreeMediaHold? = null
@@ -49,34 +48,6 @@ internal class HandsFreePlaybackAcknowledgement(
                 if (!played) onFeedback("Voice acknowledgement could not play")
                 finish(hold, restore = true, onFinished)
             }
-        }
-    }
-
-    /** A repeat prompt is also required audio: never reopen listening on failure. */
-    fun announceRequiredRetry(
-        lease: ControlLease,
-        routeEpoch: () -> Long,
-        onFinished: (Boolean) -> Unit
-    ) {
-        if (lease.owner != ControlOwner.HANDS_FREE || !ControlOwnership.isCurrent(lease)) {
-            onFinished(false)
-            return
-        }
-        afterTemporaryPause(lease, keepPaused = false) { hold ->
-            if (!owns(hold)) return@afterTemporaryPause
-            acquireFocus()
-            requiredRetry.play(
-                isCurrent = { owns(hold) },
-                routeEpoch = routeEpoch,
-                cue = RequiredWakeAcknowledgement.Cue.RETRY,
-                onStatus = { HandsFreeSession.updateDiagnostics(it) },
-                onResult = { played, details ->
-                    if (owns(hold)) {
-                        HandsFreeSession.updateDiagnostics(details)
-                        finish(hold, restore = true) { onFinished(played) }
-                    }
-                }
-            )
         }
     }
 
@@ -190,7 +161,6 @@ internal class HandsFreePlaybackAcknowledgement(
 
     fun cancel() {
         handler.removeCallbacksAndMessages(null)
-        requiredRetry.cancel()
         prompt.cancel()
         releaseFocus()
         val hold = activeHold

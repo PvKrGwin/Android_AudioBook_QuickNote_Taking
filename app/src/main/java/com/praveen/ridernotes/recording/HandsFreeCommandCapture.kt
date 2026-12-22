@@ -155,7 +155,7 @@ internal class HandsFreeCommandCapture(
     private var speechStart = -1L
     private var expiry: Runnable? = null
 
-    /** This timer remains live while a retry/question cue has paused capture. */
+    /** This timer remains live while the rewind question has paused capture. */
     private fun scheduleTurnExpiry(turn: HandsFreeCommandTurn.Turn) {
         if (!commandTurn.isCurrent(turn) || closed.get()) return
         turnExpiry?.let(main::removeCallbacks)
@@ -240,7 +240,7 @@ internal class HandsFreeCommandCapture(
             speakerTurnLease = null
             // Some players pause as soon as the wake cue takes transient focus.
             // Preserve the original item and play state for this whole wake turn.
-            commandPlaybackTarget = lease to MediaControlGateway.voicePlaybackTarget(appContext)
+            commandPlaybackTarget = lease to MediaControlGateway.voicePlaybackTarget(appContext, rememberPlaying = !directBack && !preferBluetoothWake)
             commandVolumeTarget = lease to MediaControlGateway.voicePlaybackTarget(appContext, requireIdentifiedPaused = true)
             directBackWindow = directBack
             awaitingRewindDuration = false
@@ -258,8 +258,22 @@ internal class HandsFreeCommandCapture(
     }
 
     private fun finishCommand(generation: Long, command: VoiceCommand?) {
-        if (!isCurrentWindow(generation) || !paused.compareAndSet(false, true)) return
+        if (!isCurrentWindow(generation)) return
         val lease = synchronized(windowLock) { windowLease } ?: return
+        if (command == null && commandTurn.canContinueAfterMiss(lease, SystemClock.elapsedRealtime())) {
+            // Keep the original deadline, focus, speaker pause and microphone.
+            // Retire both probes before admitting fresh PCM on the reader thread.
+            val oldScrib = scribProbe
+            val oldGoogle = googleProbe
+            scribProbe = null
+            googleProbe = null
+            oldScrib?.close()
+            oldGoogle?.close()
+            resetRequested.set(true)
+            submitted = false
+            return
+        }
+        if (!paused.compareAndSet(false, true)) return
         // The service keeps this exact input lease through command acknowledgement
         // or promotes it into a recording. Closing this window must not release it.
         endWindow(releaseLease = false)
@@ -385,8 +399,10 @@ internal class HandsFreeCommandCapture(
                     finishCommand(generation, verified)
             }
         }
-        val probe = ScribCommandProbe(appContext, timeoutMs = if (directBack) 12_000L else 4_000L) { text ->
-            if (!isCurrentWindow(generation) || !submitted) return@ScribCommandProbe
+        if (!isCurrentWindow(generation) || !submitted) return
+        lateinit var probe: ScribCommandProbe
+        probe = ScribCommandProbe(appContext, timeoutMs = if (directBack) 12_000L else 4_000L) { text ->
+            if (!isCurrentWindow(generation) || !submitted || scribProbe !== probe) return@ScribCommandProbe
             scribText = text
             if (text == "Scrib: decoding…") {
                 onDiagnostics(commandDiagnostics())
@@ -938,7 +954,7 @@ internal class HandsFreeCommandCapture(
             if (!isCurrentWindow(generation) || commandAfter != Long.MAX_VALUE) return
             val lease = windowLease ?: return
             val after = SystemClock.elapsedRealtime() + delayMs
-            val deadline = commandTurn.boundDeadline(lease, after + HandsFreeCommandTurn.COMMAND_WINDOW_MS)
+            val deadline = commandTurn.openAfterWake(lease, after)
             if (deadline <= after) return
             wakeCueStatus = cue
             lastCommandCapture = "${microphone.signatureRoute?.displayName ?: "Input pending"} · Waiting for speech"
@@ -948,7 +964,7 @@ internal class HandsFreeCommandCapture(
             commandAfter = after
         }
         scribText = "Wake detected · say command"
-        onWakeStatus("Wake detected · say “Record” or another command.")
+        onWakeStatus("Wake detected · say “Record” or another command within 4 seconds.")
         onDiagnostics(commandDiagnostics())
         if (isCurrentWindow(generation)) scheduleWindowExpiry(generation)
     }
@@ -1246,7 +1262,7 @@ internal class HandsFreeCommandCapture(
         microphone.releaseCommandInput { main.post(onReleased) }
     }
 
-    /** A retry/question gets a fresh bounded route, without renewing the wake turn. */
+    /** The rewind question gets a fresh bounded route, without renewing the wake turn. */
     fun preparePromptAudio(prompt: HandsFreeCommandTurn.Prompt, onReady: () -> Unit): Boolean {
         val audioGeneration = synchronized(windowLock) {
             if (!commandTurn.isCurrentPrompt(prompt) || !canPreparePrompt(prompt.lease)) return false
@@ -1278,17 +1294,9 @@ internal class HandsFreeCommandCapture(
         windowActive = windowLease != null || commandUntil != 0L
     )
 
-    /** Reserve before speaking, so noise cannot purchase another unlimited retry. */
-    fun prepareUnclearRetry(lease: ControlLease): HandsFreeCommandTurn.Prompt? = synchronized(windowLock) {
-        if (!canPreparePrompt(lease)) null else commandTurn.prepareRetry(lease, SystemClock.elapsedRealtime())
-    }
-
     fun prepareRewindDuration(lease: ControlLease): HandsFreeCommandTurn.Prompt? = synchronized(windowLock) {
         if (!canPreparePrompt(lease)) null else commandTurn.prepareRewindDuration(lease, SystemClock.elapsedRealtime())
     }
-
-    /** Route continuity evidence for the required repeat-command alert. */
-    fun commandMicRevision(): Long = microphoneRouteRevision
 
     fun isCurrentPrompt(prompt: HandsFreeCommandTurn.Prompt): Boolean =
         !closed.get() && commandTurn.isCurrentPrompt(prompt)
@@ -1362,10 +1370,8 @@ internal class HandsFreeCommandCapture(
             endWindow(expectedGeneration = generation)
             return HandsFreeCommandTurn.Resume.Stale
         }
-        scribText = if (awaitingRewindDuration) "Back amount ready · say a number without another wake phrase"
-            else "Retry ready · say the command without another wake phrase"
-        onWakeStatus(if (awaitingRewindDuration) "Say 10, 20, 30, 40, 50 or 60 · no wake phrase needed."
-            else "Please say the command again · no wake phrase needed.")
+        scribText = "Back amount ready · say a number without another wake phrase"
+        onWakeStatus("Say 10, 20, 30, 40, 50 or 60 · no wake phrase needed.")
         onDiagnostics(commandDiagnostics())
         if (isCurrentWindow(generation)) scheduleWindowExpiry(generation)
         return admission
