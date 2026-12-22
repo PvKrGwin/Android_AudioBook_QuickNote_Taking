@@ -20,6 +20,14 @@ Events stay in private no-backup storage. Turning logging off retains previous r
 
 The timestamp and playback sample describe when you marked the event. An observed rejection near the mark can provide a clue. It may belong to another sound. The app preserves the entire clip and only estimates a possible phrase region when a distinct level rise is present. Enrollment comparisons use the selected phrase and recorded microphone. No recognition decision is inferred from silence or from a loud sound.
 
+### Add an approximate distance
+
+In **Details and review**, open **Distance to phone (optional)** for any event, including a missed wake. Estimate the distance from your mouth to the phone at wake time, even when using a headset. Choose under 20 cm, 20–49 cm, 50–99 cm, 100–199 cm, 200–299 cm, 300 cm or more, **In pocket** or **Unknown**. Tap **Save review**.
+
+Tap **Use last** to reuse the last range you saved on this phone. Opening a review or rating a notification leaves the distance unchanged. Selecting **Unknown** and saving clears the shortcut. Older events stay unknown until reviewed.
+
+Each exported event includes `review.distanceRangeCm`, also listed in the ZIP manifest. Distance is included even without audio or enrollment data. The comparison report groups events by the saved range. **In pocket** records the phone's placement separately from the measured microphone route.
+
 ### Select, export or delete events
 
 Stop listening and open **Home → Hands-free listening → Show wake log**.

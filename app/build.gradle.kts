@@ -581,7 +581,7 @@ android {
         minSdk = 28
         targetSdk = 37
         versionCode = 5
-        versionName = "0.2.1-milestone17.3-log-sharing"
+        versionName = "0.2.1-milestone17.3-wake-distance"
         ndk {
             abiFilters.addAll(supportedVoiceAbis)
         }

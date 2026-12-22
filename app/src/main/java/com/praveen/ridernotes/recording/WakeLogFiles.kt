@@ -21,16 +21,28 @@ internal enum class CommandReview(val title: String) {
     UNINTENDED("Unintended action"), NONE("No command intended")
 }
 
+/** Manual mouth-to-phone estimate at wake time, independent of the microphone route. */
+internal enum class WakeDistance(val title: String) {
+    UNKNOWN("Unknown"), UNDER_20("Under 20 cm"), CM_20_49("20–49 cm"), CM_50_99("50–99 cm"),
+    CM_100_199("100–199 cm"), CM_200_299("200–299 cm"), CM_300_PLUS("300 cm or more"),
+    IN_POCKET("In pocket");
+
+    companion object {
+        fun read(code: String): WakeDistance = entries.firstOrNull { it.name == code } ?: UNKNOWN
+    }
+}
+
 internal data class WakeReview(
     val label: WakeLabel = WakeLabel.PENDING,
     val environment: WakeEnvironment = WakeEnvironment.UNKNOWN,
     val command: CommandReview = CommandReview.UNKNOWN,
     val expected: String = "",
-    val intendedPhrase: String = ""
+    val intendedPhrase: String = "",
+    val distance: WakeDistance = WakeDistance.UNKNOWN
 ) {
     fun json() = JSONObject().put("label", label.name).put("environment", environment.name)
         .put("command", command.name).put("expected", expected.trim().take(180))
-        .put("intendedPhrase", intendedPhrase)
+        .put("intendedPhrase", intendedPhrase).put("distanceRangeCm", distance.name)
 
     companion object {
         fun read(value: JSONObject?) = if (value == null) WakeReview() else WakeReview(
@@ -38,7 +50,8 @@ internal data class WakeReview(
             WakeEnvironment.valueOf(value.getString("environment")),
             CommandReview.valueOf(value.getString("command")),
             value.optString("expected", ""),
-            value.optString("intendedPhrase", "")
+            value.optString("intendedPhrase", ""),
+            WakeDistance.read(value.optString("distanceRangeCm", ""))
         )
     }
 }
@@ -151,7 +164,14 @@ internal class WakeLogFiles(private val root: File) {
         } finally { stage.delete() }
     }
 
-    fun rate(id: String, change: (WakeReview) -> WakeReview): WakeReview? {
+    // Keep only the last explicit choice here, separate from the event records.
+    // Reading or exporting a review must never apply a different event's distance.
+    private val distanceChoice get() = File(root, "last-distance.txt")
+    fun lastDistance(): WakeDistance = runCatching {
+        if (distanceChoice.isFile) WakeDistance.read(distanceChoice.readText()) else WakeDistance.UNKNOWN
+    }.getOrDefault(WakeDistance.UNKNOWN)
+
+    fun rate(id: String, rememberDistance: Boolean = false, change: (WakeReview) -> WakeReview): WakeReview? {
         val folder = eventFolder(id)
         if (!File(folder, "event.json").isFile) return null
         val previous = review(folder)
@@ -161,6 +181,7 @@ internal class WakeLogFiles(private val root: File) {
         if (next.intendedPhrase.isNotEmpty() && (next.label != WakeLabel.FN ||
                 VoiceWakeAddress.entries.none { it.displayName == next.intendedPhrase })) return null
         write(File(folder, "review.json"), next.json().toString().toByteArray())
+        if (rememberDistance) write(distanceChoice, next.distance.name.toByteArray())
         return next
     }
 
@@ -256,7 +277,8 @@ internal class WakeLogFiles(private val root: File) {
                 index.put(JSONObject().put("id", event.id).put("timeUtcMs", event.time).put("output", event.output)
                     .put("phrase", event.phrase).put("outcome", event.outcome).put("command", event.command)
                     .put("media", event.media).put("label", event.review.label.name)
-                    .put("environment", event.review.environment.name).put("path", path + "event.json"))
+                    .put("environment", event.review.environment.name)
+                    .put("distanceRangeCm", event.review.distance.name).put("path", path + "event.json"))
             }
             for (id in ids) put("references/" + id + ".json") {
                 reference(id).inputStream().use { it.copyTo(zip) }
@@ -289,6 +311,9 @@ FN = manually reported missed wake. timeUtcMs and playback refer to the mark. Th
 review.intendedPhrase is the user's selection. A blank means unknown. A level rise is only an estimate.
 An FN wake.wav contains up to 5 seconds of idle mic audio ending near the mark. It may include other voices.
 review.command rates the resulting action separately. A timeout does not imply a false wake.
+review.distanceRangeCm is a manual estimate from mouth to phone at wake time, regardless of mic.
+Values are UNDER_20, CM_20_49, CM_50_99, CM_100_199, CM_200_299, CM_300_PLUS, IN_POCKET or UNKNOWN.
+IN_POCKET describes placement. UNKNOWN includes older reviews with no distance.
 timeUtcMs is Unix time in milliseconds. Transcript times are relative to acceptance. Missing values are unknown.
 Only engines that actually ran can report results. Diagnostics never start an extra recognizer.
 When requested, referenceId links to the enrolled phrase summaries in references/. No saved voice templates are included.
@@ -296,7 +321,7 @@ Without enrollment, the export omits profile comparisons and decision details th
 Acoustic levels are mixed microphone dBFS. The wake noise floor uses the 20th percentile of an earlier
 background segment where available. Overlapping speech, gain and playback can bias the SNR estimate.
 Optional WAVs are mono 16 kHz PCM. A wake clip can include preceding sounds. No note recordings are included.
-comparison.json groups detections by route, playback, environment, personal mode, phrase and reference.
+comparison.json groups detections by route, playback, environment, distance, personal mode, phrase and reference.
 Counts and comparisons cover only the exported events. Filtering on labels can bias precision and recall.
 Compare reviewed labels under similar conditions. Unreviewed events are excluded from precision.
 reportedRecall is TP/(TP+FN). Incomplete manual reports and pending reviews can bias it.
@@ -308,7 +333,8 @@ Elapsed listening time is needed to measure false alarms per hour. No setting is
                     it.data.optJSONObject("settings")?.optBoolean("personalVoiceEnabled")?.toString() ?: "unknown",
                     if (includeEnrollment) it.data.optString("referenceId", "unavailable") else "unavailable",
                     it.data.optBoolean("inNote").toString(),
-                    it.data.optJSONObject("fields")?.optString("wakeInput", "unknown") ?: "unknown")
+                    it.data.optJSONObject("fields")?.optString("wakeInput", "unknown") ?: "unknown",
+                    it.review.distance.name)
             }
             val result = JSONArray()
             for ((key, group) in groups) {
@@ -318,6 +344,7 @@ Elapsed listening time is needed to measure false alarms per hour. No setting is
                 val stats = JSONObject().put("output", key[0]).put("media", key[1]).put("environment", key[2])
                     .put("phrase", key[3]).put("personalVoice", key[4])
                     .put("inNote", key[6].toBoolean()).put("wakeInput", key[7])
+                    .put("distanceRangeCm", key[8])
                     .put("tp", tp).put("fp", fp).put("fn", fn).put("pending", group.size - tp - fp - fn)
                     .put("reviewedPrecision", if (tp + fp == 0) JSONObject.NULL else tp.toDouble() / (tp + fp))
                     .put("reportedRecall", if (tp + fn == 0) JSONObject.NULL else tp.toDouble() / (tp + fn))

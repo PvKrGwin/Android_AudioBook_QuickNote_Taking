@@ -71,6 +71,17 @@ class TestAnalysis(unittest.TestCase):
         self.assertEqual(report["summary"]["reviewedPrecision"], 0)
         self.assertIsNone(tool.analyze([pending])["summary"]["reviewedPrecision"])
 
+    def test_distance_groups_are_optional_and_limited_to_known_ranges(self):
+        near, far, pocket, malformed = event(), miss("Hey Notes"), event(), event()
+        for row, value in zip((near, far, pocket, malformed), ("CM_20_49", "CM_300_PLUS", "IN_POCKET", "PRIVATE")):
+            row["review"]["distanceRangeCm"] = value
+        report = tool.analyze([self.export(near, far, pocket, malformed, event())])
+        groups = {g["distanceRangeCm"]: g for g in report["groups"]}
+        self.assertEqual(set(groups), {"CM_20_49", "CM_300_PLUS", "IN_POCKET", "UNKNOWN"})
+        self.assertEqual(groups["CM_300_PLUS"]["FN"], 1)
+        self.assertEqual(groups["UNKNOWN"]["events"], 2)
+        self.assertNotIn("PRIVATE", json.dumps(report))
+
     def test_incorrect_command_does_not_relabel_a_true_wake(self):
         archive = self.export(event("TP", "WRONG"), event("TP", "MISSED"),
                               event("FP", "NONE"), event("PENDING", "UNKNOWN"))

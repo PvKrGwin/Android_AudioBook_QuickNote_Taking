@@ -72,8 +72,8 @@ internal object WakeLogQueue {
     val latest = MutableStateFlow<WakeEntry?>(null)
     fun files(context: Context) = WakeLogFiles(File(context.noBackupFilesDir, "wake-events-v1"))
     fun changed() { revision.value += 1 }
-    fun rate(context: Context, id: String, change: (WakeReview) -> WakeReview) {
-        files(context).rate(id, change)
+    fun rate(context: Context, id: String, rememberDistance: Boolean = false, change: (WakeReview) -> WakeReview) {
+        files(context).rate(id, rememberDistance, change)
         if (latest.value?.id == id) latest.value = null
         WakeReviewNotice.dismiss(context, id)
         changed()

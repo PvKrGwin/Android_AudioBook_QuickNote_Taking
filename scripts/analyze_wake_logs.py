@@ -21,6 +21,7 @@ PHRASES = {"hey notes", "rider notes", "panda notes", "chit chat notes", "tik ti
 ENGINES = {"wake_native", "wake_local", "wake_enhanced", "wake_scrib"}
 ENVIRONMENTS = {"QUIET", "NOISY", "CAR", "NAVIGATION", "MEDIA", "PEOPLE", "OTHER"}
 COMMANDS = ("CORRECT", "WRONG", "MISSED", "UNINTENDED", "NONE", "UNKNOWN")
+DISTANCES = ("UNDER_20", "CM_20_49", "CM_50_99", "CM_100_199", "CM_200_299", "CM_300_PLUS", "IN_POCKET")
 DELTAS = ("rmsDeltaDb", "durationDeltaMs", "pitchMedianDeltaHz", "voicedFractionDelta",
           "centroidDeltaHz", "rolloffDeltaHz", "spectrumOverlap")
 LIMITATIONS = {"partial_reference", "untrimmed_audio", "clipping", "snr_unknown",
@@ -138,8 +139,11 @@ def measurement(row):
                   and comparison.get("input") == mic and name in PHRASES
                   and phrase(comparison.get("phraseId", "")) == name)
     command = review.get("command")
+    distance = review.get("distanceRangeCm")
+    if distance not in DISTANCES:
+        distance = "UNKNOWN"
     return {
-        "group": (output, mic, media, environment(review, noise), mode, name, ref or ""),
+        "group": (output, mic, media, environment(review, noise), mode, name, distance, ref or ""),
         "label": review["label"],
         "command": command if command in COMMANDS else "UNKNOWN",
         "metrics": {"noiseFloorDbfs": noise, "snrEstimateDb": number(signal.get("snrEstimateDb")),
@@ -240,7 +244,8 @@ def analyze(paths, thresholds=DEFAULTS):
     references = {}
     groups = []
     for key, events in sorted(cohorts.items()):
-        group = dict(zip(("output", "wakeInput", "playback", "environment", "personalMode", "phrase"), key))
+        group = dict(zip(("output", "wakeInput", "playback", "environment", "personalMode", "phrase",
+                          "distanceRangeCm"), key))
         group["enrollment"] = references.setdefault(key[-1], len(references) + 1) if key[-1] else None
         group.update(totals(events))
         for label in ("TP", "FP", "FN"):
@@ -266,6 +271,7 @@ def analyze(paths, thresholds=DEFAULTS):
             "Reported recall is TP/(TP+FN) when that denominator is positive. Self-report may be incomplete, especially in older exports. Zero reported misses does not establish perfect recall.",
             "Command errors count WRONG, MISSED and UNINTENDED ratings on detections. Missed commands are separate from missed wakes.",
             "Manual environments take precedence over descriptive noise bins. Playback and speech can raise the measured floor.",
+            "Distance is the reviewed mouth-to-phone range in cm. IN_POCKET describes placement. Older logs use UNKNOWN.",
             "Enrollment numbers identify distinct snapshots in this report only. Deltas are event minus saved reference. Spectrum overlap is similarity.",
             "The simulation rejects observed wakeDbfs below each stricter minimum. A null current minimum means filtering was off.",
             "The simulation includes only eligible reviewed detections. Manual misses are excluded. Selection bias prevents estimating true recall, false alarms per hour or looser gates.",

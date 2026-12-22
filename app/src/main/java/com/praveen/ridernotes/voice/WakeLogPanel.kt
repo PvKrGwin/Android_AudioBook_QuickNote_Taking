@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
@@ -24,7 +25,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,6 +55,7 @@ import com.praveen.ridernotes.recording.selectedWakeIds
 import kotlinx.coroutines.launch
 import com.praveen.ridernotes.recording.CommandReview
 import com.praveen.ridernotes.recording.HandsFreeSession
+import com.praveen.ridernotes.recording.WakeDistance
 import com.praveen.ridernotes.recording.WakeEntry
 import com.praveen.ridernotes.recording.WakeEnvironment
 import com.praveen.ridernotes.recording.WakeLabel
@@ -318,7 +323,8 @@ private fun WakeEventBrowser(entries: List<WakeEntry>, loadedRevision: Long, loa
                             Small(entry.caption())
                             Text(entry.heading(), fontWeight = FontWeight.SemiBold)
                             Small("Media " + entry.media + " · " + entry.review.label.name +
-                                (if (entry.clips) " · Audio" else ""))
+                                (if (entry.clips) " · Audio" else "") +
+                                (if (entry.review.distance == WakeDistance.UNKNOWN) "" else " · " + entry.review.distance.title))
                         }
                     }
                     if (entry.review.label == WakeLabel.PENDING && ready) {
@@ -340,9 +346,13 @@ private fun WakeEventBrowser(entries: List<WakeEntry>, loadedRevision: Long, loa
             WakeDetail(entry, onDismiss = { detail = null }, onRemove = {
                 detail = null
                 confirm(listOf(entry.id), true)
-            }) { review ->
+            }) { review, selectedDistance ->
                 detail = null
-                WakeLogQueue.submit { WakeLogQueue.rate(app, entry.id) { review } }
+                WakeLogQueue.submit {
+                    WakeLogQueue.rate(app, entry.id, rememberDistance = selectedDistance != null) { current ->
+                        review.copy(distance = selectedDistance ?: current.distance)
+                    }
+                }
             }
         }
     }
@@ -358,12 +368,45 @@ private fun WakeEventBrowser(entries: List<WakeEntry>, loadedRevision: Long, loa
 }
 
 @Composable
-private fun WakeDetail(entry: WakeEntry, onDismiss: () -> Unit, onRemove: () -> Unit, save: (WakeReview) -> Unit) {
+private fun DistancePicker(value: WakeDistance, last: WakeDistance, select: (WakeDistance) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Text("Distance to phone (optional)", fontWeight = FontWeight.SemiBold)
+    Small("About how far was your mouth from the phone at the time? Estimate in cm.")
+    Box {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(value.title + "  ▾")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (range in WakeDistance.entries) {
+                DropdownMenuItem(
+                    text = { Text((if (range == value) "✓ " else "") + range.title) },
+                    onClick = {
+                        open = false
+                        select(range)
+                    }
+                )
+            }
+        }
+    }
+    if (last != WakeDistance.UNKNOWN && last != value) {
+        Action("Use last · " + last.title) { select(last) }
+    }
+}
+
+@Composable
+private fun WakeDetail(entry: WakeEntry, onDismiss: () -> Unit, onRemove: () -> Unit,
+                       save: (WakeReview, WakeDistance?) -> Unit) {
     var review by remember(entry.review) { mutableStateOf(entry.review) }
+    // Null means untouched. Choosing Unknown explicitly clears the remembered range.
+    var selectedDistance by rememberSaveable(entry.id) { mutableStateOf<WakeDistance?>(null) }
+    var lastDistance by remember(entry.id) { mutableStateOf(WakeDistance.UNKNOWN) }
     var expanded by remember { mutableStateOf(false) }
     val data = entry.data
     val missed = entry.review.label == WakeLabel.FN
     val app = LocalContext.current.applicationContext
+    LaunchedEffect(entry.id) {
+        lastDistance = withContext(WakeLogQueue.dispatcher) { WakeLogQueue.files(app).lastDistance() }
+    }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var audioError by remember { mutableStateOf(false) }
     fun stop() { player?.release(); player = null }
@@ -445,6 +488,7 @@ private fun WakeDetail(entry: WakeEntry, onDismiss: () -> Unit, onRemove: () -> 
                     for (env in WakeEnvironment.entries)
                         Action((if (env == review.environment) "✓ " else "") + env.title) { review = review.copy(environment = env) }
                 }
+                DistancePicker(selectedDistance ?: review.distance, lastDistance) { selectedDistance = it }
                 OutlinedTextField(review.expected, { review = review.copy(expected = it.take(180)) },
                     label = { Text("What did you say or hear?") }, maxLines = 3)
                 Action(if (expanded) "Hide event data" else "Show event data") { expanded = !expanded }
@@ -452,7 +496,7 @@ private fun WakeDetail(entry: WakeEntry, onDismiss: () -> Unit, onRemove: () -> 
                 Action("Delete event", click = onRemove)
             }
         },
-        confirmButton = { Action("Save review") { save(review) } },
+        confirmButton = { Action("Save review") { save(review, selectedDistance) } },
         dismissButton = { Action("Cancel", click = onDismiss) }
     )
 }
