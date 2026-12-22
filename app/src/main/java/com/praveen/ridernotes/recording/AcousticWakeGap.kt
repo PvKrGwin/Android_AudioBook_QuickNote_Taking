@@ -1,5 +1,8 @@
 package com.praveen.ridernotes.recording
 
+import com.praveen.ridernotes.voice.TimedWakeWords
+import com.praveen.ridernotes.voice.VoiceWakeAddress
+import com.praveen.ridernotes.voice.WakeWord
 import kotlin.math.abs
 import kotlin.math.sqrt
 import java.util.Locale
@@ -24,7 +27,10 @@ internal object AcousticWakeGap {
     }
 
     fun recover(clip: WakeEnhancementWindow.Clip, audio: FloatArray, words: String,
-                beamLag: Double?): FloatArray? {
+                beamLag: Double?): FloatArray? = recoverCandidate(clip, audio, words, beamLag)?.audio
+
+    fun recoverCandidate(clip: WakeEnhancementWindow.Clip, audio: FloatArray, words: String,
+                         beamLag: Double?): InterruptedWake.Candidate? {
         val raw = clip.primary
         if (!clip.endpoint || clip.early || clip.expectedGroup != null ||
             words.length > 40 || words.trim().lowercase(Locale.ROOT).replace(spaces, " ") !in fragments ||
@@ -92,7 +98,11 @@ internal object AcousticWakeGap {
             joined[cut - 1 - i] *= gain
             joined[cut + PAUSE + i] *= gain
         }
-        return joined
+        val anchors = TimedWakeWords(listOf(
+            WakeWord("hey", first.first * HOP, (first.last + 1) * HOP),
+            WakeWord("notes", last.first * HOP, (last.last + 1) * HOP)
+        ), audio.size)
+        return InterruptedWake.Candidate(VoiceWakeAddress.HEY, joined, "Two voiced regions · quieter gap", anchors)
     }
 
     private fun levels(pcm: FloatArray) = DoubleArray(pcm.size / HOP) { frame ->

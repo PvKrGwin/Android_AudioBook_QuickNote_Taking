@@ -1,5 +1,7 @@
 package com.praveen.ridernotes.recording
 
+import com.praveen.ridernotes.voice.TimedWakeWords
+import com.praveen.ridernotes.voice.WakeWord
 import java.util.Random
 import org.junit.Assert.*
 import org.junit.Test
@@ -50,6 +52,16 @@ class AcousticWakeGapTest {
         assertNotNull(trial(words = "They NOTES"))
         assertNotNull(trial(words = "HE NOTICE"))
         assertNotNull(trial(words = "notes"))
+    }
+
+    @Test fun onlyOriginalVoicedRegionsSupplyLevelEvidenceForARecoveredWake() {
+        val raw = sample()
+        val clip = WakeEnhancementWindow.Clip(raw, null, 0, endpoint = true)
+        val recovered = checkNotNull(AcousticWakeGap.recoverCandidate(clip, raw, "", null))
+        assertEquals(TimedWakeWords(listOf(
+            WakeWord("hey", start, endFirst), WakeWord("notes", beginLast, beginLast + 18 * hop)
+        ), raw.size), recovered.levelTiming)
+        recovered.audio.fill(0f)
     }
 
     @Test fun stereoRequiresBothVoicedPartsOnOneBeamAndTheGapElsewhere() {

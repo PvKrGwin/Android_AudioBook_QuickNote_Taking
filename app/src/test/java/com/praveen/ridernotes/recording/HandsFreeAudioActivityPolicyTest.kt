@@ -77,6 +77,53 @@ class HandsFreeAudioActivityPolicyTest {
         assertNull(select(available = null).address)
     }
 
+    @Test fun screenOffSelectionSurvivesPauseDuringPocketEntryWithoutAnySignalReader() {
+        for (screenOnly in listOf(false, true)) for (alreadyLocked in listOf(false, true)) {
+            val bridge = HandsFreePocketHeadsetSelection()
+            val pocket = HandsFreePocketPolicy()
+            if (!alreadyLocked) pocket.start(true, !screenOnly, true, 0L, screenOffOnly = screenOnly)
+            val selected = checkNotNull(bridge.screenOff(
+                listOf(HandsFreeBluetoothRoutePolicy.Output(true, address.lowercase())), 1_000L))
+            val atLock = if (alreadyLocked) {
+                pocket.start(true, !screenOnly, false, 1_000L, screenOffOnly = screenOnly)
+            } else pocket.bluetoothSelected(selected, false, 1_000L)
+            val pending = if (screenOnly) atLock else {
+                if (alreadyLocked) pocket.bluetoothSelected(selected, false, 1_000L)
+                // A sleeping light sensor takes the longer Bluetooth coverage path.
+                pocket.proximity(0f, 5f, 1_100L, 1_100L)
+            }
+            assertTrue(pending.state.suppressSignal)
+            val confirmedAt = if (screenOnly) 3_500L else 6_100L
+            assertTrue(pocket.evaluate(confirmedAt).state.shouldSuspend)
+            val firstScan = HandsFreeAudioHeadsetPolicy.select(emptyList(), phone, true, emptyList(),
+                listOf(media, sco), listOf(sco), bridge.recent(confirmedAt))
+            assertEquals(address, firstScan.requestAddress)
+            assertNull(firstScan.address)
+        }
+    }
+
+    @Test fun screenOffRequiresOneExactHeadsetAndCannotExtendTheBridgeOnAnEmptyRoute() {
+        val bridge = HandsFreePocketHeadsetSelection()
+        val headset = HandsFreeBluetoothRoutePolicy.Output(true, address)
+        val speaker = HandsFreeBluetoothRoutePolicy.Output(false, "")
+        assertEquals(true, bridge.screenOff(listOf(headset, headset), 1_000L))
+        assertNull(bridge.screenOff(emptyList(), 15_000L))
+        assertNull(bridge.screenOff(null, 15_500L))
+        assertEquals(address, bridge.recent(16_000L))
+        assertNull(bridge.recent(16_001L))
+        for ((outputs, bluetooth) in listOf(
+            listOf(speaker) to false,
+            listOf(speaker, headset) to false,
+            listOf(headset.copy(known = false)) to null,
+            listOf(headset.copy(address = "02:00:00:00:00:00")) to true,
+            listOf(headset, headset.copy(address = otherAddress)) to true
+        )) {
+            bridge.selected(address, 20_000L)
+            assertEquals(bluetooth, bridge.screenOff(outputs, 20_100L))
+            assertNull(bridge.recent(20_101L))
+        }
+    }
+
     @Test fun aPausedHeadsetCanBridgeEntryButDisconnectExpiryAndNewSessionsInvalidateIt() {
         val bridge = HandsFreePocketHeadsetSelection()
         assertNull(bridge.recent(1_000L))

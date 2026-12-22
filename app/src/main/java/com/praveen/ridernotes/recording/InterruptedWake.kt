@@ -14,7 +14,9 @@ import kotlin.math.abs
  * the original detector independent of this optional fallback.
  */
 internal object InterruptedWake {
-    data class Candidate(val address: VoiceWakeAddress, val audio: FloatArray, val detail: String)
+    /** Level checks use the original timeline, before joining or tapering words. */
+    data class Candidate(val address: VoiceWakeAddress, val audio: FloatArray, val detail: String,
+                         val levelTiming: TimedWakeWords)
 
     private const val FRAME = 320 // 20 ms at 16 kHz
     private const val FADE = 80  // 5 ms
@@ -102,7 +104,7 @@ internal object InterruptedWake {
             joined[split - 1 - i] *= gain
             joined[split + i] *= gain
         }
-        return Candidate(address, joined, reason)
+        return Candidate(address, joined, reason, timing.copy(words = listOf(first, last)))
     }
 
     private fun plausible(pcm: FloatArray, first: WakeWord, middle: WakeWord, last: WakeWord,

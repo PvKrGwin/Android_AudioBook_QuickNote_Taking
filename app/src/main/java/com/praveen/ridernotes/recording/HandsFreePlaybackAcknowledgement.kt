@@ -19,6 +19,13 @@ import com.praveen.ridernotes.media.MediaControlGateway.TimedRewindRequest
 import com.praveen.ridernotes.voice.VoiceCommand
 import com.praveen.ridernotes.voice.VoiceCommandFeedback
 
+/** A speaker wake already owns its pause. The descending timeout tone never needs another one. */
+internal fun canPauseForHandsFreeCue(
+    cue: VoiceCommandFeedback.Cue,
+    speakerWake: Boolean,
+    playingAtWake: Boolean
+): Boolean = cue != VoiceCommandFeedback.Cue.WAKE_SUSPENDED && !speakerWake && playingAtWake
+
 /** Makes an offline voice cue audible without losing the selected media session. */
 internal class HandsFreePlaybackAcknowledgement(
     private val context: Context,
@@ -38,17 +45,42 @@ internal class HandsFreePlaybackAcknowledgement(
     private var activeLease: ControlLease? = null
     private var restoreInterruptedHold = true
 
-    fun announce(cue: VoiceCommandFeedback.Cue, lease: ControlLease, onFinished: () -> Unit) {
+    fun announce(
+        cue: VoiceCommandFeedback.Cue,
+        lease: ControlLease,
+        wakeTarget: VoicePlaybackTarget?,
+        speakerWake: Boolean,
+        onFinished: () -> Unit
+    ) {
         if (lease.owner != ControlOwner.HANDS_FREE || !ControlOwnership.isCurrent(lease)) {
             onFinished()
             return
         }
-        afterTemporaryPause(lease, keepPaused = false) { hold ->
-            playCue(hold, cue.resourceId) { played ->
+        fun announceWith(hold: HandsFreeMediaHold) {
+            // Even MAY_DUCK can pause a new player while the wake's resume is pending.
+            playCue(hold, cue.resourceId, takeFocus = hold.pauseRequested) { played ->
                 if (!played) onFeedback("Voice acknowledgement could not play")
-                finish(hold, restore = true, onFinished)
+                finish(hold, restore = hold.pauseRequested, onFinished)
             }
         }
+        val target = wakeTarget ?: VoicePlaybackTarget.Unavailable(
+            VoicePlaybackResult(VoicePlaybackStatus.NO_MEDIA, "No media at wake")
+        )
+        val playingAtWake = target is VoicePlaybackTarget.Available && target.wasPlaying
+        if (canPauseForHandsFreeCue(cue, speakerWake, playingAtWake)) {
+            afterTemporaryPause(lease, keepPaused = false, target = target, onReady = ::announceWith)
+            return
+        }
+
+        // Keep the normal per-cue cancellation token and retry. Never fetch the current
+        // player here. Releasing the lease will settle any original speaker wake pause.
+        cancel()
+        if (!ControlOwnership.isCurrent(lease)) return
+        activeLease = lease
+        restoreInterruptedHold = false
+        val hold = HandsFreeMediaHold(target, pauseRequested = false, pauseFailure = null, pauseAcknowledgable = false)
+        activeHold = hold
+        announceWith(hold)
     }
 
     fun perform(command: VoiceCommand, lease: ControlLease, onFinished: (VoicePlaybackResult) -> Unit) {

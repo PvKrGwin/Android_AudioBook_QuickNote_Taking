@@ -56,9 +56,11 @@ internal class SpeakerWakeLevel(private val minimumDbfs: Int) {
 
         /** Compute before a boosted, filtered or worker-owned clip is discarded.
          * Word positions are relative to the original input, never callback time. */
-        fun measureOriginal(samples: FloatArray, timing: TimedWakeWords? = null): Double? {
+        fun measureOriginal(samples: FloatArray, timing: TimedWakeWords? = null,
+                            from: Int = 0, endExclusive: Int = samples.size): Double? {
             reset()
-            for (sample in samples) append(sample.toDouble())
+            if (from < 0 || endExclusive > samples.size || from >= endExclusive) return null
+            for (i in from until endExclusive) append(samples[i].toDouble())
             return finish(timing)
         }
 
@@ -73,9 +75,23 @@ internal class SpeakerWakeLevel(private val minimumDbfs: Int) {
                 val origin = end - timing.samples
                 val start = origin + timing.words.first().from
                 val stop = origin + timing.words.last().until
-                if (start >= oldest * FRAME && stop <= end && stop - start >= REQUIRED * FRAME) {
-                    from = start / FRAME
-                    until = minOf(frames, (stop + FRAME - 1) / FRAME)
+                if (start >= oldest * FRAME && stop <= end && timing.words.indices.all { i ->
+                        val part = timing.words[i]
+                        part.from >= 0 && part.until > part.from && part.until <= timing.samples &&
+                            (i == 0 || part.from >= timing.words[i - 1].until)
+                    }) {
+                    // Keep only full frames inside the matched words. Discard gaps
+                    // in place so the 300 ms test still runs on the original clock.
+                    from = (start + FRAME - 1) / FRAME
+                    until = stop / FRAME
+                    for (i in 1 until timing.words.size) {
+                        val gapStart = origin + timing.words[i - 1].until
+                        val gapEnd = origin + timing.words[i].from
+                        if (gapStart == gapEnd) continue
+                        val first = maxOf(from, gapStart / FRAME)
+                        val after = minOf(until, (gapEnd + FRAME - 1) / FRAME)
+                        for (index in first until after) power[(index % HISTORY).toInt()] = 0.0
+                    }
                 }
             }
             sustainedPower(from, until)?.let { 10.0 * log10(it.coerceAtLeast(1e-12)) }

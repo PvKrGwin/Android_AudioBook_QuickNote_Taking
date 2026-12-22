@@ -160,7 +160,18 @@ object MediaControlGateway {
     private var voiceNoteContext: VoiceNoteMediaContext? = null
     @Volatile
     private var voiceNoteCommandMedia: VoiceCommandMedia? = null
-    private var speakerNote = false
+    internal enum class HandsFreeNoteRoute {
+        PHONE_SPEAKER, OTHER;
+
+        fun acceptsOutput(local: Boolean) = this != PHONE_SPEAKER || local
+
+        // The controller and item have already been matched. A stopped item,
+        // another active player or a switch away from the speaker ends our hold.
+        fun shouldRestore(state: Int?, local: Boolean, anotherPlaying: Boolean) =
+            state == PlaybackState.STATE_PAUSED && acceptsOutput(local) && !anotherPlaying
+    }
+
+    private var handsFreeNoteRoute: HandsFreeNoteRoute? = null
     private val resumeHandler by lazy { Handler(Looper.getMainLooper()) }
     private var pendingVoiceNoteResume: VoiceNoteResume? = null
     private var resumeApplicationContext: Context? = null
@@ -182,7 +193,7 @@ object MediaControlGateway {
         val firstDelayMs: Long,
         val commandMedia: VoiceCommandMedia?,
         val restoreHandsFreeHold: Boolean = false,
-        val speakerOnly: Boolean = false,
+        val noteRoute: HandsFreeNoteRoute? = null,
         val wakeLease: ControlLease? = null
     ) {
         var nextAttempt = 1
@@ -217,21 +228,29 @@ object MediaControlGateway {
         forceStandalone: Boolean = false,
         voiceCommandMedia: VoiceCommandMedia? = null,
         voiceControlled: Boolean = false,
-        speakerAnchor: VoiceCommandMedia? = null
+        speakerAnchor: VoiceCommandMedia? = null,
+        handsFree: Boolean = false
     ): VoiceNoteMediaContext {
         voiceNoteCommandMedia = null
-        speakerNote = false
-        val controller = if (forceStandalone) null else if (speakerAnchor != null) {
-            // A temporary pause for the wake can outlast the normal recent-play
-            // grace. Never link the note to a different player or chapter.
+        handsFreeNoteRoute = null
+        val route = when {
+            forceStandalone -> null
+            speakerAnchor != null -> HandsFreeNoteRoute.PHONE_SPEAKER
+            handsFree -> HandsFreeNoteRoute.OTHER
+            else -> null
+        }
+        val wakeAnchor = if (route == null) null else speakerAnchor ?: voiceCommandMedia
+        val controller = if (forceStandalone) null else if (route != null && wakeAnchor != null) {
+            // Either transient focus on a headset or our speaker pause can
+            // outlast the recent-play grace. Keep the exact pre-cue item.
             val controllers = findControllers(context)
             val same = controllers.firstOrNull {
-                isMediaApp(context, it.packageName) && speakerAnchor.hasSameItem(snapshotVoiceMedia(it)) &&
+                isMediaApp(context, it.packageName) && wakeAnchor.hasSameItem(snapshotVoiceMedia(it)) &&
                     isVoicePlaybackState(it.playbackState) &&
-                    it.playbackInfo?.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL
+                    route.acceptsOutput(it.playbackInfo?.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL)
             }
             check(same != null && !hasOtherPlayingSession(context, controllers, same)) {
-                "The speaker media item changed before recording"
+                "The media item changed before recording"
             }
             same
         } else try {
@@ -278,8 +297,8 @@ object MediaControlGateway {
         // The command recognizer or assistant can briefly pause the same item before capture.
         val pausedAtHandoff = state?.state == PlaybackState.STATE_PAUSED && commandMedia != null &&
             voiceCommandMedia?.hasSameItem(commandMedia) == true
-        if (speakerAnchor != null) check(commandMedia != null && speakerAnchor.hasSameItem(commandMedia))
-        val wasPlaying = currentlyPlaying || pausedAtHandoff || speakerAnchor != null
+        if (wakeAnchor != null) check(commandMedia != null && wakeAnchor.hasSameItem(commandMedia) && isVoicePlaybackState(state))
+        val wasPlaying = currentlyPlaying || pausedAtHandoff || wakeAnchor != null
         val metadata = controller.metadata
         val (mediaTitle, mediaModule, mediaChapter, mediaAuthor) = mediaFields(
             controller.packageName,
@@ -418,16 +437,19 @@ object MediaControlGateway {
             sourceUrl = sourceUrl,
             wasPlaying = wasPlaying
         )
+        // Metadata and source lookup can race a chapter change. Check again
+        // before taking responsibility for pausing or resuming this item.
+        if (wakeAnchor != null) check(wakeAnchor.hasSameItem(snapshotVoiceMedia(controller)))
         voiceNoteContext = noteContext
         voiceNoteCommandMedia = commandMedia
-        speakerNote = speakerAnchor != null
+        handsFreeNoteRoute = route
 
         // The speaker guard uses PAUSE only, never a delayed toggle.
         if (currentlyPlaying && speakerAnchor == null) {
             if (supports(controller, PlaybackState.ACTION_PAUSE)) {
                 controller.transportControls.pause()
             } else {
-                val keyCode = if (voiceControlled && state?.state != PlaybackState.STATE_PLAYING) {
+                val keyCode = if (wakeAnchor != null || (voiceControlled && state?.state != PlaybackState.STATE_PLAYING)) {
                     KeyEvent.KEYCODE_MEDIA_PAUSE
                 } else {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
@@ -480,7 +502,7 @@ object MediaControlGateway {
                 if (sent && duringWake) {
                     pendingVoiceNoteResume?.scheduled?.let(resumeHandler::removeCallbacks)
                     pendingVoiceNoteResume = VoiceNoteResume(controller.packageName, null, 0L,
-                        selected.media, speakerOnly = true, wakeLease = lease)
+                        selected.media, noteRoute = HandsFreeNoteRoute.PHONE_SPEAKER, wakeLease = lease)
                     scheduleVoiceNoteResume(context)
                 }
             }
@@ -523,11 +545,13 @@ object MediaControlGateway {
         if (savedContext.packageName == null || (!savedContext.wasPlaying && commandMedia == null)) return true
 
         val controller = try {
-            findControllers(context)
-                .firstOrNull {
-                    it.packageName == savedContext.packageName &&
-                        (commandMedia == null || commandMedia.matches(snapshotVoiceMedia(it)))
-                }
+            val controllers = findControllers(context)
+            val selected = controllers.firstOrNull {
+                it.packageName == savedContext.packageName &&
+                    (commandMedia == null || commandMedia.matches(snapshotVoiceMedia(it)))
+            } ?: return false
+            if (handsFreeNoteRoute != null && hasOtherPlayingSession(context, controllers, selected)) return false
+            selected
         } catch (_: Exception) {
             null
         } ?: return false
@@ -682,8 +706,8 @@ object MediaControlGateway {
     ) {
         val savedContext = voiceNoteContext
         val commandMedia = voiceNoteCommandMedia
-        val wasSpeakerNote = speakerNote
-        speakerNote = false
+        val noteRoute = handsFreeNoteRoute
+        handsFreeNoteRoute = null
         voiceNoteContext = null
         voiceNoteCommandMedia = null
         if (savedContext?.wasPlaying == true && savedContext.packageName != null &&
@@ -691,7 +715,7 @@ object MediaControlGateway {
         ) {
             pendingVoiceNoteResume?.scheduled?.let { resumeHandler.removeCallbacks(it) }
             pendingVoiceNoteResume = VoiceNoteResume(savedContext.packageName, savedContext.appName, delayMs,
-                commandMedia, speakerOnly = wasSpeakerNote)
+                commandMedia, noteRoute = noteRoute)
         }
         if (!deferForCall) scheduleVoiceNoteResume(context)
     }
@@ -709,7 +733,7 @@ object MediaControlGateway {
         }
         val savedContext = voiceNoteContext
         val media = voiceNoteCommandMedia
-        speakerNote = false
+        handsFreeNoteRoute = null
         voiceNoteContext = null
         voiceNoteCommandMedia = null
         val pending = pendingVoiceNoteResume
@@ -735,8 +759,8 @@ object MediaControlGateway {
             if (recordingBlocksMediaResume() || CallControlGateway.hasOngoingCall(appContext)) return@Runnable
             val attempt = resume.nextAttempt
             val finalAttempt = attempt == 3
-            val alreadyPlaying = attemptVoiceNoteResume(appContext, resume, attempt, finalAttempt)
-            if (finalAttempt || (resume.commandMedia != null && alreadyPlaying)) {
+            val finished = attemptVoiceNoteResume(appContext, resume, attempt, finalAttempt)
+            if (finalAttempt || (resume.commandMedia != null && finished)) {
                 pendingVoiceNoteResume = null
             } else {
                 resume.nextAttempt++
@@ -769,6 +793,13 @@ object MediaControlGateway {
                     (commandMedia == null || commandMedia.hasSameItem(snapshotVoiceMedia(it)))
             }
             if (controller == null) {
+                // A missing session can be transient after a mic handoff.
+                // A replacement chapter or a different playing session is definitive.
+                if (resume.noteRoute != null && controllers.any {
+                        (commandMedia != null && it.sessionToken == commandMedia.session &&
+                            snapshotVoiceMedia(it).item != null) ||
+                            (isMediaApp(context, it.packageName) && isPlayingState(it.playbackState))
+                    }) return true
                 ButtonEventStore.record(
                     ButtonEvent.mediaResult(
                         "Media resume attempt $attempt: " +
@@ -779,14 +810,17 @@ object MediaControlGateway {
                 return false
             }
 
-            if (resume.speakerOnly) {
-                val manager = context.getSystemService(AudioManager::class.java)
-                if (PhoneSpeakerRoute.selectedIds(context, manager) == null)
-                    return PhoneSpeakerRoute.missingSelection(manager) != SpeakerMediaState.ROUTE_PENDING
-                if (controller.playbackState?.state != PlaybackState.STATE_PAUSED ||
-                    controller.playbackInfo?.playbackType != MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL ||
-                    hasOtherPlayingSession(context, controllers, controller)
-                ) return true
+            if (resume.noteRoute != null) {
+                if (resume.noteRoute == HandsFreeNoteRoute.PHONE_SPEAKER) {
+                    val manager = context.getSystemService(AudioManager::class.java)
+                    if (PhoneSpeakerRoute.selectedIds(context, manager) == null)
+                        return PhoneSpeakerRoute.missingSelection(manager) != SpeakerMediaState.ROUTE_PENDING
+                }
+                if (!resume.noteRoute.shouldRestore(
+                        controller.playbackState?.state,
+                        controller.playbackInfo?.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL,
+                        hasOtherPlayingSession(context, controllers, controller)
+                    )) return true
                 // Dispatch only once. A later manual Pause must win.
                 if (!supports(controller, PlaybackState.ACTION_PLAY))
                     return dispatchMediaKey(controller, KeyEvent.KEYCODE_MEDIA_PLAY)

@@ -14,6 +14,7 @@ import com.praveen.ridernotes.voice.CommandWindowPcm
 import com.praveen.ridernotes.voice.CommandFallbacks
 import com.praveen.ridernotes.voice.CommandRecovery
 import com.praveen.ridernotes.voice.GoogleCommandProbe
+import com.praveen.ridernotes.voice.TimedWakeWords
 import com.praveen.ridernotes.voice.VoiceWakeAddress
 import com.praveen.ridernotes.voice.VoiceSignatureRoute
 import com.praveen.ridernotes.voice.VoiceSignatureVerifier
@@ -142,6 +143,8 @@ internal class HandsFreeCommandCapture(
     private val otherSpeech = WakeSpeechWindow()
     private var otherWakeVadAttempted = false
     private val personalWakeSpeech = PersonalWakeSpeechCandidate()
+    // Only read for an endpoint labelled by this same enrolled native hit.
+    private var enrolledWakeLevel: Double? = null
     private var personalWakeVad: HandsFreeSpeechActivityDetector? = null
     private var personalWakeVadAttempted = false
     private var cachedWakeRoute: VoiceSignatureRoute? = null
@@ -682,6 +685,7 @@ internal class HandsFreeCommandCapture(
     /** Voice activity is a scheduling hint, never evidence of identity or distance. */
     private fun observePersonalWakeSpeech(samples: ShortArray, count: Int, now: Long,
                                           other: ShortArray?, lag: Int, nativeGroup: String?,
+                                          nativeLevel: Double?,
                                           speakerRejected: Boolean, foregroundOnset: Boolean): SpeechBatch? {
         val route = microphone.signatureRoute
         val enhance = enhancementWindow != null && route == VoiceSignatureRoute.PHONE
@@ -698,6 +702,7 @@ internal class HandsFreeCommandCapture(
                     saved.joinToString { it.displayName }.ifBlank { "none available" } +
                     (if (wakeOptions.requiresEnrolledWake) " · saved wakes only" else "")
             personalWakeSpeech.reset()
+            enrolledWakeLevel = null
             primarySpeech.reset()
             otherSpeech.reset()
             enhancementWindow?.reset()
@@ -722,6 +727,7 @@ internal class HandsFreeCommandCapture(
         val enrolledGroup = nativeGroup?.takeIf { group ->
             VoiceSignatureLearnedCommands.savedWakeIds(personalVoice?.profile(route), group).isNotEmpty()
         }
+        if (enrolledGroup != null) enrolledWakeLevel = nativeLevel
         val candidate = if (hasWakeEnrollment)
             personalWakeSpeech.accept(samples, count, activity, now, enrolledGroup, speakerRejected) else null
         val enhanced = if (enhance) {
@@ -766,7 +772,8 @@ internal class HandsFreeCommandCapture(
      * Decode first; no speaker embedding or spectrum FFT for ordinary talk.
      * The novel path is deliberately restricted to plausible full wake words. */
     private fun checkSecondaryPersonalWake(audio: FloatArray, decoded: String? = null,
-                                           startedAt: Long = SystemClock.elapsedRealtime()) {
+                                           startedAt: Long = SystemClock.elapsedRealtime(),
+                                           decodedTiming: TimedWakeWords? = null) {
         val verifier = personalVoice ?: return
         val route = microphone.signatureRoute
         val epoch = microphoneRouteRevision
@@ -781,12 +788,13 @@ internal class HandsFreeCommandCapture(
                 !resetRequested.get() && current()
             }) { original, words, timing ->
                 if (microphone.signatureRoute == route) {
-                    checkSecondaryPersonalWake(original, words, startedAt)
+                    checkSecondaryPersonalWake(original, words, startedAt, timing)
                     source?.compare(timing, keyword = false)
                 }
             }
             return
         }
+        var timing = decodedTiming
         val text = decoded ?: commandRecognizer?.let { recognizer ->
             runCatching {
                 recognizer.reset()
@@ -794,7 +802,8 @@ internal class HandsFreeCommandCapture(
                 try {
                     recognizer.accept(pcm, pcm.size)
                     recognizer.finish().trim().also {
-                        sourceMonitor?.anchor(sourceStream)?.compare(recognizer.finalWords(pcm.size), keyword = false)
+                        if (sourceMonitor != null || endpointMeter != null) timing = recognizer.finalWords(pcm.size)
+                        sourceMonitor?.anchor(sourceStream)?.compare(timing, keyword = false)
                     }
                 } finally { pcm.fill(0) }
             }.getOrElse { error ->
@@ -815,7 +824,7 @@ internal class HandsFreeCommandCapture(
                 personalVoiceStatus = verifier.verifyWake(evidence, group, text, hint.phraseIds, audio,
                     requireSpectrum = true)
                 if (evidence.decisionAccepted) {
-                    checkSecondaryScrib(audio, profile, group, epoch, generation, startedAt)
+                    checkSecondaryScrib(audio, profile, group, epoch, generation, startedAt, timing)
                     return
                 }
             } else {
@@ -830,19 +839,20 @@ internal class HandsFreeCommandCapture(
         postIfOpen { onDiagnostics(commandDiagnostics()) }
         val address = VoiceWakeAddress.entries.firstOrNull { it.wakeKeyword == candidate.group }
         if (evidence.decisionAccepted && address != null && current())
-            wake(address.displayName, endpointMeter?.measureOriginal(audio), generation, epoch)
+            wake(address.displayName, endpointMeter?.measureOriginal(audio, timing), generation, epoch)
     }
 
     /** Candidate already passed neural + spectral checks on the reader.
      * A real, bounded Scrib result must independently confirm the same group. */
     private fun checkSecondaryScrib(audio: FloatArray, profile: com.praveen.ridernotes.voice.VoiceSignatureProfile,
-                                    group: String, epoch: Long, generation: Long, startedAt: Long) {
+                                    group: String, epoch: Long, generation: Long, startedAt: Long,
+                                    timing: TimedWakeWords?) {
         fun current() = idleCandidateCurrent(epoch, generation) &&
             SystemClock.elapsedRealtime() - startedAt < 15_000L
         if (!current() || !wakeProbePending.compareAndSet(false, true)) return
         val copy = audio.copyOf()
         val speakerFloor = measuredSpeakerFloor()
-        val level = endpointMeter?.measureOriginal(audio)
+        val level = endpointMeter?.measureOriginal(audio, timing)
         val phoneInput = microphone.signatureRoute == VoiceSignatureRoute.PHONE
         val voiceCheck = personalVoiceStatus
         main.post {
@@ -1206,6 +1216,7 @@ internal class HandsFreeCommandCapture(
             runCatching { personalWakeVad?.close() }
             runCatching { otherWakeVad?.close() }
             personalWakeSpeech.reset()
+            enrolledWakeLevel = null
             enhancementWindow?.reset()
             enhancement?.close()
             runCatching { personalVoice?.close() }
@@ -1435,6 +1446,7 @@ internal class HandsFreeCommandCapture(
             enhancement?.discardQueued()
             enhancementWindow?.reset()
             personalWakeSpeech.reset()
+            enrolledWakeLevel = null
             primarySpeech.reset()
             otherSpeech.reset()
             personalWakeVad?.accept(samples, 0, eligible = false)
@@ -1484,8 +1496,8 @@ internal class HandsFreeCommandCapture(
                     val nativeGroup = keyword?.takeIf { matched && VoiceWakeAddress.isWakeKeyword(it) }
                         ?.let { VoiceWakeAddress.fromKeyword(it)?.wakeKeyword }
                     var speakerRejected = false
+                    val level = if (matched) speakerWakeLevel?.live?.finish(active.lastTimedWords) else null
                     if (matched) {
-                        val level = speakerWakeLevel?.live?.finish(active.lastTimedWords)
                         val phrase = active.lastMatchedText?.takeIf { it.isNotBlank() }
                             ?: VoiceWakeAddress.displayForKeyword(keyword) ?: "Wake phrase"
                         if (VoiceWakeAddress.isBackKeyword(keyword)) {
@@ -1503,7 +1515,7 @@ internal class HandsFreeCommandCapture(
                         enhancement?.discardQueued()
                         return
                     }
-                    val batch = observePersonalWakeSpeech(samples, count, now, other, lag, nativeGroup,
+                    val batch = observePersonalWakeSpeech(samples, count, now, other, lag, nativeGroup, level,
                         speakerRejected, foregroundOnset && !speakerRejected)
                     try {
                         // Honor a verified keyword before spending time on
@@ -1520,7 +1532,7 @@ internal class HandsFreeCommandCapture(
                             val group = batch.nativeGroup
                             if (group == null) checkSecondaryPersonalWake(batch.secondary)
                             else checkNativePersonalWake(group, VoiceWakeAddress.displayForKeyword(group) ?: group,
-                                batch.secondary, endpointMeter?.measureOriginal(batch.secondary), completeUtterance = true)
+                                batch.secondary, enrolledWakeLevel, completeUtterance = true)
                         }
                     } finally {
                         batch?.secondary?.fill(0f)

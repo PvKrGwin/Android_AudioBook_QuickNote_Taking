@@ -155,10 +155,11 @@ object RecordingController {
         if (!ControlOwnership.promote(lease, ControlOperation.RECORDING)) return busyMessage()
         try {
             MediaControlGateway.prepareForVoiceNote(context, forceStandalone = standalone,
-                voiceControlled = true, speakerAnchor = anchor, voiceCommandMedia = voiceCommandMedia)
+                voiceControlled = true, speakerAnchor = anchor, voiceCommandMedia = voiceCommandMedia, handsFree = true)
         } catch (error: RuntimeException) {
             MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
-            if (anchor != null) return "The speaker media item changed or became unavailable. Say your wake phrase again."
+            if (anchor != null || voiceCommandMedia != null)
+                return "The original media changed or became unavailable. Say your wake phrase again."
             return "Recording could not start: ${error.javaClass.simpleName}"
         }
         if (!markPreparing(context, lease, voiceControlled = true)) {

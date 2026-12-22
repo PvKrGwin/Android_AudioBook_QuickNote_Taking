@@ -569,7 +569,7 @@ class VoiceRecordingService : Service() {
             updateHandsFreeAvailability()
         }
         handsFreeAudioMonitor?.start()
-        handsFreePocketMonitor = HandsFreePocketMonitor(this) { state ->
+        handsFreePocketMonitor = HandsFreePocketMonitor(this, pocketHeadset) { state ->
             if (!HandsFreeSessionLifetime.matches(expectedStartedAt, handsFreeStartedAt)) return@HandsFreePocketMonitor
             handsFreePocketDetected = when (state.status) {
                 HandsFreePocketStatus.POCKET -> true
@@ -947,7 +947,9 @@ class VoiceRecordingService : Service() {
                     pocketNoticeResult = "Pocket announcement requested."
                     publishHandsFreeAvailability()
                 }
-                speaker.play(words, lease, ::complete, overMedia = pocketPlayback)
+                // Terminal pocket entry must also be audible with a player
+                // that cannot acknowledge a transport pause.
+                speaker.play(words, lease, ::complete, overMedia = pocketPlayback || endsForPocket)
             }
         }, 200L)
     }
@@ -1363,7 +1365,9 @@ class VoiceRecordingService : Service() {
         fun playCue() {
             if (handsFreeCommandLease != lease || !ControlOwnership.isCurrent(lease) || !canHandleHandsFreeCommand()) return
             try {
-                handsFreePlayback.announce(cue, lease) {
+                val capture = handsFreeCapture
+                handsFreePlayback.announce(cue, lease, wakeTarget = capture?.playbackTargetFor(lease),
+                    speakerWake = capture?.speakerTargetFor(lease) != null) {
                     if (cue == VoiceCommandFeedback.Cue.WAKE_SUSPENDED) {
                         handler.postDelayed({ completeCue() }, 80L)
                     } else completeCue()

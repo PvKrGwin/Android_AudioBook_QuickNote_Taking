@@ -18,6 +18,8 @@ On Android 13 and later, stop listening, open **Home → Hands-free listening �
 * This applies when the built-in mic and phone speaker are confirmed, including when playback is idle and when a wake phrase opens a command window during a hands-free note. Bluetooth, other headsets, and unconfirmed routes bypass the check. Direct recording stop and exit commands and the one-step Back shortcut keep their existing controls.
 * The two-second speaker dip still responds to possible speech. A dip can occur even if the wake is later rejected. **Minimum command level** applies separately after the wake chime.
 
+When the recognizer supplies word times, only complete frames inside the matched words count. A louder sound in the gap between words cannot supply those frames. When reliable word times are missing, the check uses up to the last 1.5 seconds of the same input. Speech overlapping the phrase can still affect the result.
+
 In **Show diagnostics**, compare **Phone wake minimum** with the measured level. If your own quiet phrases are ignored, move toward −50 dBFS. If soft background phrases wake the app, try −40 dBFS. Change one setting at a time and restart listening. Try Bluetooth with the same setting to verify bypass. If there is no candidate at all, the level check has no new result to display.
 
 ## Hands-free timing on the phone and Bluetooth
@@ -29,6 +31,13 @@ In **Show diagnostics**, compare **Phone wake minimum** with the measured level.
 * After **Recording ended**, the app requests playback of the same linked item if it was playing before the wake. Calls defer playback. A previously paused item stays paused.
 
 To check both routes, play an audiobook and try silence after the chime, an unsupported word, and **Record** followed by five quiet seconds. Repeat with a pause shorter than five seconds between sentences. Check for one timeout tone, one saved note per recording, and playback resuming on the same item. Repeat with the player paused to confirm it stays paused.
+
+### Switching players and chapters
+
+* Start another player during the four-second wait. The descending tone should leave that player alone. The app should skip the earlier resume while another player is active.
+* Say **Record** after changing the identified chapter during the wake. Recording should be refused if the original item is gone or another player is active. Try again on the new chapter. A Bluetooth player that paused during a slow microphone switch can still link to its original item.
+* After a linked note ends, pause the audiobook as soon as it resumes. Wait five seconds and check it stays paused. The app stops retrying after one successful Play request. An explicit **Pause** that ends a note also keeps it paused.
+* An explicit standalone note has no linked player to pause or resume. The separate experimental automatic individual recording and voice filters are outside this branch.
 
 ## Pocket listening with Bluetooth
 

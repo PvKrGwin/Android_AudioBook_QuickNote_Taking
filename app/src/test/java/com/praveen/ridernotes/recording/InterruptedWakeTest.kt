@@ -122,7 +122,11 @@ class InterruptedWakeTest {
             val now = timing.words.map { it.copy(from = start + it.from, until = start + it.until) }
             return propose(raw, timed = TimedWakeWords(earlier + now, n), endpoint = endpoint)
         }
-        assertNotNull(rolling("the weather"))
+        val recovered = checkNotNull(rolling("the weather"))
+        assertEquals(TimedWakeWords(listOf(
+            WakeWord("HEY", 32_000, 36_800), WakeWord("NOTES", 40_000, 46_400)
+        ), 48_000), recovered.levelTiming)
+        recovered.audio.fill(0f)
         assertNull(rolling("the weather", tail = 8_000))
         assertNull(rolling("the weather", endpoint = true))
         for (prefix in listOf("hey well notes", "pause", "rider", "no", "exit", "stop", "back",

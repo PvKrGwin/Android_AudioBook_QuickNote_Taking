@@ -21,7 +21,7 @@ It does not retain a Bluetooth communication request while waiting. After an
 accepted wake, command capture can request the headset microphone before its beep.
 Bluetooth connection is bounded to three seconds, then phone fallback gets its
 own three-second bound. Completion/cancellation releases the temporary route before
-final media feedback or restoration. Retry and Back-amount prompts reacquire it
+final media feedback or restoration. Back-amount prompts reacquire it
 without resetting the overall wake-turn deadline. Inline `Back 20` keeps the full
 phrase on the phone microphone. Actual note recording has its separate handoff.
 
@@ -91,15 +91,14 @@ off. Existing enabled or disabled choices are retained across an upgrade:
   an unavailable speech status. This is the last session's snapshot, not a live
   reading; starting a new session clears it. Active suspension state still clears
   on exit. Changing thresholds adds no signal polling or Bluetooth scans.
-- **Handle hands-free when the phone is in a pocket.** Requires proximity and
-  light sensors. Screen off, proximity near and light at or below 5 lux for
-  2.5 seconds establish the estimate. If the selected Bluetooth audio headset has
-  a matching communication microphone and media has been quiet for **more than
-  three seconds**, wake listening switches to that Bluetooth microphone.
-  Taking the phone out switches idle wake listening back to the phone microphone;
-  pocketing it again can switch back while quiet eligibility still holds. A covered
-  phone can resemble a pocket; darkness alone never ends hands-free.
-  Missing/failed sensors are unavailable.
+- **Handle hands-free when the phone is in a pocket.** With the screen off,
+  proximity near and light below 2 lux for 2.5 seconds confirm a pocket. See the
+  [pocket checks](hands-free-m17-3.md#pocket-listening-with-bluetooth) for the
+  missing-light fallback and the optional screen-off-only setting. With the
+  Bluetooth mic option on, the selected headset can take over after more than
+  three seconds of confirmed quiet. Removal returns idle wake listening to the
+  phone. Pocket entry suspends the optional signal check and clears any distance
+  warning. Only fresh readings after removal can trigger a new one.
 
 In **Bluetooth pocket mode**, Record/Take notes always creates a standalone note,
 including when a paused media item is available. The selected headset microphone
@@ -115,15 +114,17 @@ listening continues to allow media-linked note taking. Calls end hands-free in
 every mode, release capture and save an active note without playing completion
 cues over the call. A call ending never restarts hands-free automatically.
 
-If the phone enters a pocket with active/recent/unverifiable media or no confirmed
-Bluetooth microphone, the previous announce-and-exit behavior applies. An already
-accepted operation finishes first. Once an exit is committed, uncovering the
-phone cannot cancel it; start a new session manually. Weak-signal suspension is
-independent and does not permit a pocket session whose media/headset checks failed.
+When playback is active at pocket entry, an eligible Bluetooth session closes
+idle capture, announces “You are in pocket mode” and waits for quiet. A pause
+caused by the announcement itself cannot qualify. Uncertain playback or route
+status keeps the mic closed. With the mic option off or a confirmed unavailable
+headset, the app announces pocket exit and ends listening after any accepted
+operation. Both types of pocket notice use temporary audio focus without sending
+transport commands. Uncovering the phone cannot restart an ended session.
 
-Weak Bluetooth signal remains a **temporary suspension**. Monitoring stays active
-while the wake microphone is closed, and listening resumes automatically after
-signal recovery. The banner highlights suspension and the foreground notification
+Outside the pocket, weak Bluetooth signal can temporarily suspend listening.
+Monitoring continues through this pause. Listening resumes after signal recovery.
+The banner highlights suspension and the foreground notification
 includes its reason. An installed offline English text-to-speech voice announces
 weak-signal suspension/recovery and pocket exit once per transition. Speech
 initialization and playback have a 12-second bound; visible status remains if
@@ -148,10 +149,10 @@ presence remains unknown; only a complete list can establish disappearance.
 Incomplete lists therefore cannot manufacture reconnect attempts or signal recovery.
 Proximity debounce holds at most a five-second wake lock.
 
-The audio-activity observer uses public playback and communication-mode callbacks
-plus a 500 ms fallback while hands-free is active. With pocket handling disabled,
-it only observes calls; device routing, media-session and quiet-period queries are
-skipped. It does not open a second microphone or Bluetooth radio connection. A
+The audio observer checks media activity once a pocket is confirmed. It polls
+every second in the pocket, or every 500 ms when call callbacks are unavailable.
+With pocket handling disabled, only call monitoring runs. The observer never
+opens a second microphone or Bluetooth radio connection. A
 selected address must match both the communication output and microphone; another
 paired or nearby device cannot authorize pocket Bluetooth mode. Media/unknown
 activity resets the continuous quiet interval. Finite, per-player cue tokens
@@ -221,7 +222,7 @@ The manual emergency Stop callback and existing tactile/star feedback remain.
 
 ## Recording silence and six-minute continuation
 
-Hands-free notes save and end after **15 seconds without detected speech**.
+Hands-free notes save and end after **five seconds without detected speech**.
 This applies to individual and media-linked hands-free recordings. The silence
 check uses the bundled Silero voice-activity model on the existing 16 kHz PCM
 stream. It does not open a second microphone or send audio to a server. Sustained
@@ -236,9 +237,9 @@ fails, automatic silence stopping is disabled for that note and diagnostics show
 the problem; the normal recording deadline and manual Stop remain available.
 
 App prompts, their acoustic tails and active command/continuation windows suspend
-the silence check. Returning to ordinary recording gives a fresh 15-second grace
-period. When silence ends a note, the normal save flow stops the microphone first,
-then announces **“No speech detected”** and **“Recording ended.”**
+the silence check. Returning to ordinary recording gives a fresh five seconds.
+When silence ends a note, the normal save flow stops the microphone first.
+The notification reports the reason and the app announces **“Recording ended.”**
 
 Each hands-free recording initially has a six-minute elapsed-time deadline from
 successful microphone startup. At **5 minutes 30 seconds**, the app requests a
@@ -323,43 +324,25 @@ It does not request a separate Play or Pause command.
 
 ## Listening, timing and battery
 
-Say the command shortly after the wake beep finishes. The normal cue has an
-80 ms acoustic tail before capture opens. If the fallback 300 ms tone is used,
-capture opens 350 ms after that tone starts.
-There is no need to wait several seconds. Each ordinary command attempt has a
-15-second window after that tail, and both capture and recognition must complete
-while the window is current. Speech starting near the deadline does not extend
-it. An ordinary wake interaction also has an absolute **60-second limit** from
-the accepted wake or short-Back shortcut, including its cues, retry and duration
-follow-up. Any later attempt is shortened if less than 15 seconds remain.
+Wait for the wake chime. After the audio tail clears, speech capture and
+recognition share **four seconds** on either route. An unclear command can be
+discarded while time remains. It never prompts for a repeat or moves the deadline.
+The idle interaction retains its original 60-second outer limit, including any
+microphone handoff, chime and Back question.
 
-Each ordinary command stage allows **one spoken unclear retry**. After that
-prompt, say just the command again without another wake phrase. A second unclear
-result, an attempt timeout or the absolute deadline plays **“Wake-up suspended”**
-once, except for the silent Back amount default described below. Idle capture
-then waits **five seconds after the suspension cue and its
-acoustic tail** before accepting a new wake. Normal wake phrases and short-Back
-shortcuts are ignored during that cooldown. Hands-free mode remains enabled.
+If no command succeeds, two descending tones end the window. The idle timeout
+holds its input reservation through the tone and an 80 ms tail. It makes no new
+media pause or focus request. Releasing the reservation allows the original
+speaker pause to clear. Wake phrases and short Back shortcuts are ignored for
+the next five seconds. A stale timeout cannot interrupt a recording or playback
+command that already took ownership.
 
-An accepted Back command without an amount starts a number stage with its own
-one-retry allowance. That stage still shares the original 60-second deadline;
-its prompt or retry cannot create a new total budget. If the amount listening
-window opens and stays silent until its deadline, Back uses the normal 10 seconds.
-Recording-ending windows retain their separate 15-second timing. A silent Back
-amount window saves the note, announces ended, rewinds 10 seconds and plays the
-linked media. Other command-window expiry announces suspension and the note
-continues under its own silence and six-minute recording rules. The
-recording continuation question follows the fixed recording deadline described
-above, rather than the ordinary command retry policy.
-
-Idle capture transfers its exact input lease to the suspension announcement and
-stays paused through speech and an 80 ms acoustic tail. Only the current input
-interaction can claim it. Older window timers, accepted recording/playback
-commands, cancellation, session exit and another owner cannot trigger or reopen
-it. The absolute deadline also bounds time spent in cues and the Back follow-up.
-The announcement uses the existing route-aware spoken feedback, with media
-held/restored as appropriate. The bundled Alba-voice clip is about 1.49 seconds
-and follows the spoken-prompt loudness profile below; it uses no runtime TTS.
+An accepted Back without an amount starts a separate question with up to 15
+seconds to answer. Silence throughout that question selects ten seconds. During
+a linked recording, that default saves the note before rewinding and playing
+the original item. A regular in-note wake also allows four seconds. Its timeout
+tone returns to dictation with a fresh silence interval. The six-minute recording
+limit and continuation question follow their own deadlines.
 
 Idle hands-free listening feeds microphone audio to the local keyword spotter,
 with bounded audio buffering for the short Back shortcut. The full command
@@ -516,20 +499,10 @@ Scrib receives the bounded utterance only if the local result is unclear or
 the local recognizer is unavailable. Inline Back phrases replay their complete
 retained audio through the same local-first path, including any number.
 
-If the completed ordinary command is unclear and its stage has not used its
-one retry, the spoken repeat prompt opens another command window of up to
-15 seconds. Say just the command again; another wake phrase is not required.
-The same input lease remains reserved through the prompt and retry, and a new
-window generation discards late results from the previous attempt. The cue and
-its short audio tail are excluded from recognition. A second unclear result or
-a timeout after an attempted answer announces suspension, releases input
-ownership after the cue, and
-starts the five-second wake cooldown. The complete wake interaction remains
-bounded by its original 60-second deadline even while a prompt plays. Accepted
-Back-to-number follow-up gets a new stage allowance without resetting that
-deadline. Silence throughout an opened amount window instead accepts the
-10-second default once; an invalid spoken amount never becomes that default.
-Session exit and call/battery guards can cancel the interaction as usual.
+The same input reservation covers the wake and its command. A new window
+generation discards late results. The only default action for silence is the
+ten-second rewind after an explicit Back question. Session exit and call or
+battery guards can cancel the interaction.
 
 A disconnected microphone route or repeated empty reads has a bounded recovery:
 try the phone microphone, then close with a visible error if no usable audio
@@ -595,14 +568,12 @@ The app holds the same input reservation through the spoken question and opens
 a window of up to 15 seconds after the prompt and its acoustic tail. Say the
 number without repeating the wake phrase. If that listening window stays silent
 until its deadline, Back uses the existing **10-second default**. During ordinary
-hands-free listening, the question, answer and any retry share the original
+hands-free listening, the question and answer share the original
 60-second wake deadline, so less than 15 seconds may remain for an answer.
 
-An unclear spoken answer gets one repeat prompt of its own during ordinary
-listening, even if the command stage already used a retry. Invalid or unrecognized
-spoken amounts are not replaced with 10 seconds. A second unclear result or an
-expired retry ends the interaction with **Wake-up suspended**, followed by the
-five-second wake cooldown. Invalid or extra durations are rejected; Eight/8 is
+An invalid spoken amount prevents the silent default. The question has no
+spoken retry. If the interaction expires without a valid answer, the descending
+tone ends it. The idle wake cooldown lasts five seconds. Eight/8 is
 not a supported amount and cannot become a Pause action inside this duration
 stage. Exit cancels the pending Back without rewinding and ends hands-free.
 
@@ -803,17 +774,15 @@ restart its deadline, clear its pending Back amount or play another beep.
 Addressed Stop and commands already authorized by the open window remain valid.
 The beep has the same output route and watchdog/fallback behavior as normal wake
 acknowledgement. Recognition skips the cue and its short acoustic tail, then
-opens a 15-second ending-command window. Full stream resets isolate the cue and
+opens a four-second ending-command window. Full stream resets isolate the cue and
 later windows. A silent amount-window timeout accepts the 10-second default as
 a recording-ending command and invalidates late results. Other command timeouts
 enter `SUSPENSION_CUE`, invalidate any pending Scrib request and clear old command
-audio before the suspension speech is scheduled. KWS, command ASR and Scrib ignore
-the announcement and its acoustic tail. Completion returns to waiting for a wake
-while the recording continues.
-A five-second guard also releases a missing suspension-cue completion, without
-announcing again; expiry of the initial wake-beep guard stays silent. The spoken
-cue has its own 4.5-second watchdog with a short fallback tone.
-Recording lease, detector identity and wake generation fence every cue callback;
+audio before the descending tone plays. KWS, command ASR and Scrib ignore
+the tone and its acoustic tail. Completion returns to waiting for a wake
+while recording continues. A five-second guard releases a missing tone
+completion. The initial wake-beep guard expires silently.
+Recording lease, detector identity and wake generation fence every cue callback and
 manual Stop, cleanup or a later accepted wake makes older callbacks ineffective.
 
 Each PCM chunk is offered to the local detector first. A local Stop match
@@ -900,8 +869,8 @@ open intents and configuration replacement. Recognition tests cover all five
 families, all six Notes variants, bounded Rider and **Take notes** aliases,
 strict Stop/Back behavior, microphone recovery,
 window/cue completion fencing and retained diagnostic words. Additional tests
-cover the one-retry allowance per ordinary stage, the shared 60-second wake
-deadline, the five-second cooldown, same-lease command retries, bare ending-command
+cover the four-second command window, the shared 60-second wake
+deadline, the five-second cooldown, command expiry, bare ending-command
 authorization, cue suppression, complete Back amounts and late recording callbacks.
 Recording gate checks cover duplicate wake rejection, one spoken continuation
 retry, silent blank/exhausted replies, continued acceptance of Yes/No/Stop and the
@@ -950,8 +919,9 @@ Bluetooth capture, resume media, and keep hands-free off afterward. No available
 media should give feedback and keep an otherwise eligible pocket session active.
 Start media externally or receive a call during pocket wake/recording and verify
 capture releases and the note saves. Calls must also end out-of-pocket listening;
-ordinary media must not. Check no-Bluetooth and active-media pocket entry still
-announce and exit. Uncovering after an exit must never restart the session.
+ordinary media must not. Verify that pocket entry without Bluetooth announces
+and exits. With Bluetooth and active media, listen for the notice, pause playback
+and check the microphone handoff. Uncovering after an exit cannot restart a session.
 Separately check weak Bluetooth suspension and recovery within the same deadline.
 
 See [Wake-engine review](wake-engine-review.md) for engine tradeoffs and the

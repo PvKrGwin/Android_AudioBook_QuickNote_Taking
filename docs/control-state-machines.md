@@ -173,7 +173,7 @@ entry or the six-hour session exit. No answer, No or Stop ends through normal
 stop/save; capture stops before the completion cue.
 Cleanup cancels the deadline; stale timers cannot stop or renew another recording.
 
-The separate 15-second speech-inactivity gate is also tied to the recording lease.
+The separate five-second speech-inactivity gate is also tied to the recording lease.
 It consumes confirmed local VAD speech state from the existing PCM stream, suspends
 during prompts and armed command/continuation windows, and grants fresh grace on
 return to ordinary recording. VAD failure disables this automatic-stop gate for
@@ -183,20 +183,15 @@ during active foreground recording.
 
 `HandsFreeCommandCapture` binds its command window, native wake and Scrib result
 to the same lease and window generation. An ordinary wake interaction has an
-absolute 60-second deadline from admission, covering cues, recognition, retries
-and a Back duration follow-up. Each attempt has up to 15 seconds after its cue
-tail, capped by that original deadline. Capture and recognition must both finish
-within the window; starting speech does not extend it.
+absolute 60-second deadline covering cues, recognition and the Back question.
+The command window lasts four seconds after the wake cue tail. Both capture and
+recognition must finish before the deadline. Unclear speech leaves only the
+remaining time. It does not open a new window or prompt for a repeat.
 
-Each ordinary command stage permits one spoken unclear retry. The same
-INPUT/ACCEPTED lease returns to capture after the repeat cue without an idle gap
-or another wake phrase. The new window generation rejects stale results, but
-does not reset the stage's retry count or the absolute deadline. A second unclear
-result, an attempt timeout or the absolute deadline transfers the INPUT lease to
-one suspension announcement, except for an eligible silent Back amount timeout
-described below. The lease releases after its cue and acoustic tail;
-a five-second cooldown then excludes both normal wake and inline-Back audio
-before fresh wake admission resumes. The enabled session stays on.
+On expiry, one descending tone sequence plays under the existing INPUT lease.
+The timeout never chooses a new media player or requests a new pause. After the
+tone and its tail the lease releases, allowing the original speaker hold to clear.
+A five-second cooldown excludes normal wake and inline Back. Listening stays on.
 
 Cancellation releases a capture-owned lease. An accepted command transfers its
 lease to the service; closing capture after that transfer must not release an
@@ -208,9 +203,8 @@ A bare Back/Rewind creates a pending-duration request without seeking immediatel
 Idle capture keeps the same INPUT lease through the **How many seconds?** cue
 and opens a duration window of up to 15 seconds after the cue tail. That stage accepts
 a supported amount (10, 20, 30, 40, 50 or 60), or Exit to cancel Back and end
-hands-free; it does not interpret Eight/8 as the normal Pause alias. An accepted
-transition to the number stage grants its own one-retry allowance, while keeping
-the same original 60-second wake deadline.
+hands-free. Eight/8 cannot become a Pause action here. The original 60-second
+wake deadline still bounds the question.
 If the amount listening window actually opens and no answer is attempted before
 its deadline, the accepted Back request uses the existing 10-second default. The
 same original 60-second wake deadline still bounds an ordinary hands-free amount
@@ -218,10 +212,9 @@ window. The timeout claims one terminal transition on the current lease and
 generation, then dispatches the same timed Rewind command used for an explicit
 amount. A late decoder result or another expiry cannot execute a second rewind.
 
-An unclear or invalid spoken answer does not become the default amount. Its
-unclear retry remains in the duration stage; a second unclear result or an
-expired retry announces suspension. A question that never reaches an open amount
-window, including a cue watchdog that cancels before input opens, does not
+An unclear or invalid spoken answer prevents the default amount. A question
+that never reaches an open amount window, including a cue watchdog that
+cancels before input opens, does not
 authorize a default seek. Cancellation, Exit and ownership replacement also
 prevent it. Foreground voice input uses the same command intent and retains its
 session lease during this follow-up; its amount window also lasts up to 15 seconds.
@@ -236,10 +229,10 @@ and ends/saves immediately, without an unused duration question.
 The recording command gate admits a new normal wake only from `WAITING_WAKE`.
 Duplicates during a pending cue or open command/amount window cannot create a
 new generation, replay the cue or extend that window. Addressed Stop and armed
-ending commands still work. Ordinary unrecognized recording-ending words stay
-silent within their existing 15-second window; these recording stages do not use
-the idle command retry/cooldown policy. Continuation answers instead use the
-separate one-retry rule and fixed recording deadline described above.
+ending commands still work. An ordinary four-second timeout plays a descending
+tone, then returns to dictation with a fresh five-second silence allowance.
+Continuation answers use the separate one-retry rule and fixed recording deadline
+described above.
 
 Stop is parsed as its own intent. Idle/foreground playback dispatch maps it to
 Pause; a recording-owned Stop continues through the normal recording end/save
@@ -302,6 +295,13 @@ older pending automatic resume, so that old work cannot undo a new Pause/Back
 command. No unrelated media session is selected solely to satisfy a delayed
 restore.
 
+For hands-free Record, an identified player that was playing before the chime
+remains the target even when microphone setup outlasts the recent-pause grace.
+Both speaker and Bluetooth require the same session and item. A competing player
+or a changed chapter prevents a new link. Automatic Play requires the paused
+original and no competing playback. A successful request ends retries. A phone
+speaker hold additionally requires a confirmed local speaker route.
+
 After an explicit recording-ending Pause, Play, Back or Volume command, automatic restoration
 is superseded before the typed playback handoff. The playback acknowledgement
 uses the captured original target, and Back requests Play only after rewind
@@ -326,7 +326,7 @@ foreign owner, stale recording and playback cases. Hands-free lifecycle checks
 cover suspension, resumption and ending an enabled session while suspended.
 Additional checks cover the finishing-recording to playback transition, rotated
 operation identity and rejection of a stale recording lease after handoff.
-Command-policy checks cover one unclear retry per stage, the absolute 60-second
+Command-policy checks cover the four-second command window, the absolute 60-second
 wake deadline across Back follow-up, and the five-second wake cooldown. Recording
 gate checks cover duplicate wake rejection, one continuation retry, silent blank
 or exhausted replies, and timely Yes/No/Stop after that retry without deadline

@@ -20,6 +20,7 @@ import android.os.SystemClock
 /** Pocket detection remains registered until the listening session ends. */
 internal class HandsFreePocketMonitor(
     context: Context,
+    private val pocketHeadset: HandsFreePocketHeadsetSelection,
     private val onChanged: (HandsFreePocketState) -> Unit
 ) {
     private val context = context.applicationContext
@@ -57,9 +58,12 @@ internal class HandsFreePocketMonitor(
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (!running || owner != generation) return
                 // Read the current display state rather than a delayed intent.
-                val interactive = powerManager.isInteractive
-                apply(policy.screenChanged(interactive, SystemClock.elapsedRealtime()))
-                if (!interactive && intent?.action == Intent.ACTION_SCREEN_OFF) checkScreenOffRoute(owner)
+                // Publishing a pocket transition can synchronously start the first
+                // audio scan and stop the optional signal reader. Save the route first.
+                val selected = if (!powerManager.isInteractive && intent?.action == Intent.ACTION_SCREEN_OFF)
+                    checkScreenOffRoute(owner) else null
+                if (selected != null) bluetoothSelected(selected)
+                else apply(policy.screenChanged(powerManager.isInteractive, SystemClock.elapsedRealtime()))
             }
         }
         screenReceiver = receiver
@@ -82,6 +86,7 @@ internal class HandsFreePocketMonitor(
         }
         if (screenOffOnly) {
             running = true
+            if (!powerManager.isInteractive) checkScreenOffRoute(owner)
             apply(policy.start(
                 enabled = true,
                 sensorsAvailable = false,
@@ -154,14 +159,14 @@ internal class HandsFreePocketMonitor(
         }
         hasNonWakeSensor = !proximity.isWakeUpSensor || !light.isWakeUpSensor
         running = true
-        val interactive = powerManager.isInteractive
+        val selected = if (!powerManager.isInteractive) checkScreenOffRoute(owner) else null
         apply(policy.start(
             enabled = true,
             sensorsAvailable = true,
-            screenInteractive = interactive,
+            screenInteractive = powerManager.isInteractive,
             nowElapsedMs = registeredAtNanos / NANOS_PER_MS
         ))
-        if (!interactive) checkScreenOffRoute(owner)
+        if (selected != null && running && generation == owner) bluetoothSelected(selected)
     }
 
     fun bluetoothSelected(selected: Boolean) = onMain {
@@ -173,35 +178,35 @@ internal class HandsFreePocketMonitor(
 
     // Signal monitoring is optional. Check only the selected output once on
     // screen-off, without enumerating connected devices or requesting a route.
-    private fun checkScreenOffRoute(owner: Long) {
-        if (!running || generation != owner || listener == null) return
-        val audio = context.getSystemService(AudioManager::class.java) ?: return
+    private fun checkScreenOffRoute(owner: Long): Boolean? {
+        if (!running || generation != owner) return null
+        val audio = context.getSystemService(AudioManager::class.java) ?: return null
         val communication = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-            runCatching { audio.communicationDevice?.type }.getOrNull() else null
-        val selected = when {
-            communication == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                communication == AudioDeviceInfo.TYPE_BLE_HEADSET -> true
+            runCatching { audio.communicationDevice }.getOrNull() else null
+        val outputs = when {
+            communication != null && (communication.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                communication.type == AudioDeviceInfo.TYPE_BLE_HEADSET) -> listOf(communication)
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> null
             else -> runCatching {
                 val media = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
-                val outputs = audio.getAudioDevicesForAttributes(media)
-                // Paused playback can report no route. Preserve earlier evidence
-                // in that case, but invalidate it for an explicit phone route.
-                if (outputs.isEmpty() || outputs.any { it.type == AudioDeviceInfo.TYPE_UNKNOWN }) return@runCatching null
-                outputs.all {
-                    when (it.type) {
-                        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                        AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
-                        AudioDeviceInfo.TYPE_BLE_BROADCAST, AudioDeviceInfo.TYPE_HEARING_AID -> true
-                        else -> false
-                    }
-                }
+                audio.getAudioDevicesForAttributes(media)
             }.getOrNull()
         }
-        if (selected != null && running && generation == owner && power?.isInteractive == false) {
-            if (!selected) stopRecheck()
-            apply(policy.bluetoothSelected(selected, false, SystemClock.elapsedRealtime()))
+        val routes = outputs?.map { device ->
+            val bluetooth = when (device.type) {
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                AudioDeviceInfo.TYPE_BLE_BROADCAST, AudioDeviceInfo.TYPE_HEARING_AID -> true
+                else -> false
+            }
+            HandsFreeBluetoothRoutePolicy.Output(
+                bluetooth = bluetooth,
+                address = if (bluetooth) runCatching { device.address }.getOrNull().orEmpty() else "",
+                known = device.type != AudioDeviceInfo.TYPE_UNKNOWN
+            )
         }
+        if (!running || generation != owner || power?.isInteractive != false) return null
+        return pocketHeadset.screenOff(routes, SystemClock.elapsedRealtime())
     }
 
     fun stop() = onMain { stopOnMain() }

@@ -114,22 +114,23 @@ internal class WakeEnhancementWorker(
                 var timing: TimedWakeWords? = null
                 var level: Double? = null
                 WakeEnhancementPass.runWithSource(clip, ::current, filter = options.beamforming) { audio, lag, original ->
-                    timing = null
+                    var matched: MatchedWords? = null
                     val source = if (lag == null) (if (options.beamforming) "Mono spectral" else "Mono") else
                         String.format(Locale.ROOT, "Beam %+.1f samples", lag)
                     // The live detector already received the unchanged stream.
                     // Use a single gain on a copy only when the clip is genuinely soft.
                     val boosted = SoftWakeSignal.boosted(audio)
                     val (address, detail) = try {
-                        match(boosted ?: audio, clip, lag, boosted == null, ::current) { timing = it }
+                        match(boosted ?: audio, clip, lag, boosted == null, ::current) { matched = it }
                     } finally { boosted?.fill(0f) }
+                    timing = matched?.diagnostic
                     val pass = (if (clip.early) " · early" else "") +
                         (if (boosted != null) " · soft speech" else "")
                     reports.add("$source$pass · $detail")
                     accepted = address
                     // A soft-word gain retry must never raise the measured level.
                     // Carry only the result for this direction through the async callback.
-                    if (address != null) level = sourceMeter?.measureOriginal(original, timing)
+                    if (address != null && sourceMeter != null) level = matched?.measure(sourceMeter, original)
                     address != null
                 }
                 if (current() && reports.isNotEmpty()) {
@@ -147,8 +148,16 @@ internal class WakeEnhancementWorker(
         }
     }
 
+    /** Diagnostics reference the full capture. A native match may end earlier,
+     * and interrupted wakes can have fewer anchors than the transcript. */
+    private class MatchedWords(val diagnostic: TimedWakeWords?, val forLevel: TimedWakeWords? = diagnostic,
+                               val from: Int = 0, val endExclusive: Int? = null) {
+        fun measure(meter: SpeakerWakeLevel.Meter, original: FloatArray): Double? =
+            meter.measureOriginal(original, forLevel, from, endExclusive ?: original.size)
+    }
+
     private fun match(audio: FloatArray, clip: WakeEnhancementWindow.Clip, lag: Double?, allowBoost: Boolean,
-                      current: () -> Boolean, onWords: (TimedWakeWords?) -> Unit): Pair<VoiceWakeAddress?, String> {
+                      current: () -> Boolean, onWords: (MatchedWords) -> Unit): Pair<VoiceWakeAddress?, String> {
         val endpoint = clip.endpoint && !clip.early
         val detector = if (clip.early) {
             earlySpotter ?: ChitChatWakePcm(context, options.threshold,
@@ -170,12 +179,15 @@ internal class WakeEnhancementWorker(
             // A native match replaces the stream. Feed 40 ms chunks so an
             // early shortcut or rejected voice cannot discard a later wake.
             val frame = ShortArray(640)
+            var streamStart = 0
             try {
                 for (offset in pcm.indices step frame.size) {
                     if (!current()) return null to "Expired"
                     val count = minOf(frame.size, pcm.size - offset)
                     pcm.copyInto(frame, 0, offset, offset + count)
                     if (!detector.accept(frame, count, realSamples = (audio.size - offset).coerceIn(0, count))) continue
+                    val previousStart = streamStart
+                    streamStart = minOf(audio.size, offset + count)
                     val keyword = detector.lastMatchedKeyword
                     if (keyword != null) detected.add(keyword)
                     if (!VoiceWakeAddress.isWakeKeyword(keyword)) {
@@ -185,8 +197,10 @@ internal class WakeEnhancementWorker(
                     val address = VoiceWakeAddress.fromKeyword(keyword) ?: continue
                     // This stream may have replaced an earlier one on a hit.
                     // Align to the original clip end, excluding flush silence.
-                    val remaining = (audio.size - offset - count).coerceAtLeast(0)
-                    onWords(detector.lastTimedWords?.let { it.copy(samples = it.samples + remaining) })
+                    val remaining = audio.size - streamStart
+                    val timed = detector.lastTimedWords
+                    onWords(MatchedWords(timed?.let { it.copy(samples = it.samples + remaining) },
+                        timed, previousStart, streamStart))
                     val ids = VoiceSignatureLearnedCommands.savedWakeIds(profile, address.wakeKeyword)
                     if (clip.early && !eligibleEarlyWake(clip, keyword, ids, detector.lastMatchedAudio)) {
                         rejected = "No matching saved wake with usable audio"
@@ -233,7 +247,7 @@ internal class WakeEnhancementWorker(
             if (retryOnly == null && !options.requiresEnrolledWake && endpoint && literal != null &&
                 VoiceSignatureLearnedCommands.savedWakeIds(profile, literal.wakeKeyword).isEmpty()) {
                 if (check != null && profile == null) return null to "Phone profile unavailable"
-                onWords(timing)
+                onWords(MatchedWords(timing))
                 return literal to "Whole phrase · ${literal.displayName} · no saved speaker"
             }
             if (!saved || check == null || profile == null) return null to "No exact wake · no saved speaker"
@@ -243,16 +257,14 @@ internal class WakeEnhancementWorker(
             val split = InterruptedWake.recover(clip, audio, words, timing, lag)
                 ?: if (endpoint && options.highSensitivity && (literal == null || literal == VoiceWakeAddress.HEY) &&
                     VoiceSignatureLearnedCommands.savedWakeIds(profile, VoiceWakeAddress.HEY.wakeKeyword).isNotEmpty())
-                    AcousticWakeGap.recover(clip, audio, words, lag)?.let {
-                        InterruptedWake.Candidate(VoiceWakeAddress.HEY, it, "Two voiced regions · quieter gap")
-                    } else null
+                    AcousticWakeGap.recoverCandidate(clip, audio, words, lag) else null
             if (split != null) {
                 try {
                     val name = split.address
                     if (retryOnly != null && name != retryOnly) return null to "Conflicting wake names"
                     val ids = VoiceSignatureLearnedCommands.savedWakeIds(profile, name.wakeKeyword)
                     if (ids.isEmpty() || !current()) return null to "No matching saved wake for interruption"
-                    onWords(timing)
+                    onWords(MatchedWords(timing, split.levelTiming))
                     // Re-run the acoustic grammar from scratch on the two words.
                     // Neither an edit to the transcript nor the delay test can grant a wake.
                     detector.reset()
@@ -272,7 +284,7 @@ internal class WakeEnhancementWorker(
             if (!endpoint) return null to "No isolated wake in overlapping speech"
             val candidate = VoiceSignatureLearnedCommands.fallbackWake(profile, VoiceSignatureTextEngine.LOCAL, words)
                 ?: return null to "Decoded words did not match a saved wake"
-            onWords(timing)
+            onWords(MatchedWords(timing))
             val learned = VoiceWakeAddress.entries.firstOrNull { it.wakeKeyword == candidate.group }
                 ?: return null to "Unknown wake"
             if (!current()) return null to "Expired"

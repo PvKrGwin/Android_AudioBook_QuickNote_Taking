@@ -24,6 +24,16 @@ internal class HandsFreePocketHeadsetSelection {
         lastAt = now
     }
 
+    /** A route snapshot can confirm Bluetooth coverage without identifying a mic.
+     * An empty route during pause must never refresh an earlier selection's age. */
+    fun screenOff(outputs: List<HandsFreeBluetoothRoutePolicy.Output>?, now: Long): Boolean? {
+        if (outputs.isNullOrEmpty()) return null
+        val route = HandsFreeBluetoothRoutePolicy.select(outputs)
+        selected(route.address, now)
+        if (outputs.any { !it.known }) return null
+        return route.route == HandsFreeBluetoothRoutePolicy.Route.BLUETOOTH
+    }
+
     fun recent(now: Long): String? = address?.takeIf {
         now >= lastAt && now - lastAt <= HandsFreeBluetoothHandoffPolicy.MAX_TIMEOUT_MS
     }

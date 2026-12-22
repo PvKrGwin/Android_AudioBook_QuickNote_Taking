@@ -120,6 +120,44 @@ class SpeakerWakeLevelTest {
         }
     }
 
+    @Test fun unrelatedSoundBetweenWakeWordsDoesNotRaiseTheirLevelOrShortenTheGap() {
+        val timing = TimedWakeWords(listOf(
+            WakeWord("hey", 0, 10 * frame),
+            WakeWord("notes", 25 * frame, 35 * frame)
+        ), 35 * frame)
+        for (strong in listOf(10..24, 7..26, 25..29)) {
+            val pcm = samples(35) { if (it in strong) 512 else 64 }
+            // In the second case three loud frames precede the interruption and
+            // two follow. Joining them would invent 100 ms of nearby evidence.
+            gate.live.observe(pcm, pcm.size)
+            assertEquals(strong.first == 25, speaker(gate.live.finish(timing)))
+            assertEquals(strong.first == 25, speaker(gate.live.measureOriginal(pcm.normalized(), timing)))
+        }
+    }
+
+    @Test fun shortTimedMatchesCannotUseLoudPaddingAndTouchingWordsShareAFrame() {
+        val pcm = samples(20) { 512 }.normalized()
+        val partial = TimedWakeWords(listOf(WakeWord("hey", 1, 6 * frame - 1)), pcm.size)
+        assertNull(gate.live.measureOriginal(pcm, partial))
+        val adjacent = TimedWakeWords(listOf(
+            WakeWord("hey", 0, 2 * frame + 1), WakeWord("notes", 2 * frame + 1, 5 * frame)
+        ), pcm.size)
+        assertTrue(speaker(gate.live.measureOriginal(pcm, adjacent)))
+    }
+
+    @Test fun enhancedNativeMatchCannotBorrowAudioFromAnotherStreamOrLaterNarration() {
+        for (level in listOf(64, 512)) {
+            val pcm = samples(120) { if (it in 15..34) level else 2_048 }.normalized()
+            val timed = TimedWakeWords(listOf(WakeWord("notes", 5 * frame, 15 * frame)), 20 * frame)
+            for (timing in listOf(null, TimedWakeWords(emptyList(), 20 * frame), timed)) {
+                val measured = gate.live.measureOriginal(pcm, timing, 15 * frame, 35 * frame)
+                assertEquals(20 * log10(level / 32768.0), checkNotNull(measured), 1e-8)
+                assertEquals(level == 512, speaker(measured))
+            }
+            assertNull(gate.live.measureOriginal(pcm, from = pcm.size, endExclusive = pcm.size))
+        }
+    }
+
     @Test fun missingOrExpiredTimestampsCannotBorrowOldLoudAudio() {
         val stale = TimedWakeWords(listOf(WakeWord("hey", 0, 10 * frame)), 260 * frame)
         for (timing in listOf(null, stale, TimedWakeWords(emptyList(), 10 * frame))) {
