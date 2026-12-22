@@ -2,14 +2,23 @@
 
 ## Review wake detections
 
-Stop listening and open **Home → Hands-free listening → Show wake log**. Logging is off by default. Turn on **Log hands-free wake events**, choose any optional details, then start listening. Only accepted wakes create events. The log does not start another microphone or force an extra transcription.
+Stop listening and open **Home → Hands-free listening → Show wake log**. Logging is off by default. Turn on **Log hands-free wake events**, choose any optional details, then start listening. The app logs accepted wakes automatically and can save misses you mark. It uses the existing microphone and recognition results.
 
 * **Measurements and transcripts** include the wake phrase, outcome, available phone, Scrib and Google results, microphone route, playback, device settings, speech levels, the effective recognition thresholds and personal voice decisions where evaluated. Missing results mean that the engine did not provide a result. The phone snapshot includes the delay between wake and observation. The pre-cue media target identifies what was playing before a temporary pause.
-* **Keep short audio clips** is optional. It can save up to 3.5 seconds of wake audio including surrounding sound and up to three seconds from the most recent complete command attempt. These clips can capture nearby voices or media. During a note the logger accepts measurements and explicitly addressed commands only. It never saves note audio. **Include media titles** is a separate choice.
+* **Keep audio for detected wakes** is optional. It can save up to 3.5 seconds of wake audio including surrounding sound and up to three seconds from the most recent complete command attempt. These clips can capture nearby voices or media. During a note the logger accepts measurements and explicitly addressed commands only. It never saves note audio. **Include media titles** is a separate choice.
 * Each completed turn including a wake without a command asks **Did you mean to wake Rider Notes?** A silent Android notification offers **Yes · TP** and **No · FP**. Dismiss it to review later. Only the six newest questions stay in the notification tray. With notifications disabled or while driving, review the list when parked. Opening the main app can end hands-free as usual. Rating from a notification does not open it.
 * In **Details and review**, label the wake separately from the command. If you said Hey Notes and the app missed Record, choose **TP** and **Missed**. If narration woke the app, choose **FP** and identify the environment. **Unsure** keeps it pending. Add what you actually said or heard. A Back question and its amount stay together. For clips, review audio privately before sharing.
 
 Events stay in private no-backup storage. Turning logging off retains previous reviews. Delete one event from Details or clear all local events. At 500 events, 96 MiB of log data or low free space, export and clear local events before continuing. Only completed events are persisted. A process kill during a turn can lose that turn.
+
+### Mark a missed wake (FN)
+
+1. Enable **Save missed wakes (FN)** before starting hands-free. This separate opt-in keeps the latest five seconds of idle wake microphone audio in memory, even when audio for detected wakes is off. Other voices and media can be audible. Anyone with access to the notification action may be able to save a clip while the phone is locked.
+2. While safely stationary, say a wake phrase. If you hear no acknowledgement, promptly tap **Missed wake** on the active banner or expand the ongoing listening notification and tap the action directly. Tapping the notification body can end listening. Android notification settings control lock-screen availability.
+3. Wait for **Missed wake saved · FN**. This marks one event and consumes the buffer. A recent start, earlier mark, interruption or mic change can shorten the clip. The app rejects stale, very short or duplicate taps. It cannot mark during a note, command, cue, cooldown or suspension. It does not pause media, request a command or ask for a TP/FP rating.
+4. After stopping, choose **Show wake log → Missed (FN) → Details and review**. Play the clip, select the intended phrase and environment, add any observations and save. Leave the phrase unknown if unsure. If the detector responded late or the clip missed your phrase, delete that FN. If the wake succeeded but the command failed, rate the detected wake **TP** and the command **Missed**.
+
+The timestamp and playback sample describe when you marked the event. An observed rejection near the mark can provide a clue. It may belong to another sound. The app preserves the entire clip and only estimates a possible phrase region when a distinct level rise is present. Enrollment comparisons use the selected phrase and recorded microphone. No recognition decision is inferred from silence or from a loud sound.
 
 ### Export and compare
 
@@ -25,7 +34,7 @@ For several exports, run this from the repository with Python 3.9 or later.
 python scripts/analyze_wake_logs.py first.zip second.zip --output report.json
 ```
 
-The report counts each event once, separates wake labels from command mistakes and estimates which reviewed phone-speaker wakes would fall below a stricter threshold. Pending events do not count as false wakes. Accepted wakes cannot measure missed wakes or false alarms per hour. Keep a separate tally of attempts and session length for those measures. No analysis changes the active model or thresholds.
+The report counts each event once, separates wake labels from command mistakes and estimates which reviewed phone-speaker detections would fall below a stricter threshold. Manual FN events stay out of that simulation and out of precision, TP/(TP+FP). Reported recall, TP/(TP+FN), depends on marking every miss and reviewing every detection. Missing reports can make it look too high. Keep a separate tally of attempts and session length for controlled tests. No analysis changes the active model or thresholds.
 
 ## Try it on your phone
 

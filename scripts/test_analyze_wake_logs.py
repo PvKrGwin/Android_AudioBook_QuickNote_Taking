@@ -28,6 +28,14 @@ def event(label="TP", command="CORRECT", level=-42, **updates):
     }, **updates)
 
 
+def miss(intended="", **updates):
+    row = event("FN", "UNKNOWN", outcome="missed_wake", **updates)
+    row["phrase"] = "Missed wake"
+    row["fields"]["wakeEngine"] = "manual_fn"
+    row["review"]["intendedPhrase"] = intended
+    return row
+
+
 class TestAnalysis(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -71,6 +79,61 @@ class TestAnalysis(unittest.TestCase):
         self.assertEqual(result["summary"]["reviewedPrecision"], 0.66667)
         self.assertEqual(result["groups"][0]["TPEvidence"]["commandReviews"], {"WRONG": 1, "MISSED": 1})
         self.assertEqual(result["speakerSimulation"]["excluded"], {"pending": 1})
+
+    def test_manual_miss_counts_once_separate_from_wakes_and_command_errors(self):
+        manual = miss("Hey Notes")
+        manual["review"]["command"] = "MISSED"
+        report = tool.analyze([self.export(event(), event("TP", "MISSED"), event("FP", "NONE"),
+                                           event("PENDING", "UNKNOWN"), manual)])
+        self.assertEqual(len(report["groups"]), 1)
+        for data in (report["summary"], report["groups"][0]):
+            self.assertEqual((data["events"], data["detected"], data["FN"]), (5, 4, 1))
+            self.assertEqual((data["TP"], data["FP"], data["pending"]), (2, 1, 1))
+            self.assertEqual(data["reviewedPrecision"], 0.66667)
+            self.assertEqual(data["reportedRecall"], 0.66667)
+            self.assertEqual(data["commandErrors"], 1)
+            self.assertEqual(sum(data["commandReviews"].values()), 4)
+        self.assertEqual(report["speakerSimulation"]["excluded"], {"manual_miss": 1, "pending": 1})
+        self.assertEqual(report["groups"][0]["FNEvidence"]["commandReviews"], {})
+
+    def test_miss_only_and_no_intended_attempts_have_distinct_denominators(self):
+        reported = tool.analyze([self.export(miss())])
+        self.assertEqual(reported["summary"]["reportedRecall"], 0)
+        self.assertIsNone(reported["summary"]["reviewedPrecision"])
+        self.assertEqual(reported["groups"][0]["phrase"], "unknown")
+        self.assertNotIn("speakerSimulation", reported["groups"][0])
+        self.assertEqual(reported["speakerSimulation"]["byCurrentMinimum"], [])
+        detections = tool.analyze([self.export(event("FP"), event("PENDING"))])
+        self.assertIsNone(detections["summary"]["reportedRecall"])
+        self.assertEqual(detections["summary"]["reviewedPrecision"], 0)
+
+    def test_miss_review_edits_win_without_exposing_private_text_or_mixing_conditions(self):
+        row = miss("Hey Notes")
+        initial = self.export(row, stamp=1)
+        row["review"].update(intendedPhrase="Panda Notes", environment="CAR")
+        edited = self.export(row, stamp=2)
+        other = miss()
+        other["phrase"] = "Rider Notes"
+        other["fields"]["wakeInput"] = "HEADSET"
+        result = tool.analyze([edited, initial, self.export(other, miss("PRIVATE"))])
+        self.assertEqual(result["duplicatesRemoved"], 1)
+        self.assertEqual(result["summary"]["FN"], 3)
+        self.assertEqual({(g["phrase"], g["wakeInput"], g["environment"]) for g in result["groups"]},
+                         {("panda notes", "PHONE", "CAR"), ("rider notes", "HEADSET", "unknown"),
+                          ("unknown", "PHONE", "unknown")})
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_marked_miss_never_enters_threshold_simulation_even_with_numeric_level(self):
+        stale = miss()
+        stale["review"]["label"] = "PENDING"
+        result = tool.analyze([self.export(stale, event("FN", level=-58),
+                                           event("TP", level=-42), event("FP", level=-52))], [-45])
+        self.assertEqual(result["summary"]["pending"], 0)
+        self.assertEqual(result["summary"]["reportedRecall"], 0.33333)
+        self.assertEqual(result["summary"]["reviewedPrecision"], 0.5)
+        self.assertEqual(result["speakerSimulation"]["excluded"], {"manual_miss": 2})
+        self.assertEqual(result["speakerSimulation"]["byCurrentMinimum"][0]["stricterMinimums"],
+                         [{"minimumDbfs": -45, "tpLost": 0, "fpBlocked": 1, "tpKept": 1, "fpKept": 0}])
 
     def test_route_playback_environment_and_personal_modes_stay_separate(self):
         rows = [event(wakeSignal={"noiseFloorDbfs": -58}) for _ in range(7)]

@@ -7,9 +7,12 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.session.MediaController
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.AtomicFile
+import android.widget.Toast
 import com.praveen.ridernotes.media.MediaControlGateway
 import com.praveen.ridernotes.voice.WakeListeningPreferences
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -24,23 +27,31 @@ internal data class WakeLogSettings(
     val enabled: Boolean = false,
     val audio: Boolean = false,
     val titles: Boolean = false,
-    val notifications: Boolean = true
+    val notifications: Boolean = true,
+    val missed: Boolean = false
 ) {
+    val allowMissed get() = enabled && missed
+
+    internal fun json() = JSONObject().put("enabled", enabled)
+        .put("audio", enabled && audio).put("titles", enabled && titles)
+        .put("notifications", notifications).put("missed", allowMissed)
+
     companion object {
         // Consent must never migrate from an Android backup to a different device.
         private fun file(context: Context) = AtomicFile(File(context.noBackupFilesDir, "wake-log-options.json"))
 
-        @Synchronized fun read(context: Context): WakeLogSettings = runCatching {
-            val value = JSONObject(file(context).readFully().toString(Charsets.UTF_8))
+        internal fun parse(value: JSONObject) =
             WakeLogSettings(value.getBoolean("enabled"), value.getBoolean("audio"),
-                value.getBoolean("titles"), value.optBoolean("notifications", true))
+                value.getBoolean("titles"), value.optBoolean("notifications", true),
+                value.optBoolean("missed", false))
+
+        @Synchronized fun read(context: Context): WakeLogSettings = runCatching {
+            parse(JSONObject(file(context).readFully().toString(Charsets.UTF_8)))
         }.getOrDefault(WakeLogSettings())
 
         @Synchronized fun write(context: Context, settings: WakeLogSettings) {
             val file = file(context)
-            val bytes = JSONObject().put("enabled", settings.enabled)
-                .put("audio", settings.enabled && settings.audio).put("titles", settings.enabled && settings.titles)
-                .put("notifications", settings.notifications).toString().toByteArray()
+            val bytes = settings.json().toString().toByteArray()
             val out = file.startWrite()
             try {
                 out.write(bytes)
@@ -192,6 +203,7 @@ internal class WakeLog(
     private val app = context.applicationContext
     private val consent = WakeLogSettings.read(app)
     val enabled = consent.enabled
+    val allowMissed = consent.allowMissed && !inNote
     private val buffer = if (enabled && !inNote) WakeAudioBuffer() else null
     private val baseline by lazy {
         runCatching { WakeReference.snapshot(app) }.getOrNull()
@@ -199,6 +211,22 @@ internal class WakeLog(
 
     fun observe(samples: ShortArray, count: Int) { buffer?.observe(samples, count) }
     fun resetAudio() { buffer?.reset() }
+
+    fun markMissed(report: MissedWakeReport) {
+        if (!allowMissed) {
+            report.samples.fill(0)
+            return
+        }
+        val event = Event("Missed wake", report.markedMs, System.currentTimeMillis(), report.samples, manual = true)
+        event.add("wakeEngine" to "manual_fn", "wakeInput" to report.input,
+            "speakerActive" to report.speakerPlaying, "lastSampleAgeMs" to report.lastSampleAgeMs,
+            "secondaryPendingAtMark" to report.probePending, "contextTime" to "manual_mark")
+        report.rejection?.let {
+            event.add("recentRejection" to it.reason, "rejectedPhrase" to it.phrase,
+                "rejectedLevelDbfs" to it.level, "rejectionAgeMs" to report.markedMs - it.atMs)
+        }
+        event.finish(WakeLogFiles.MISSED)
+    }
 
     fun begin(phrase: String, vararg fields: Pair<String, Any?>, wakeAudio: FloatArray? = null): Event? {
         if (!enabled) return null
@@ -215,7 +243,7 @@ internal class WakeLog(
 
     internal inner class Event(
         private val phrase: String, private val started: Long, private val utc: Long,
-        private val wake: ShortArray?
+        private val wake: ShortArray?, private val manual: Boolean = false
     ) {
         private val trace = WakeTrace(started)
         private val session = HandsFreeSession.state.value
@@ -225,7 +253,10 @@ internal class WakeLog(
         private var phone = JSONObject()
         init {
             // Capture provider state before waiting on a command or doing model analysis.
-            WakeLogQueue.submit { phone = phoneAtWake(app, started) }
+            WakeLogQueue.submit {
+                phone = phoneAtWake(app, started)
+                if (manual) target = MediaControlGateway.voicePlaybackTarget(app)
+            }
         }
 
         @Synchronized fun media(target: MediaControlGateway.VoicePlaybackTarget?) {
@@ -264,17 +295,30 @@ internal class WakeLog(
                     .put("package", note.packageName)
                 if (consent.titles) media.put("title", note.title?.bounded(120))
             }
+            if (manual) media.put("sampledFor", "manual_mark")
             return media
         }
 
         @Synchronized fun finish(outcome: String, command: String? = null) {
             if (!trace.finish(outcome, command, SystemClock.elapsedRealtime())) return
             WakeLogQueue.submit {
-                try { save() } finally { wake?.fill(0); commandSamples?.fill(0); commandSamples = null }
+                try {
+                    save()
+                    if (manual) feedback("Missed wake saved · FN")
+                } catch (e: Exception) {
+                    if (manual) feedback(if (e.message == WakeLogFiles.FULL) WakeLogFiles.FULL
+                        else "Missed wake could not be saved. Check storage.")
+                    throw e
+                } finally { wake?.fill(0); commandSamples?.fill(0); commandSamples = null }
             }
         }
 
+        private fun feedback(message: String) {
+            Handler(Looper.getMainLooper()).post { Toast.makeText(app, message, Toast.LENGTH_SHORT).show() }
+        }
+
         private fun save() {
+            val saveAudio = if (manual) allowMissed else consent.audio && !inNote
             val id = UUID.randomUUID().toString()
             val fields = trace.fields
             val output = when {
@@ -289,11 +333,14 @@ internal class WakeLog(
                 .put("inNote", inNote).put("pocketBluetooth", pocketBluetooth).put("output", output)
                 .put("media", mediaInfo()).put("phone", phone).put("settings", options.asLog())
                 .put("fields", fields).put("transcripts", trace.transcripts).put("outcome", trace.outcome)
-                .put("command", trace.command).put("audioOptIn", consent.audio && !inNote)
+                .put("command", trace.command).put("audioOptIn", saveAudio)
                 .put("referenceAvailable", baseline != null)
             val clip = wake?.takeIf { it.isNotEmpty() }
             val action = commandSamples
-            if (clip != null) row.put("wakeSignal", runCatching { WakeAudioAnalysis.measure(clip) }.getOrNull())
+            if (manual) row.put("clipDurationMs", checkNotNull(clip).size / 16).put("markedAtUtcMs", utc)
+            if (clip != null) row.put("wakeSignal", runCatching {
+                if (manual) MissedWakeSignal.measure(clip) else WakeAudioAnalysis.measure(clip)
+            }.getOrNull())
             else if (inNote) row.put("wakeSignal", JSONObject().put("noiseFloorDbfs", fields.opt("noiseFloorDbfs"))
                 .put("sustainedWakeDbfs", fields.opt("wakeDbfs")))
             val ref = baseline
@@ -302,7 +349,7 @@ internal class WakeLog(
                 signal.put("noiseFloorDbfs", fields.getDouble("preWakeFloorDbfs"))
                     .put("noiseSource", "preWakeFloorDbfs")
             }
-            if (!inNote && ref != null && signal != null) {
+            if (!manual && !inNote && ref != null && signal != null) {
                 row.put("referenceComparison", runCatching {
                     WakeReference.compare(ref, fields.optString("wakeReferencePhrase", ""),
                         fields.optString("wakeInput", ""), signal)
@@ -310,11 +357,11 @@ internal class WakeLog(
             }
             if (action != null) row.put("commandSignal", runCatching { WakeAudioAnalysis.measureCommand(action) }.getOrNull())
             WakeLogQueue.files(app).save(row, baseline,
-                if (consent.audio) clip?.let(WakeAudioAnalysis::wav) else null,
-                if (consent.audio) action?.let(WakeAudioAnalysis::wav) else null)
-            WakeLogQueue.latest.value = WakeEntry(row, WakeReview())
+                if (saveAudio) clip?.let(WakeAudioAnalysis::wav) else null,
+                if (saveAudio && !manual) action?.let(WakeAudioAnalysis::wav) else null)
+            if (!manual) WakeLogQueue.latest.value = WakeEntry(row, WakeReview())
             WakeLogQueue.changed()
-            if (consent.notifications) runCatching { WakeReviewNotice.post(app, id, utc, trace.command) }
+            if (!manual && consent.notifications) runCatching { WakeReviewNotice.post(app, id, utc, trace.command) }
         }
     }
 }

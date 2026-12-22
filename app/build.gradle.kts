@@ -581,7 +581,7 @@ android {
         minSdk = 28
         targetSdk = 37
         versionCode = 5
-        versionName = "0.2.1-milestone17.3-wake-log"
+        versionName = "0.2.1-milestone17.3-missed-wakes"
         ndk {
             abiFilters.addAll(supportedVoiceAbis)
         }

@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.recording
 
+import com.praveen.ridernotes.voice.VoiceWakeAddress
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -10,7 +11,7 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-internal enum class WakeLabel { PENDING, TP, FP }
+internal enum class WakeLabel { PENDING, TP, FP, FN }
 internal enum class WakeEnvironment(val title: String) {
     UNKNOWN("Unspecified"), QUIET("Quiet"), NOISY("Noisy"), CAR("Car / road"),
     NAVIGATION("Navigation"), MEDIA("Media voices"), PEOPLE("Other speakers"), OTHER("Other")
@@ -24,17 +25,20 @@ internal data class WakeReview(
     val label: WakeLabel = WakeLabel.PENDING,
     val environment: WakeEnvironment = WakeEnvironment.UNKNOWN,
     val command: CommandReview = CommandReview.UNKNOWN,
-    val expected: String = ""
+    val expected: String = "",
+    val intendedPhrase: String = ""
 ) {
     fun json() = JSONObject().put("label", label.name).put("environment", environment.name)
         .put("command", command.name).put("expected", expected.trim().take(180))
+        .put("intendedPhrase", intendedPhrase)
 
     companion object {
         fun read(value: JSONObject?) = if (value == null) WakeReview() else WakeReview(
             WakeLabel.valueOf(value.getString("label")),
             WakeEnvironment.valueOf(value.getString("environment")),
             CommandReview.valueOf(value.getString("command")),
-            value.optString("expected", "")
+            value.optString("expected", ""),
+            value.optString("intendedPhrase", "")
         )
     }
 }
@@ -72,11 +76,31 @@ internal class WakeLogFiles(private val root: File) {
     private fun folders(): List<File> = if (!events.exists()) emptyList() else
         checkNotNull(events.listFiles()).filter { it.isDirectory && validId(it.name) }
 
-    fun entries(): List<WakeEntry> = folders().map { folder ->
+    fun entries(): List<WakeEntry> {
+        val profiles = mutableMapOf<String, JSONObject>()
+        return folders().map { folder -> entry(folder, profiles) }.sortedByDescending { it.time }
+    }
+
+    private fun entry(folder: File, profiles: MutableMap<String, JSONObject>): WakeEntry {
         val data = JSONObject(File(folder, "event.json").readText())
         check(data.getString("id") == folder.name)
-        WakeEntry(data, review(folder))
-    }.sortedByDescending { it.time }
+        val review = review(folder)
+        check((review.label == WakeLabel.FN) == (data.optString("outcome") == MISSED))
+        if (review.label == WakeLabel.FN && review.intendedPhrase.isNotEmpty()) {
+            // Resolve the current review against the immutable enrollment at capture.
+            // Never compare a new label using an older label's measurements.
+            data.put("phrase", review.intendedPhrase)
+            val id = data.optString("referenceId", "")
+            val signal = data.optJSONObject("wakeSignal")
+            if (id.isNotEmpty() && signal != null) {
+                val profile = profiles.getOrPut(id) { JSONObject(reference(id).readText()) }
+                val input = data.optJSONObject("fields")?.optString("wakeInput", "").orEmpty()
+                data.put("referenceComparison", WakeReference.compare(profile, review.intendedPhrase, input, signal)
+                    .put("phraseSource", "manual_review").put("regionSource", signal.optString("regionSource", "unknown")))
+            }
+        }
+        return WakeEntry(data, review)
+    }
 
     private fun review(folder: File): WakeReview {
         val file = File(folder, "review.json")
@@ -95,7 +119,12 @@ internal class WakeLogFiles(private val root: File) {
     fun rate(id: String, change: (WakeReview) -> WakeReview): WakeReview? {
         val folder = eventFolder(id)
         if (!File(folder, "event.json").isFile) return null
-        val next = change(review(folder))
+        val previous = review(folder)
+        val next = change(previous)
+        if ((previous.label == WakeLabel.FN) != (next.label == WakeLabel.FN)) return null
+        if (next.label == WakeLabel.FN && next.command != CommandReview.UNKNOWN) return null
+        if (next.intendedPhrase.isNotEmpty() && (next.label != WakeLabel.FN ||
+                VoiceWakeAddress.entries.none { it.displayName == next.intendedPhrase })) return null
         write(File(folder, "review.json"), next.json().toString().toByteArray())
         return next
     }
@@ -106,6 +135,12 @@ internal class WakeLogFiles(private val root: File) {
         val inNote = data.getBoolean("inNote")
         check(!inNote || (wake == null && command == null))
         check((wake == null && command == null) || data.getBoolean("audioOptIn"))
+        val missed = data.optString("outcome") == MISSED
+        check(missed == (data.optJSONObject("fields")?.optString("wakeEngine") == "manual_fn"))
+        val initialReview = if (missed) {
+            check(!inNote && wake != null && wake.isNotEmpty() && command == null && data.isNull("command"))
+            WakeReview(label = WakeLabel.FN).json().toString().toByteArray()
+        } else null
         check(!data.has("referenceId"))
         check(events.isDirectory || events.mkdirs())
         // A killed process may leave a hidden staging directory. Never export it.
@@ -115,7 +150,7 @@ internal class WakeLogFiles(private val root: File) {
         if (ref != null) data.put("referenceId", ref.nameWithoutExtension)
         data.put("wakeClip", wake != null).put("commandClip", command != null)
         val json = data.toString().toByteArray()
-        val size = listOfNotNull(newReference, wake, command, json).sumOf { it.size.toLong() }
+        val size = listOfNotNull(newReference, wake, command, json, initialReview).sumOf { it.size.toLong() }
         check(folders().size < MAX_EVENTS && root.walkTopDown().filter { it.isFile }.sumOf { it.length() } + size <= MAX_BYTES &&
             root.usableSpace > RESERVED_BYTES + size) { FULL }
         val stage = File(events, ".pending-" + folder.name)
@@ -123,6 +158,7 @@ internal class WakeLogFiles(private val root: File) {
         try {
             if (newReference != null) write(checkNotNull(ref), newReference)
             File(stage, "event.json").writeBytes(json)
+            if (initialReview != null) File(stage, "review.json").writeBytes(initialReview)
             if (wake != null) File(stage, "wake.wav").writeBytes(wake)
             if (command != null) File(stage, "command.wav").writeBytes(command)
             check(stage.renameTo(folder))
@@ -163,7 +199,8 @@ internal class WakeLogFiles(private val root: File) {
                 val item = JSONObject(event.data.toString()).put("review", event.review.json())
                 for (part in listOf("wake", "command")) {
                     val key = part + "Clip"
-                    val present = includeClips && item.optBoolean(key) && !item.getBoolean("inNote") && item.getBoolean("audioOptIn")
+                    val present = includeClips && item.optBoolean(key) && !item.getBoolean("inNote") &&
+                        item.getBoolean("audioOptIn") && (part == "wake" || event.review.label != WakeLabel.FN)
                     item.put(key, present)
                     if (present) put(path + part + ".wav") {
                         File(eventFolder(event.id), part + ".wav").inputStream().use { it.copyTo(zip) }
@@ -180,6 +217,7 @@ internal class WakeLogFiles(private val root: File) {
             }
             json("manifest.json", JSONObject().put("schema", SCHEMA).put("exportedUtcMs", System.currentTimeMillis())
                 .put("eventCount", all.size).put("clipsRequested", includeClips).put("referenceIds", JSONArray(ids))
+                .put("fnCount", all.count { it.review.label == WakeLabel.FN })
                 .put("events", index))
             json("comparison.json", compare(all))
             put("README.txt") { zip.write(GUIDE.toByteArray()) }
@@ -189,6 +227,7 @@ internal class WakeLogFiles(private val root: File) {
 
     companion object {
         const val SCHEMA = "rider-wake-log/1"
+        const val MISSED = "missed_wake"
         const val MAX_EVENTS = 500
         const val MAX_BYTES = 96L * 1024 * 1024
         const val RESERVED_BYTES = 64L * 1024 * 1024
@@ -199,6 +238,9 @@ internal class WakeLogFiles(private val root: File) {
 Private. Share only after reviewing transcripts, media details and any optional WAVs.
 manifest.json lists each event and relative path. One id identifies one wake, including any Back follow-up.
 review.label is the user's rating of the wake itself. TP = intentional, FP = unintended, PENDING = unreviewed.
+FN = manually reported missed wake. timeUtcMs and playback refer to the mark. The phrase time is unknown.
+review.intendedPhrase is the user's selection. A blank means unknown. A level rise is only an estimate.
+An FN wake.wav contains up to 5 seconds of idle mic audio ending near the mark. It may include other voices.
 review.command rates the resulting action separately. A timeout does not imply a false wake.
 timeUtcMs is Unix time in milliseconds. Transcript times are relative to acceptance. Missing values are unknown.
 Only engines that actually ran can report results. Diagnostics never start an extra recognizer.
@@ -208,7 +250,8 @@ background segment where available. Overlapping speech, gain and playback can bi
 Optional WAVs are mono 16 kHz PCM. A wake clip can include preceding sounds. No note recordings are included.
 comparison.json groups detections by route, playback, environment, personal mode, phrase and reference.
 Compare reviewed labels under similar conditions. Unreviewed events are excluded from precision.
-These detections alone cannot measure missed wakes or false alarms per hour. No setting is auto-tuned.
+reportedRecall is TP/(TP+FN). Incomplete manual reports and pending reviews can bias it.
+Elapsed listening time is needed to measure false alarms per hour. No setting is auto-tuned.
 """
         fun compare(all: List<WakeEntry>): JSONObject {
             val groups = all.groupBy {
@@ -221,15 +264,18 @@ These detections alone cannot measure missed wakes or false alarms per hour. No 
             for ((key, group) in groups) {
                 val tp = group.count { it.review.label == WakeLabel.TP }
                 val fp = group.count { it.review.label == WakeLabel.FP }
+                val fn = group.count { it.review.label == WakeLabel.FN }
                 val stats = JSONObject().put("output", key[0]).put("media", key[1]).put("environment", key[2])
                     .put("phrase", key[3]).put("personalVoice", key[4]).put("referenceId", key[5])
                     .put("inNote", key[6].toBoolean()).put("wakeInput", key[7])
-                    .put("tp", tp).put("fp", fp).put("pending", group.size - tp - fp)
+                    .put("tp", tp).put("fp", fp).put("fn", fn).put("pending", group.size - tp - fp - fn)
                     .put("reviewedPrecision", if (tp + fp == 0) JSONObject.NULL else tp.toDouble() / (tp + fp))
-                for (label in listOf(WakeLabel.TP, WakeLabel.FP)) {
+                    .put("reportedRecall", if (tp + fn == 0) JSONObject.NULL else tp.toDouble() / (tp + fn))
+                for (label in listOf(WakeLabel.TP, WakeLabel.FP, WakeLabel.FN)) {
                     val rows = group.filter { it.review.label == label }
                     val details = JSONObject().put("outcomes", JSONObject(rows.groupingBy { it.outcome }.eachCount()))
-                        .put("commandReview", JSONObject(rows.groupingBy { it.review.command.name }.eachCount()))
+                    if (label != WakeLabel.FN)
+                        details.put("commandReview", JSONObject(rows.groupingBy { it.review.command.name }.eachCount()))
                     for (field in listOf("noiseFloorDbfs", "signalDbfs", "snrEstimateDb", "rmsDbfs")) {
                         val values = rows.mapNotNull { it.data.optJSONObject("wakeSignal")?.optDouble(field)?.takeIf(Double::isFinite) }.sorted()
                         if (values.isNotEmpty()) details.put(field, JSONObject().put("n", values.size)

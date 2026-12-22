@@ -7,6 +7,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -352,6 +353,7 @@ class VoiceRecordingService : Service() {
             }
             ACTION_ARM_HANDS_FREE -> startHandsFreeListening(
                 intent.getLongExtra(EXTRA_HANDS_FREE_STARTED_AT, 0L))
+            ACTION_MISSED_WAKE -> markMissedWake(intent)
             ACTION_END_HANDS_FREE -> {
                 val expectedStartedAt = intent.getLongExtra(EXTRA_HANDS_FREE_STARTED_AT, 0L)
                 val reason = HandsFreeEndReason.entries.firstOrNull {
@@ -1034,6 +1036,30 @@ class VoiceRecordingService : Service() {
         return false
     }
 
+    private fun markMissedWake(intent: Intent) {
+        val expected = intent.getLongExtra(EXTRA_HANDS_FREE_STARTED_AT, 0L)
+        val capture = handsFreeCapture
+        val token = capture?.missedWakeToken
+        val current = HandsFreeSession.state.value
+        val eligible = token != null && token == intent.data?.fragment && token == current.missedWakeToken &&
+            HandsFreeSessionLifetime.matches(expected, handsFreeStartedAt) &&
+            HandsFreeSessionLifetime.canListen(expected, current.startedAtElapsedMs, SystemClock.elapsedRealtime()) &&
+            !serviceDestroyed && !handsFreeSuspendedForOwner && !handsFreeEnableCue.pending(expected) &&
+            shouldResumeHandsFreeListening(
+                sessionActive = current.isActive,
+                currentLease = ControlOwnership.snapshot.lease,
+                recordingFlowActive = recordingLease != null || recordingFlowRequestedAtElapsedMs != 0L ||
+                    RecordingController.isRecordingOrStarting || RecordingController.isFinishingRecording,
+                captureClosing = afterHandsFreeCaptureClosed != null,
+                environmentSuspended = handsFreeGuardReasons.isNotEmpty() || handsFreeEnvironmentSuspended ||
+                    handsFreePocketListening.state.waiting
+            )
+        if (eligible && capture?.markMissedWake() == true) return
+        Toast.makeText(this, "No new wake audio available. Mark a miss while listening.", Toast.LENGTH_SHORT).show()
+        if (handsFreeStartedAt == 0L && afterHandsFreeCaptureClosed == null && !handsFreeEndChimePlaying &&
+            recordingLease == null && !RecordingController.isFinishingRecording) stopIdleHandsFreeService()
+    }
+
     private fun openHandsFreeCapture() {
         if (!hasLiveHandsFreeSession() || handsFreeCapture != null || !shouldResumeHandsFreeListening(
                 sessionActive = handsFreeStartedAt != 0L,
@@ -1090,6 +1116,7 @@ class VoiceRecordingService : Service() {
             onReady = {
                 if (handsFreeCapture === capture && handsFreeStartedAt != 0L) {
                     handsFreeEnableCue.microphoneReady()
+                    HandsFreeSession.setMissedWakeToken(capture.missedWakeToken)
                     if (capture.preferBluetoothWake && isPocketBluetoothListening() && afterHandsFreeCaptureClosed == null) {
                         pocketBluetoothReady = true
                         clearPocketBluetoothHandoff()
@@ -1135,6 +1162,7 @@ class VoiceRecordingService : Service() {
             },
             onClosed = {
                 if (handsFreeCapture === capture) {
+                    HandsFreeSession.setMissedWakeToken(null)
                     handsFreeCapture = null
                     handler.removeCallbacks(handsFreeHandoffTimeout)
                     val continuation = afterHandsFreeCaptureClosed
@@ -3129,6 +3157,16 @@ class VoiceRecordingService : Service() {
                     )
                 }
                 if (listeningStartedAt != 0L) {
+                    // This action targets the live reader. Opening the main activity
+                    // would end listening and discard its RAM-only history.
+                    val token = handsFreeCapture?.missedWakeToken
+                    if (token != null && recordingLease == null && !handsFreeEnvironmentSuspended &&
+                        afterHandsFreeCaptureClosed == null) {
+                        addAction(android.R.drawable.ic_menu_save, "Missed wake",
+                            PendingIntent.getService(this@VoiceRecordingService, 2005,
+                                missedWakeIntent(this@VoiceRecordingService, listeningStartedAt, token),
+                                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                    }
                     addAction(
                         android.R.drawable.ic_media_pause,
                         "End listening",
@@ -3223,6 +3261,13 @@ class VoiceRecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        private const val ACTION_MISSED_WAKE = "com.praveen.ridernotes.action.MISSED_WAKE"
+        internal fun missedWakeIntent(context: Context, startedAt: Long, token: String) =
+            Intent(context, VoiceRecordingService::class.java)
+                .setAction(ACTION_MISSED_WAKE)
+                .setData(Uri.fromParts("ridernotes", "missed-wake", token))
+                .putExtra(EXTRA_HANDS_FREE_STARTED_AT, startedAt)
+
         const val ACTION_START = "com.praveen.ridernotes.action.START_RECORDING"
         internal const val ACTION_ARM_HANDS_FREE = "com.praveen.ridernotes.action.ARM_HANDS_FREE"
         internal const val ACTION_END_HANDS_FREE = "com.praveen.ridernotes.action.END_HANDS_FREE"

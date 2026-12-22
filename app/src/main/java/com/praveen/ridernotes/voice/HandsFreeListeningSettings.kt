@@ -53,6 +53,7 @@ import com.praveen.ridernotes.appearance.adaptiveStatusColor
 import com.praveen.ridernotes.recording.HandsFreeBluetoothSignalPolicy
 import com.praveen.ridernotes.recording.HandsFreeControllerSignalPolicy
 import com.praveen.ridernotes.recording.HandsFreePocketPolicy
+import com.praveen.ridernotes.recording.VoiceRecordingService
 import com.praveen.ridernotes.recording.HandsFreeSession
 import com.praveen.ridernotes.recording.HandsFreeSuspensionReason
 import com.praveen.ridernotes.recording.ControlOwner
@@ -406,6 +407,7 @@ private fun HeadsetSignalDiagnosticPanel(
 @Composable
 internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -> Unit) {
     if (!state.isActive) return
+    val context = LocalContext.current
 
     // A new session starts compact; message and diagnostic updates never reopen it.
     var showCommands by rememberSaveable(state.startedAtElapsedMs) { mutableStateOf(false) }
@@ -449,6 +451,18 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                state.missedWakeToken?.let { token ->
+                    TactileTextButton(
+                        enabled = !state.suspendedForEnvironment && !state.suspendedForOwner && state.controlOwner == null,
+                        onClick = {
+                            val intent = VoiceRecordingService.missedWakeIntent(context, state.startedAtElapsedMs, token)
+                            if (runCatching { context.startService(intent) }.getOrNull() == null)
+                                android.widget.Toast.makeText(context, "Could not mark missed wake.", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
+                        playTapSound = false
+                    ) { Text("Missed wake") }
+                }
                 TactileTextButton(
                     onClick = onEnd,
                     colors = ButtonDefaults.textButtonColors(contentColor = contentColor),

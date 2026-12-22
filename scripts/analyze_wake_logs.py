@@ -67,8 +67,13 @@ def read_export(path):
             if row["schema"] != SCHEMA or row["id"] != uid:
                 raise ValueError("Inconsistent event")
             label = row["review"]["label"]
-            if label not in ("TP", "FP", "PENDING"):
+            if label not in ("TP", "FP", "FN", "PENDING"):
                 raise ValueError("Unknown wake review")
+            # A report of a missed wake is not a detection, even if a stale
+            # review snapshot still says pending. Keep the original label's
+            # priority so such a snapshot cannot erase a later user review.
+            if row.get("outcome") == "missed_wake" or row["fields"].get("wakeEngine") == "manual_fn":
+                row["review"]["label"] = "FN"
             ref = row.get("referenceId")
             if ref is not None and (not re.fullmatch("[0-9a-f]{24}", ref)
                                     or ref not in manifest["referenceIds"]
@@ -118,7 +123,12 @@ def measurement(row):
     else:
         mode = "off" if mode is False else "unknown"
     inline = fields.get("wakeEngine") == "inline_back" or fields.get("commandStage") == "inline_back"
-    name = "inline Back" if inline else phrase(fields.get("wakeReferencePhrase") or row["phrase"])
+    if review["label"] == "FN":
+        name = phrase(review.get("intendedPhrase") or row["phrase"])
+        if name == "other":
+            name = "unknown"
+    else:
+        name = "inline Back" if inline else phrase(fields.get("wakeReferencePhrase") or row["phrase"])
     ref = row.get("referenceId")
     comparison = row.get("referenceComparison") or {}
     # Use the app's comparison against the enrolled phrase on the actual input.
@@ -143,6 +153,8 @@ def measurement(row):
 
 def simulation_input(row, inline):
     fields, settings = row["fields"], row["settings"]
+    if row["review"]["label"] == "FN":
+        return "manual_miss"
     if row["review"]["label"] == "PENDING":
         return "pending"
     if row["inNote"] is not False or inline or fields.get("wakeEngine") not in ENGINES:
@@ -175,10 +187,13 @@ def medians(rows, field):
 def totals(rows):
     counts = Counter(r["label"] for r in rows)
     reviewed = counts["TP"] + counts["FP"]
-    commands = Counter(r["command"] for r in rows)
+    intended = counts["TP"] + counts["FN"]
+    commands = Counter(r["command"] for r in rows if r["label"] != "FN")
     return {
-        "events": len(rows), "TP": counts["TP"], "FP": counts["FP"], "pending": counts["PENDING"],
+        "events": len(rows), "detected": reviewed + counts["PENDING"], "FN": counts["FN"],
+        "TP": counts["TP"], "FP": counts["FP"], "pending": counts["PENDING"],
         "reviewedPrecision": round(counts["TP"] / reviewed, 5) if reviewed else None,
+        "reportedRecall": round(counts["TP"] / intended, 5) if intended else None,
         "commandReviews": {key: commands[key] for key in COMMANDS},
         "commandErrors": sum(commands[k] for k in ("WRONG", "MISSED", "UNINTENDED")),
     }
@@ -228,10 +243,10 @@ def analyze(paths, thresholds=DEFAULTS):
         group = dict(zip(("output", "wakeInput", "playback", "environment", "personalMode", "phrase"), key))
         group["enrollment"] = references.setdefault(key[-1], len(references) + 1) if key[-1] else None
         group.update(totals(events))
-        for label in ("TP", "FP"):
+        for label in ("TP", "FP", "FN"):
             subset = [r for r in events if r["label"] == label]
             group[label + "Evidence"] = {
-                "commandReviews": dict(Counter(r["command"] for r in subset)),
+                "commandReviews": dict(Counter(r["command"] for r in subset)) if label != "FN" else {},
                 "measurements": medians(subset, "metrics"),
                 "vsEnrollment": medians(subset, "reference"),
                 "limitations": dict(Counter(v for r in subset for v in r["limits"])),
@@ -247,11 +262,13 @@ def analyze(paths, thresholds=DEFAULTS):
         "groups": groups,
         "interpretation": [
             "The latest reviewed copy of each event wins by export time. Ties use the last input. Pending copies never erase a review.",
-            "Precision uses only reviewed wakes. Command errors count WRONG, MISSED and UNINTENDED ratings separately from wake decisions.",
+            "Detected includes TP, FP and pending. FN counts manually reported missed wakes only. Reviewed precision is TP/(TP+FP).",
+            "Reported recall is TP/(TP+FN) when that denominator is positive. Self-report may be incomplete, especially in older exports. Zero reported misses does not establish perfect recall.",
+            "Command errors count WRONG, MISSED and UNINTENDED ratings on detections. Missed commands are separate from missed wakes.",
             "Manual environments take precedence over descriptive noise bins. Playback and speech can raise the measured floor.",
             "Enrollment numbers identify distinct snapshots in this report only. Deltas are event minus saved reference. Spectrum overlap is similarity.",
             "The simulation rejects observed wakeDbfs below each stricter minimum. A null current minimum means filtering was off.",
-            "Only accepted, reviewed detections are observable. Selection bias prevents recall, missed-wake, false-alarms-per-hour or looser-gate estimates.",
+            "The simulation includes only eligible reviewed detections. Manual misses are excluded. Selection bias prevents estimating true recall, false alarms per hour or looser gates.",
             "Inspect counts and verify on new sessions before tuning. No setting is changed.",
         ],
     }

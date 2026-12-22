@@ -29,7 +29,8 @@ internal object HandsFreeSession {
         val suspendedForEnvironment: Boolean = false,
         val suspensionReasons: Set<HandsFreeSuspensionReason> = emptySet(),
         val availabilityDetails: String? = null,
-        val lastAvailabilityDetails: String? = null
+        val lastAvailabilityDetails: String? = null,
+        val missedWakeToken: String? = null
     ) {
         val isActive: Boolean get() = startedAtElapsedMs != 0L
         val reminderAtElapsedMs: Long get() = if (isActive) startedAtElapsedMs + REMINDER_INTERVAL_MS else 0L
@@ -42,6 +43,7 @@ internal object HandsFreeSession {
 
         fun ended(message: String?): State = copy(
             startedAtElapsedMs = 0L,
+            missedWakeToken = null,
             message = message,
             controlOwner = null,
             controlPhase = null,
@@ -128,6 +130,12 @@ internal object HandsFreeSession {
         if (launched == null && !invalidateImmediately) {
             updateMessage("Couldn't end hands-free listening. Tap End listening again.")
         }
+    }
+
+    @MainThread
+    fun setMissedWakeToken(token: String?) {
+        val session = state.value
+        if (session.isActive) current.value = session.copy(missedWakeToken = token)
     }
 
     @MainThread

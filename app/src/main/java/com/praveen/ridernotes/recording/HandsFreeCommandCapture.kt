@@ -28,7 +28,7 @@ import com.praveen.ridernotes.voice.LockScreenVoiceCommandDetector
 import com.praveen.ridernotes.voice.ScribCommandProbe
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Waits for a command. Optional review logging is scoped to an accepted turn. */
+/** Waits for a command. Manually marked misses use a separate idle-only history. */
 internal class HandsFreeCommandCapture(
     context: Context,
     private val onResult: (LockScreenVoiceCommandDetector.Result, ControlLease) -> Unit,
@@ -62,6 +62,8 @@ internal class HandsFreeCommandCapture(
     private var sessionPeak = 0
     private val wakeOptions = WakeListeningPreferences.read(context)
     private val wakeLog = WakeLog(appContext, wakeOptions, inNote = false, pocketBluetooth = preferBluetoothWake)
+    private val missed = if (wakeLog.allowMissed) MissedWakeHistory() else null
+    val missedWakeToken = missed?.let { java.util.UUID.randomUUID().toString() }
     private val wakeHistory = if (wakeLog.enabled) RecordingWakeLevels() else null
     private val speakerWakeLevel = SpeakerWakeLevel.create(wakeOptions, preferBluetoothWake,
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU)
@@ -279,6 +281,40 @@ internal class HandsFreeCommandCapture(
         event.transcript(hit.engine, hit.words, hit.check)
     }
 
+    /** Called under windowLock. Only actual wake-listening PCM is eligible.
+     * The mic clears its live route even on an empty read, so use the route
+     * recorded with the last nonempty read and check the route revision here. */
+    private fun missedScope(now: Long): MissedWakeHistory.Scope? {
+        if (closed.get() || paused.get() || resetRequested.get() || commandUntil != 0L ||
+            windowLease != null || directBackWindow || awaitingRewindDuration ||
+            !commandTurn.canWake(now)) return null
+        val owner = ControlOwnership.snapshot
+        if (owner.lease != null) return null
+        return MissedWakeHistory.Scope(windowGeneration, microphoneRouteRevision, owner.revision)
+    }
+
+    fun markMissedWake(): Boolean {
+        val history = missed ?: return false
+        val report = synchronized(windowLock) {
+            if (wakeQueued.get()) return false
+            val now = SystemClock.elapsedRealtime()
+            history.take(missedScope(now), now, wakeProbePending.get())
+        } ?: return false
+        wakeLog.markMissed(report)
+        return true
+    }
+
+    private fun rejectedWake(generation: Long, epoch: Long?, phrase: String, level: Double?, reason: String,
+                             capturedAt: Long? = null) {
+        val history = missed ?: return
+        synchronized(windowLock) {
+            val now = SystemClock.elapsedRealtime()
+            val scope = missedScope(now) ?: return
+            if (generation == scope.window && (epoch == null || scope.route == epoch))
+                history.rejected(scope, MissedWakeRejection(capturedAt ?: now, phrase, level, reason))
+        }
+    }
+
     private fun beginWindow(directBack: Boolean, after: Long, until: Long, hit: WakeHit?): Long? =
         synchronized(windowLock) {
             val now = SystemClock.elapsedRealtime()
@@ -290,6 +326,7 @@ internal class HandsFreeCommandCapture(
                 ControlOwnership.release(lease)
                 return@synchronized null
             }
+            missed?.reset()
             windowGeneration++
             windowLease = lease
             speakerTurnLease = null
@@ -613,6 +650,7 @@ internal class HandsFreeCommandCapture(
                 if (speakerWakeLevel != null && !speakerWakeLevel.accepts(level, phoneInput,
                         phoneInput && wakeRoute.selectedSpeaker(requirePlayback = false))) {
                     wakeCandidateWords = "Below wake minimum or level unavailable · $phrase"
+                    rejectedWake(idleGeneration, expectedEpoch, phrase, level, speakerWakeLevel.detail, capturedAt)
                     onDiagnostics(commandDiagnostics())
                     return@post
                 }
@@ -754,6 +792,7 @@ internal class HandsFreeCommandCapture(
         if (ids.isEmpty()) {
             if (wakeOptions.requiresEnrolledWake) {
                 personalVoiceStatus = "Saved wakes only · enroll ${address.displayName} on the current microphone"
+                rejectedWake(generation, epoch, address.displayName, level, personalVoiceStatus)
                 return false
             }
             personalVoiceStatus = "Native keyword matched · default vocabulary, no enrollment for this microphone"
@@ -766,6 +805,8 @@ internal class HandsFreeCommandCapture(
         val evidence = verifier.evidence(route, audio)
         personalVoiceStatus = verifier.verifyWake(evidence, address.wakeKeyword, phrase, ids, audio,
             requireSpectrum = false)
+        if (!evidence.decisionAccepted)
+            rejectedWake(generation, epoch, address.displayName, level, personalVoiceStatus)
         postIfOpen { onDiagnostics(commandDiagnostics()) }
         if (evidence.decisionAccepted && idleCandidateCurrent(epoch, generation)) wake(address.displayName, level, generation, epoch,
             engine = if (completeUtterance) "wake_native_retry" else "wake_native",
@@ -1343,6 +1384,7 @@ internal class HandsFreeCommandCapture(
             microphoneLabel = label
             resetRequested.set(true)
             val interrupted = synchronized(windowLock) {
+                missed?.reset()
                 // Acquiring the command mic is intentional and happens before
                 // the cue. Do not spend or invalidate its answer window here.
                 if (commandUntil != 0L && !directBackWindow && commandAfter == Long.MAX_VALUE) null
@@ -1380,6 +1422,7 @@ internal class HandsFreeCommandCapture(
         },
         onFailure = { message -> postIfOpen { onFailure(message) } },
         onClosed = {
+            synchronized(windowLock) { missed?.reset() }
             wakeLog.resetAudio()
             wakeHistory?.reset()
             main.post { endWindow() }
@@ -1405,7 +1448,10 @@ internal class HandsFreeCommandCapture(
     fun pauseForAnnouncement(): Boolean {
         val changed = paused.compareAndSet(false, true)
         if (changed) {
-            val generation = synchronized(windowLock) { ++windowGeneration }
+            val generation = synchronized(windowLock) {
+                missed?.reset()
+                ++windowGeneration
+            }
             // Service callers are already on main. For an off-main caller, bind
             // cleanup to this generation so it cannot erase a newly resumed wake.
             if (Looper.myLooper() == Looper.getMainLooper()) endWindow(expectedGeneration = generation)
@@ -1420,6 +1466,7 @@ internal class HandsFreeCommandCapture(
             return@synchronized false
         }
         paused.set(true)
+        missed?.reset()
         windowGeneration++
         audioPreparationGeneration++
         main.post {
@@ -1437,6 +1484,7 @@ internal class HandsFreeCommandCapture(
             if (paused.get() && Looper.myLooper() == Looper.getMainLooper()) endWindow()
             cancelTurnExpiry()
             awaitingRewindDuration = false
+            missed?.reset()
             resetRequested.set(true)
             paused.set(true)
             ++audioPreparationGeneration
@@ -1588,6 +1636,7 @@ internal class HandsFreeCommandCapture(
 
     fun close() {
         if (closed.compareAndSet(false, true)) {
+            synchronized(windowLock) { missed?.reset() }
             finishLog(null, "cancelled")
             commandTurn.current()?.let { commandTurn.cancel(it.lease) }
             cancelTurnExpiry()
@@ -1608,6 +1657,7 @@ internal class HandsFreeCommandCapture(
         if (closed.get() || paused.get()) return
         val active = detector ?: return
         if (resetRequested.getAndSet(false)) {
+            synchronized(windowLock) { missed?.reset() }
             sourceMonitor?.reset(sourceStream)
             sourceStream = Any()
             active.reset()
@@ -1659,6 +1709,12 @@ internal class HandsFreeCommandCapture(
             commandUntil != 0L -> captureCommand(samples, count)
             else -> {
                 val now = SystemClock.elapsedRealtime()
+                missed?.let { history ->
+                    synchronized(windowLock) {
+                        history.observe(missedScope(now), samples, count, now,
+                            microphone.signatureRoute?.name ?: "OTHER", microphone.selectedSpeakerPlaying)
+                    }
+                }
                 if (commandTurn.canWake(now) && !wakeQueued.get()) {
                     // Read the actual microphone before any keyword, enrollment or speech
                     // model work. The previous speech hint may speed up a dip but is optional.
