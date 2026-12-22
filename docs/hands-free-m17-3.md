@@ -18,6 +18,8 @@ Events stay in private no-backup storage. Turning logging off retains previous r
 3. Wait for **Missed wake saved · FN**. This marks one event and consumes the buffer. A recent start, earlier mark, interruption or mic change can shorten the clip. The app rejects stale, very short or duplicate taps. It cannot mark during a note, command, cue, cooldown or suspension. It does not pause media, request a command or ask for a TP/FP rating.
 4. After stopping, open **Show wake log → Filter events**, select **FN**, apply the filter and open **Details and review**. Play the clip, select the intended phrase and environment, add any observations and save. Leave the phrase unknown if unsure. If the detector responded late or the clip missed your phrase, delete that FN. If the wake succeeded but the command failed, rate the detected wake **TP** and the command **Missed**.
 
+Use **Missed wake phrase (FN)** at the top of the review to select **Hey Notes**, **Rider Notes**, **Panda Notes** or **Tik-Tik Notes**. Save to display the phrase in the event title and include it in the export. Choose **Clear phrase** and save to remove the title while keeping the FN and its distance.
+
 The timestamp and playback sample describe when you marked the event. An observed rejection near the mark can provide a clue. It may belong to another sound. The app preserves the entire clip and only estimates a possible phrase region when a distinct level rise is present. Enrollment comparisons use the selected phrase and recorded microphone. No recognition decision is inferred from silence or from a loud sound.
 
 ### Add an approximate distance

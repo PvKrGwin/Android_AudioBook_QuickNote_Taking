@@ -87,6 +87,19 @@ class WakeDistanceTest {
         assertEquals(WakeDistance.UNKNOWN, WakeLogFiles(root).lastDistance())
     }
 
+    @Test fun changingOrClearingAMissedWakeTitleKeepsItsDistance() {
+        val id = save(missed = true)
+        logs.rate(id, rememberDistance = true) { it.copy(distance = WakeDistance.CM_20_49) }
+        for (phrase in listOf("Hey Notes", "Rider Notes", "Panda Notes", "Tik-Tik Notes", "")) {
+            logs.rate(id) { it.copy(intendedPhrase = phrase) }
+            val saved = WakeLogFiles(root).entries().single()
+            assertEquals(phrase.ifBlank { "Missed wake" }, saved.phrase)
+            assertEquals(phrase, saved.review.intendedPhrase)
+            assertEquals(WakeDistance.CM_20_49, saved.review.distance)
+            assertEquals(WakeLabel.FN, saved.review.label)
+        }
+    }
+
     @Test fun metadataOnlyExportIndexesEachEventsOwnRangeIncludingMissesAndUnknowns() {
         val tp = save()
         val fn = save(missed = true)
@@ -117,6 +130,10 @@ class WakeDistanceTest {
             assertEquals(row.getString("id"), event.getString("id"))
             val range = row.getString("distanceRangeCm")
             assertEquals(range, event.getJSONObject("review").getString("distanceRangeCm"))
+            if (row.getString("id") == fn) {
+                assertEquals("Hey Notes", row.getString("phrase"))
+                assertEquals("Hey Notes", event.getJSONObject("review").getString("intendedPhrase"))
+            }
             row.getString("id") to range
         }
         assertEquals(expected, indexed)

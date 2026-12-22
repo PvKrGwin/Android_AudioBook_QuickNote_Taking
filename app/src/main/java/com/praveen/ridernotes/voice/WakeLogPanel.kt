@@ -76,7 +76,7 @@ private fun WakeEntry.caption(): String {
 
 private fun WakeEntry.heading(): String {
     if (review.label == WakeLabel.FN) {
-        return if (phrase == "Missed wake") phrase else "Missed wake · $phrase"
+        return "Missed wake (FN)" + review.intendedPhrase.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
     }
     return phrase + " · " + command.ifBlank { outcome.replace('_', ' ') }
 }
@@ -367,27 +367,38 @@ private fun WakeEventBrowser(entries: List<WakeEntry>, loadedRevision: Long, loa
     }
 }
 
+private val missedWakeTitles = listOf(
+    VoiceWakeAddress.HEY, VoiceWakeAddress.RIDER, VoiceWakeAddress.PANDA, VoiceWakeAddress.TIK_TIK
+).map { it.displayName }
+
 @Composable
-private fun DistancePicker(value: WakeDistance, last: WakeDistance, select: (WakeDistance) -> Unit) {
+private fun <T> ReviewDropdown(
+    value: T, options: List<T>, title: (T) -> String, select: (T) -> Unit
+) {
     var open by remember { mutableStateOf(false) }
-    Text("Distance to phone (optional)", fontWeight = FontWeight.SemiBold)
-    Small("About how far was your mouth from the phone at the time? Estimate in cm.")
     Box {
         OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
-            Text(value.title + "  ▾")
+            Text(title(value) + "  ▾")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            for (range in WakeDistance.entries) {
+            for (option in options) {
                 DropdownMenuItem(
-                    text = { Text((if (range == value) "✓ " else "") + range.title) },
+                    text = { Text((if (option == value) "✓ " else "") + title(option)) },
                     onClick = {
                         open = false
-                        select(range)
+                        select(option)
                     }
                 )
             }
         }
     }
+}
+
+@Composable
+private fun DistancePicker(value: WakeDistance, last: WakeDistance, select: (WakeDistance) -> Unit) {
+    Text("Distance to phone (optional)", fontWeight = FontWeight.SemiBold)
+    Small("About how far was your mouth from the phone at the time? Estimate in cm.")
+    ReviewDropdown(value, WakeDistance.entries, { it.title }, select)
     if (last != WakeDistance.UNKNOWN && last != value) {
         Action("Use last · " + last.title) { select(last) }
     }
@@ -434,8 +445,16 @@ private fun WakeDetail(entry: WakeEntry, onDismiss: () -> Unit, onRemove: () -> 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Small(entry.caption())
-                if (missed) Small("Time and media reflect when you tapped Missed wake.")
-                else Text(entry.heading(), fontWeight = FontWeight.Bold)
+                if (missed) {
+                    Text("Missed wake phrase (FN)", fontWeight = FontWeight.SemiBold)
+                    ReviewDropdown(review.intendedPhrase, missedWakeTitles, { it.ifBlank { "Choose wake phrase" } }) {
+                        review = review.copy(intendedPhrase = it)
+                    }
+                    if (review.intendedPhrase.isNotBlank()) {
+                        Action("Clear phrase") { review = review.copy(intendedPhrase = "") }
+                    }
+                    Small("Your choice becomes the event title. Time and media reflect when you tapped Missed wake.")
+                } else Text(entry.heading(), fontWeight = FontWeight.Bold)
                 val media = data.optJSONObject("media")
                 Small(listOfNotNull("Media " + entry.media, media?.optString("package")?.ifBlank { null },
                     media?.optString("title")?.ifBlank { null }).joinToString(" · "))
@@ -462,16 +481,7 @@ private fun WakeDetail(entry: WakeEntry, onDismiss: () -> Unit, onRemove: () -> 
                     if (player != null) Action("Stop") { stop() }
                 }
                 if (audioError) Small("Could not play this clip.")
-                if (missed) {
-                    Text("Which wake phrase did you say?", fontWeight = FontWeight.SemiBold)
-                    FlowRow {
-                        for (phrase in listOf("") + VoiceWakeAddress.entries.map { it.displayName }) {
-                            Action((if (review.intendedPhrase == phrase) "✓ " else "") + phrase.ifBlank { "Unknown" }) {
-                                review = review.copy(intendedPhrase = phrase)
-                            }
-                        }
-                    }
-                } else {
+                if (!missed) {
                     Text("Was the wake intentional?", fontWeight = FontWeight.SemiBold)
                     FlowRow {
                         for ((label, title) in listOf(WakeLabel.TP to "Yes · TP", WakeLabel.FP to "No · FP", WakeLabel.PENDING to "Unsure"))
