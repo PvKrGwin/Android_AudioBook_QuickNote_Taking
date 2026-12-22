@@ -76,14 +76,32 @@ internal class WakeLogFiles(private val root: File) {
     private fun folders(): List<File> = if (!events.exists()) emptyList() else
         checkNotNull(events.listFiles()).filter { it.isDirectory && validId(it.name) }
 
-    fun entries(): List<WakeEntry> {
-        val profiles = mutableMapOf<String, JSONObject>()
-        return folders().map { folder -> entry(folder, profiles) }.sortedByDescending { it.time }
+    /** Match the exact set shown at confirmation. A stale or empty selection
+     * must never turn into a partial operation or a request for all events. */
+    private fun selected(available: List<File>, ids: Set<String>): List<File> {
+        val requested = ids.toSet()
+        require(requested.isNotEmpty() && requested.all { validId(it) })
+        val matches = available.filter { it.name in requested }
+        require(matches.size == requested.size) { "Some selected events are no longer available." }
+        return matches
     }
 
-    private fun entry(folder: File, profiles: MutableMap<String, JSONObject>): WakeEntry {
+    fun entries(): List<WakeEntry> = entries(folders(), includeEnrollment = true)
+
+    private fun entries(folders: List<File>, includeEnrollment: Boolean): List<WakeEntry> {
+        val profiles = if (includeEnrollment) mutableMapOf<String, JSONObject>() else null
+        return folders.map { folder -> entry(folder, profiles) }.sortedByDescending { it.time }
+    }
+
+    private fun readEvent(folder: File): JSONObject {
         val data = JSONObject(File(folder, "event.json").readText())
         check(data.getString("id") == folder.name)
+        return data
+    }
+
+    private fun entry(folder: File, profiles: MutableMap<String, JSONObject>?): WakeEntry {
+        val data = readEvent(folder)
+        if (profiles == null) omitEnrollment(data)
         val review = review(folder)
         check((review.label == WakeLabel.FN) == (data.optString("outcome") == MISSED))
         if (review.label == WakeLabel.FN && review.intendedPhrase.isNotEmpty()) {
@@ -92,7 +110,7 @@ internal class WakeLogFiles(private val root: File) {
             data.put("phrase", review.intendedPhrase)
             val id = data.optString("referenceId", "")
             val signal = data.optJSONObject("wakeSignal")
-            if (id.isNotEmpty() && signal != null) {
+            if (profiles != null && id.isNotEmpty() && signal != null) {
                 val profile = profiles.getOrPut(id) { JSONObject(reference(id).readText()) }
                 val input = data.optJSONObject("fields")?.optString("wakeInput", "").orEmpty()
                 data.put("referenceComparison", WakeReference.compare(profile, review.intendedPhrase, input, signal)
@@ -100,6 +118,23 @@ internal class WakeLogFiles(private val root: File) {
             }
         }
         return WakeEntry(data, review)
+    }
+
+    /** This object was freshly read for this one export. Some recognizer
+     * explanations contain a speaker score even in the transcript rows. */
+    private fun omitEnrollment(data: JSONObject) {
+        data.remove("referenceId")
+        data.remove("referenceAvailable")
+        data.remove("referenceComparison")
+        data.optJSONObject("fields")?.apply {
+            remove("wakeReferencePhrase")
+            remove("wakeVoiceCheck")
+            remove("commandDecision")
+            remove("recentRejection")
+        }
+        data.optJSONArray("transcripts")?.let { lines ->
+            for (i in 0 until lines.length()) lines.optJSONObject(i)?.remove("decision")
+        }
     }
 
     private fun review(folder: File): WakeReview {
@@ -169,21 +204,32 @@ internal class WakeLogFiles(private val root: File) {
     }
 
     fun delete(id: String) {
-        val folder = eventFolder(id)
-        val ref = File(folder, "event.json").takeIf { it.isFile }?.let {
-            JSONObject(it.readText()).optString("referenceId")
+        if (eventFolder(id).exists()) deleteSelected(setOf(id))
+    }
+
+    fun deleteSelected(selectedIds: Set<String>): Int {
+        val available = folders()
+        val removing = selected(available, selectedIds)
+        // Validate every event and resolve shared references before removing
+        // anything. Read each header once even when selecting every page.
+        val refs = available.associateWith { folder ->
+            readEvent(folder).optString("referenceId", "").takeIf { it.isNotBlank() }?.let(::reference)
         }
-        check(folder.deleteRecursively())
-        if (!ref.isNullOrEmpty() && entries().none { it.data.optString("referenceId") == ref }) {
-            val file = reference(ref)
-            check(!file.exists() || file.delete())
-        }
+        val retained = (refs.keys - removing.toSet()).mapNotNull { refs[it] }.toSet()
+        val unused = removing.mapNotNull { refs[it] }.toSet() - retained
+        for (folder in removing) check(folder.deleteRecursively())
+        for (file in unused) check(!file.exists() || file.delete())
+        return removing.size
     }
 
     fun clear() { check(root.deleteRecursively()) }
 
-    fun export(stream: OutputStream, includeClips: Boolean): Int {
-        val all = entries()
+    fun export(
+        stream: OutputStream, includeClips: Boolean,
+        selectedIds: Set<String>? = null, includeEnrollment: Boolean = true
+    ): Int {
+        val available = folders()
+        val all = entries(if (selectedIds == null) available else selected(available, selectedIds), includeEnrollment)
         require(all.isNotEmpty())
         val ids = all.mapNotNull { it.data.optString("referenceId").takeIf(String::isNotEmpty) }.distinct()
         ZipOutputStream(stream.buffered()).use { zip ->
@@ -196,7 +242,7 @@ internal class WakeLogFiles(private val root: File) {
             val index = JSONArray()
             for (event in all) {
                 val path = "events/" + event.id + "/"
-                val item = JSONObject(event.data.toString()).put("review", event.review.json())
+                val item = event.data.put("review", event.review.json())
                 for (part in listOf("wake", "command")) {
                     val key = part + "Clip"
                     val present = includeClips && item.optBoolean(key) && !item.getBoolean("inNote") &&
@@ -217,9 +263,10 @@ internal class WakeLogFiles(private val root: File) {
             }
             json("manifest.json", JSONObject().put("schema", SCHEMA).put("exportedUtcMs", System.currentTimeMillis())
                 .put("eventCount", all.size).put("clipsRequested", includeClips).put("referenceIds", JSONArray(ids))
+                .put("enrollmentRequested", includeEnrollment)
                 .put("fnCount", all.count { it.review.label == WakeLabel.FN })
                 .put("events", index))
-            json("comparison.json", compare(all))
+            json("comparison.json", compare(all, includeEnrollment))
             put("README.txt") { zip.write(GUIDE.toByteArray()) }
         }
         return all.size
@@ -244,20 +291,23 @@ An FN wake.wav contains up to 5 seconds of idle mic audio ending near the mark. 
 review.command rates the resulting action separately. A timeout does not imply a false wake.
 timeUtcMs is Unix time in milliseconds. Transcript times are relative to acceptance. Missing values are unknown.
 Only engines that actually ran can report results. Diagnostics never start an extra recognizer.
-referenceId links to the enrolled phrase summaries in references/. No saved voice templates are included.
+When requested, referenceId links to the enrolled phrase summaries in references/. No saved voice templates are included.
+Without enrollment, the export omits profile comparisons and decision details that can contain speaker scores.
 Acoustic levels are mixed microphone dBFS. The wake noise floor uses the 20th percentile of an earlier
 background segment where available. Overlapping speech, gain and playback can bias the SNR estimate.
 Optional WAVs are mono 16 kHz PCM. A wake clip can include preceding sounds. No note recordings are included.
 comparison.json groups detections by route, playback, environment, personal mode, phrase and reference.
+Counts and comparisons cover only the exported events. Filtering on labels can bias precision and recall.
 Compare reviewed labels under similar conditions. Unreviewed events are excluded from precision.
 reportedRecall is TP/(TP+FN). Incomplete manual reports and pending reviews can bias it.
 Elapsed listening time is needed to measure false alarms per hour. No setting is auto-tuned.
 """
-        fun compare(all: List<WakeEntry>): JSONObject {
+        fun compare(all: List<WakeEntry>, includeEnrollment: Boolean = true): JSONObject {
             val groups = all.groupBy {
                 listOf(it.output, it.media, it.review.environment.name, it.phrase,
                     it.data.optJSONObject("settings")?.optBoolean("personalVoiceEnabled")?.toString() ?: "unknown",
-                    it.data.optString("referenceId", "unavailable"), it.data.optBoolean("inNote").toString(),
+                    if (includeEnrollment) it.data.optString("referenceId", "unavailable") else "unavailable",
+                    it.data.optBoolean("inNote").toString(),
                     it.data.optJSONObject("fields")?.optString("wakeInput", "unknown") ?: "unknown")
             }
             val result = JSONArray()
@@ -266,11 +316,12 @@ Elapsed listening time is needed to measure false alarms per hour. No setting is
                 val fp = group.count { it.review.label == WakeLabel.FP }
                 val fn = group.count { it.review.label == WakeLabel.FN }
                 val stats = JSONObject().put("output", key[0]).put("media", key[1]).put("environment", key[2])
-                    .put("phrase", key[3]).put("personalVoice", key[4]).put("referenceId", key[5])
+                    .put("phrase", key[3]).put("personalVoice", key[4])
                     .put("inNote", key[6].toBoolean()).put("wakeInput", key[7])
                     .put("tp", tp).put("fp", fp).put("fn", fn).put("pending", group.size - tp - fp - fn)
                     .put("reviewedPrecision", if (tp + fp == 0) JSONObject.NULL else tp.toDouble() / (tp + fp))
                     .put("reportedRecall", if (tp + fn == 0) JSONObject.NULL else tp.toDouble() / (tp + fn))
+                if (includeEnrollment) stats.put("referenceId", key[5])
                 for (label in listOf(WakeLabel.TP, WakeLabel.FP, WakeLabel.FN)) {
                     val rows = group.filter { it.review.label == label }
                     val details = JSONObject().put("outcomes", JSONObject(rows.groupingBy { it.outcome }.eachCount()))

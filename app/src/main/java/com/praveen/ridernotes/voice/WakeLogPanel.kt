@@ -8,6 +8,14 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,14 +44,17 @@ import androidx.compose.ui.unit.dp
 import com.praveen.ridernotes.appearance.TactileButton
 import com.praveen.ridernotes.appearance.TactileTextButton
 import com.praveen.ridernotes.appearance.ToggleChoice
-import com.praveen.ridernotes.cloud.CloudSyncManager
+import com.praveen.ridernotes.recording.WakeLogFilter
+import com.praveen.ridernotes.recording.WakeLogSelection
+import com.praveen.ridernotes.recording.WakeZipRequest
+import com.praveen.ridernotes.recording.selectedWakeIds
+import kotlinx.coroutines.launch
 import com.praveen.ridernotes.recording.CommandReview
 import com.praveen.ridernotes.recording.HandsFreeSession
 import com.praveen.ridernotes.recording.WakeEntry
 import com.praveen.ridernotes.recording.WakeEnvironment
 import com.praveen.ridernotes.recording.WakeLabel
 import com.praveen.ridernotes.recording.WakeLogExport
-import com.praveen.ridernotes.recording.WakeLogFiles
 import com.praveen.ridernotes.recording.WakeLogQueue
 import com.praveen.ridernotes.recording.WakeLogSettings
 import com.praveen.ridernotes.recording.WakeReview
@@ -106,24 +117,18 @@ internal fun WakeLogPanel() {
     var config by remember { mutableStateOf(WakeLogSettings.read(app)) }
     val warning by WakeLogQueue.warning.collectAsState()
     val revision by WakeLogQueue.revision.collectAsState()
-    val export by WakeLogExport.status.collectAsState()
     var entries by remember { mutableStateOf<List<WakeEntry>>(emptyList()) }
     var loadError by remember { mutableStateOf(false) }
     var permission by remember { mutableStateOf(WakeReviewNotice.allowed(app)) }
-    var reviewFilter by rememberSaveable { mutableStateOf<WakeLabel?>(null) }
-    var page by rememberSaveable { mutableStateOf(0) }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var remove by rememberSaveable { mutableStateOf<String?>(null) }
-    var exporting by rememberSaveable { mutableStateOf(false) }
-    var withClips by rememberSaveable { mutableStateOf(false) }
+    var loadedRevision by remember { mutableStateOf(-1L) }
     val askNotices = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         permission = WakeReviewNotice.allowed(app)
     }
-    val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) WakeLogExport.start(app, uri, withClips)
-    }
     LaunchedEffect(revision) {
+        val requested = revision
         val result = withContext(WakeLogQueue.dispatcher) { runCatching { WakeLogQueue.files(app).entries() } }
+        if (requested != revision) return@LaunchedEffect
+        loadedRevision = requested
         loadError = result.isFailure
         entries = result.getOrDefault(emptyList())
     }
@@ -163,7 +168,95 @@ internal fun WakeLogPanel() {
     }
     Small("Local only until exported. Logging stops saving new events at 500 events, 96 MiB or low storage. Turning it off keeps earlier events.")
     warning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    if (loadError) Text("Could not read all events. The local log has been preserved.", color = MaterialTheme.colorScheme.error)
+    WakeEventBrowser(entries, loadedRevision, loadError)
+}
+
+@Composable
+private fun WakeEventBrowser(entries: List<WakeEntry>, loadedRevision: Long, loadError: Boolean) {
+    val context = LocalContext.current
+    val app = context.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val revision by WakeLogQueue.revision.collectAsState()
+    val status by WakeLogExport.status.collectAsState()
+    var filter by rememberSaveable(stateSaver = wakeFilterSaver) { mutableStateOf(WakeLogFilter()) }
+    var checked by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var page by rememberSaveable { mutableStateOf(0) }
+    var detail by rememberSaveable { mutableStateOf<String?>(null) }
+    var batch by rememberSaveable { mutableStateOf<WakeLogSelection?>(null) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    var pendingDocument by rememberSaveable { mutableStateOf<WakeZipRequest?>(null) }
+    var pendingFolder by rememberSaveable { mutableStateOf<WakeZipRequest?>(null) }
+    var clearUnreadable by remember { mutableStateOf(false) }
+    val document = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val request = pendingDocument
+        pendingDocument = null
+        if (uri != null && request != null) WakeLogExport.save(app, request, uri)
+    }
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val request = pendingFolder
+        pendingFolder = null
+        if (uri != null && request != null) WakeLogExport.upload(app, request, uri)
+    }
+    val ready = !status.busy && !loadError && loadedRevision == revision &&
+        pendingDocument == null && pendingFolder == null
+    fun confirm(ids: Collection<String>, delete: Boolean) {
+        if (!ready || ids.isEmpty()) return
+        deleting = delete
+        batch = WakeLogSelection(ids, loadedRevision)
+    }
+    fun deliver(request: WakeZipRequest, target: WakeDestination) {
+        batch = null
+        try {
+            when (target) {
+                WakeDestination.DOCUMENT -> {
+                    pendingDocument = request
+                    document.launch(WakeLogExport.name())
+                }
+                WakeDestination.FOLDER -> {
+                    pendingFolder = request
+                    folder.launch(null)
+                }
+                WakeDestination.CLOUD -> WakeLogExport.upload(app, request)
+                WakeDestination.SHARE -> scope.launch {
+                    WakeLogExport.share(app, request) { chooser ->
+                        check(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                        context.startActivity(chooser)
+                    }
+                }
+            }
+        } catch (_: RuntimeException) {
+            pendingFolder = null
+            pendingDocument = null
+            WakeLogExport.status.value = WakeLogExport.Status(message = "Could not open the file picker. Try another destination.")
+        }
+    }
+
+    if (status.message.isNotBlank()) Small(status.message)
+    if (loadError) {
+        Text("Could not read all events. The local log has been preserved.", color = MaterialTheme.colorScheme.error)
+        Action("Clear local log", !status.busy && loadedRevision == revision) { clearUnreadable = true }
+        if (clearUnreadable) AlertDialog(
+            onDismissRequest = { clearUnreadable = false },
+            title = { Text("Delete the entire local wake log?") },
+            text = { Text("This permanently removes all local events and clips, including entries that couldn’t be read. Notes and existing exports stay unchanged.") },
+            confirmButton = {
+                Action("Delete entire log", !status.busy && loadedRevision == revision) {
+                    clearUnreadable = false
+                    WakeLogQueue.submit {
+                        if (WakeLogQueue.revision.value != loadedRevision || HandsFreeSession.state.value.isActive) return@submit
+                        WakeLogQueue.files(app).clear()
+                        WakeReviewNotice.dismissAll(app)
+                        WakeLogQueue.latest.value = null
+                        WakeLogQueue.warning.value = null
+                        WakeLogQueue.changed()
+                    }
+                }
+            },
+            dismissButton = { Action("Cancel") { clearUnreadable = false } })
+        return
+    }
+
     val tp = entries.count { it.review.label == WakeLabel.TP }
     val fp = entries.count { it.review.label == WakeLabel.FP }
     val fn = entries.count { it.review.label == WakeLabel.FN }
@@ -171,103 +264,96 @@ internal fun WakeLogPanel() {
     Text("${entries.size} events · ${tp + fp + pending} detected · $fn missed (FN)", fontWeight = FontWeight.SemiBold)
     Small("$tp intended (TP) · $fp accidental (FP) · $pending pending")
     Small("A wake you meant to trigger is a TP even if the command went wrong. Rate the command separately in Details. For a missed wake (FN), select the phrase you said.")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        TactileButton(enabled = entries.isNotEmpty() && !export.busy, onClick = {
-            withClips = false
-            exporting = true
-        }) { Text("Export all events") }
-        Action("Clear local log", (entries.isNotEmpty() || loadError) && !export.busy) { remove = "all" }
-    }
-    if (export.message.isNotBlank()) Small(export.message)
     if (entries.isNotEmpty()) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for ((value, title) in listOf(null to "All", WakeLabel.PENDING to "Pending", WakeLabel.FN to "Missed (FN)")) {
-                Action((if (reviewFilter == value) "✓ " else "") + title) {
-                    page = 0
-                    reviewFilter = value
-                }
+        WakeFilters(filter, entries) { next ->
+            if (next != filter) {
+                filter = next
+                checked = arrayListOf()
+                page = 0
             }
         }
-        val visible = reviewFilter?.let { label -> entries.filter { it.review.label == label } } ?: entries
+        val visible = filter.apply(entries)
+        val chosen = visible.selectedWakeIds(checked.toSet())
+        val filtered = filter != WakeLogFilter()
         val last = (visible.size - 1).coerceAtLeast(0) / 5
         val current = page.coerceIn(0, last)
-        if (visible.isEmpty()) Small(if (reviewFilter == WakeLabel.FN) "No missed wakes saved." else "No pending reviews.")
+        LaunchedEffect(loadedRevision, filter) {
+            if (loadedRevision == revision) checked = ArrayList(chosen)
+        }
+        Text("${visible.size} matching · ${chosen.size} selected", fontWeight = FontWeight.SemiBold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Action("Select all matches", ready && visible.size > chosen.size) {
+                checked = visible.mapTo(arrayListOf()) { it.id }
+            }
+            if (chosen.isNotEmpty()) Action("Clear selection", ready) { checked = arrayListOf() }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (chosen.isNotEmpty()) {
+                TactileButton(enabled = ready, onClick = { confirm(chosen, false) }) {
+                    Text("Export selected (${chosen.size})")
+                }
+                Action("Delete selected (${chosen.size})", ready) { confirm(chosen, true) }
+            } else {
+                TactileButton(enabled = ready && visible.isNotEmpty(), onClick = { confirm(visible.map { it.id }, false) }) {
+                    Text(if (filtered) "Export matches (${visible.size})" else "Export all events")
+                }
+                if (!filtered) Action("Clear local log", ready) { confirm(entries.map { it.id }, true) }
+            }
+        }
+        if (visible.isEmpty()) Small("No matching events. Change or reset the filters.")
+        else Small("Check individual events across pages or select all matches. Exporting keeps the originals.")
         for (entry in visible.drop(current * 5).take(5)) key(entry.id) {
+            val marked = entry.id in chosen
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Small(entry.caption())
-                    Text(entry.heading(), fontWeight = FontWeight.SemiBold)
-                    Small("Media " + entry.media + " · " + entry.review.label.name +
-                        (if (entry.clips) " · Audio" else ""))
-                    if (entry.review.label == WakeLabel.PENDING) {
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(value = marked, enabled = ready, role = Role.Checkbox) {
+                            checked = ArrayList(if (it) chosen + entry.id else chosen - entry.id)
+                        }.padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = marked, onCheckedChange = null, enabled = ready)
+                        Column {
+                            Small(entry.caption())
+                            Text(entry.heading(), fontWeight = FontWeight.SemiBold)
+                            Small("Media " + entry.media + " · " + entry.review.label.name +
+                                (if (entry.clips) " · Audio" else ""))
+                        }
+                    }
+                    if (entry.review.label == WakeLabel.PENDING && ready) {
                         Small("Did you mean to wake Rider Notes?")
                         Rate(entry)
                     }
-                    Action("Details and review") { selected = entry.id }
+                    Action("Details and review", ready) { detail = entry.id }
                 }
             }
         }
-        if (last > 0) FlowRow {
+        if (last > 0) FlowRow(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Action("Newer", current > 0) { page = current - 1 }
+            Text("Page ${current + 1} of ${last + 1}", Modifier.padding(vertical = 12.dp))
             Action("Older", current < last) { page = current + 1 }
         }
     }
-    entries.firstOrNull { it.id == selected }?.let { entry ->
+    entries.firstOrNull { it.id == detail }?.let { entry ->
         key(entry.id) {
-            WakeDetail(entry, onDismiss = { selected = null }, onRemove = {
-                selected = null
-                remove = entry.id
+            WakeDetail(entry, onDismiss = { detail = null }, onRemove = {
+                detail = null
+                confirm(listOf(entry.id), true)
             }) { review ->
-                selected = null
+                detail = null
                 WakeLogQueue.submit { WakeLogQueue.rate(app, entry.id) { review } }
             }
         }
     }
-    if (exporting) AlertDialog(
-        onDismissRequest = { exporting = false },
-        title = { Text("Export all ${entries.size} events?") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("One unencrypted ZIP includes detected and missed wakes, reviews, transcripts, device settings, saved phrase summaries and any collected media titles. Share it only with people you trust.")
-                Small("A dedicated ${WakeLogExport.FOLDER} subfolder keeps this ZIP separate from note backups. No automatic mirror or email.")
-                if (entries.any { it.clips }) {
-                    ToggleChoice("Include saved voice clips in ZIP", withClips) { withClips = it }
-                    if (fn > 0) Small("This includes any saved missed-wake clips. Leave it off to export measurements and reviews without audio.")
-                }
-                Action("Choose another parent folder") { exporting = false; choose.launch(null) }
-            }
-        },
-        confirmButton = {
-            Action("Send to Cloud 1", CloudSyncManager.destinationUri(app) != null && !export.busy) {
-                exporting = false
-                WakeLogExport.start(app, null, withClips)
-            }
-        },
-        dismissButton = { Action("Cancel") { exporting = false } }
-    )
-    remove?.let { id ->
-        AlertDialog(onDismissRequest = { remove = null },
-            title = { Text(if (id == "all") "Delete all local wake events?" else "Delete this event?") },
-            text = { Text("This removes local diagnostic data and associated clips. Notes, enrolled phrases and previously exported ZIPs are unchanged.") },
-            confirmButton = {
-                Action("Delete", !export.busy) {
-                    remove = null
-                    WakeLogQueue.submit {
-                        val files = WakeLogQueue.files(app)
-                        if (id == "all") {
-                            files.clear()
-                            WakeReviewNotice.dismissAll(app)
-                        } else {
-                            files.delete(id)
-                            WakeReviewNotice.dismiss(app, id)
-                        }
-                        if (id == "all" || WakeLogQueue.latest.value?.id == id) WakeLogQueue.latest.value = null
-                        WakeLogQueue.warning.value = null
-                        WakeLogQueue.changed()
-                    }
-                }
+    batch?.let { selection ->
+        WakeBatchDialog(selection, deleting, entries, ready && selection.current(revision),
+            onClose = { batch = null },
+            onDelete = {
+                batch = null
+                WakeLogExport.delete(app, selection)
             },
-            dismissButton = { Action("Cancel") { remove = null } })
+            onExport = ::deliver)
     }
 }
 

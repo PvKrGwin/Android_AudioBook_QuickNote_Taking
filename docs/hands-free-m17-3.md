@@ -16,17 +16,32 @@ Events stay in private no-backup storage. Turning logging off retains previous r
 1. Enable **Save missed wakes (FN)** before starting hands-free. This separate opt-in keeps the latest five seconds of idle wake microphone audio in memory, even when audio for detected wakes is off. Other voices and media can be audible. Anyone with access to the notification action may be able to save a clip while the phone is locked.
 2. While safely stationary, say a wake phrase. If you hear no acknowledgement, promptly tap **Missed wake** on the active banner or expand the ongoing listening notification and tap the action directly. Tapping the notification body can end listening. Android notification settings control lock-screen availability.
 3. Wait for **Missed wake saved · FN**. This marks one event and consumes the buffer. A recent start, earlier mark, interruption or mic change can shorten the clip. The app rejects stale, very short or duplicate taps. It cannot mark during a note, command, cue, cooldown or suspension. It does not pause media, request a command or ask for a TP/FP rating.
-4. After stopping, choose **Show wake log → Missed (FN) → Details and review**. Play the clip, select the intended phrase and environment, add any observations and save. Leave the phrase unknown if unsure. If the detector responded late or the clip missed your phrase, delete that FN. If the wake succeeded but the command failed, rate the detected wake **TP** and the command **Missed**.
+4. After stopping, open **Show wake log → Filter events**, select **FN**, apply the filter and open **Details and review**. Play the clip, select the intended phrase and environment, add any observations and save. Leave the phrase unknown if unsure. If the detector responded late or the clip missed your phrase, delete that FN. If the wake succeeded but the command failed, rate the detected wake **TP** and the command **Missed**.
 
 The timestamp and playback sample describe when you marked the event. An observed rejection near the mark can provide a clue. It may belong to another sound. The app preserves the entire clip and only estimates a possible phrase region when a distinct level rise is present. Enrollment comparisons use the selected phrase and recorded microphone. No recognition decision is inferred from silence or from a loud sound.
 
-### Export and compare
+### Select, export or delete events
 
-Choose **Export all events**. The ZIP excludes recorded clips by default even if you collected them. It contains transcripts, collected media details and summaries of all saved enrollment phrases. Include clips only if everyone recorded is comfortable sharing them. **Send to Cloud 1** places a fresh ZIP in **RiderNotes-WakeLogs** inside the linked primary folder. To keep it outside a shared folder choose another parent folder instead. This manual export uses the selected provider independently of note sync. It does not publish a note revision, add a note attachment or trigger a mirror. Verification checks the provider's readback. Your provider may still need time to upload. Clearing the local log does not delete exported ZIPs.
+Stop listening and open **Home → Hands-free listening → Show wake log**.
+
+1. Choose **Filter events**. Combine TP, FP, FN and Unreviewed as needed. Choose All outputs, Loudspeaker or Bluetooth. The output describes playback routing. A Bluetooth event can still use the phone microphone. Other or unknown outputs appear under All. Choose All dates, Today or a custom range including both dates in the phone's local time.
+2. Tap **Show** to apply. Check individual events on any page or use **Select all matches**. Changing filters clears the checkmarks. The app preserves selections when moving between pages.
+3. Use **Export selected** for checked events. Without checkmarks, **Export matches** includes every matching page and **Export all events** includes the entire unfiltered list. Confirm the counts and review the included events. If ratings change during confirmation or destination selection, review the selection and try again.
+4. The unencrypted ZIP includes transcripts, reviews, device settings, event measurements and collected media details. **Include saved voice clips in ZIP** and **Include enrolled phrase statistics** start off for each new export. The first includes existing wake, missed-wake and command clips. The second includes summaries of all phrases in the linked enrollment snapshots and available personal voice comparisons. Review the content before sharing.
+
+Choose a destination.
+
+* **Save ZIP to phone** opens the Android file picker. Choose Downloads or another writable location. The app reads back the new file to verify the copy.
+* **Share ZIP** opens the Android chooser with one read-only ZIP. Select a recipient in an app that accepts ZIP files. Opening the chooser does not confirm delivery. Cleanup of the temporary sharing copy is scheduled after one hour. If the sharing cache is full, save a ZIP instead.
+* **Send to Cloud 1** places a fresh ZIP in **RiderNotes-WakeLogs** inside the linked primary folder. **Choose another parent folder** creates the same subfolder elsewhere. Folder exports verify the provider's readback. Your provider may still need time to upload. Note sync, mirroring and access permissions stay unchanged.
+
+**Delete selected** removes only the checked local events and their clips after confirmation. Use **Select all matches** first to delete a filtered group. **Delete event** is available in Details. **Clear local log** is available on an unfiltered list without checkmarks. Deletion leaves your notes, personal voice enrollment and previously exported or shared copies alone. Exporting never deletes your originals. Wake logs are separate from automatic note cleanup.
+
+### Compare exports
 
 Start with the same phrase and settings in a quiet room, then with spoken media through the phone speaker, then on Bluetooth. Keep your distance and media volume similar across repeats. Label unintended wakes during playback too. Compare one change at a time. Background is estimated in microphone dBFS, including any playback and speech. The estimate cannot establish who spoke. The optional spectrum overlap measures similarity of frequency bands. It is not a probability that the speaker is you.
 
-Extract **manifest.json** for the event index and **comparison.json** for reviewed groups. Each **events/&lt;id&gt;/event.json** carries its label, available results and a reference to a summary in **references/**. The app compares matching saved phrases on the same input. It never exports raw voice templates. Original enrollment audio was not retained. The in-note grammar has no personal voice evaluation.
+Extract **manifest.json** for the event index and **comparison.json** for reviewed groups. Both cover only the included events. Each **events/&lt;id&gt;/event.json** carries its label and available results. With enrollment statistics enabled it can also point to a summary in **references/**. The app compares matching saved phrases on the same input. It never exports raw voice templates. Original enrollment audio was not retained. The in-note grammar has no personal voice evaluation.
 
 For several exports, run this from the repository with Python 3.9 or later.
 

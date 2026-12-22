@@ -2,4 +2,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="topic_library" path="topic_library/" />
     <cache-path name="cloud_media" path="rider_media/" />
+    <cache-path name="wake_log_zip" path="wake-shares/" />
 </paths>
