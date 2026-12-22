@@ -32,6 +32,7 @@ internal class WakeEnhancementWorker(
     private val transcript = AtomicReference<Transcript?>(null)
     private val decoding = AtomicBoolean()
     private val waiting = WakeClipSlot() // reader-owned, at most one waiting clip
+    private val sourceMeter = if (options.filterSpeakerWakeLevel) SpeakerWakeLevel.Meter() else null
     private var spotter: ChitChatWakePcm? = null
     private var earlySpotter: ChitChatWakePcm? = null
     private var verifier: VoiceSignatureVerifier? = null
@@ -92,7 +93,7 @@ internal class WakeEnhancementWorker(
     }
 
     fun submit(clip: WakeEnhancementWindow.Clip, capturedAt: Long, eligible: () -> Boolean,
-               result: (String, VoiceWakeAddress?, TimedWakeWords?) -> Unit) {
+               result: (String, VoiceWakeAddress?, TimedWakeWords?, Double?) -> Unit) {
         val lifetime = if (clip.early) 1_500L else 3_000L
         fun current() = !closed.get() && SystemClock.elapsedRealtime() - capturedAt < lifetime && eligible()
         if (!current()) {
@@ -111,7 +112,9 @@ internal class WakeEnhancementWorker(
                 val reports = mutableListOf<String>()
                 var accepted: VoiceWakeAddress? = null
                 var timing: TimedWakeWords? = null
-                WakeEnhancementPass.run(clip, ::current, filter = options.beamforming) { audio, lag ->
+                var level: Double? = null
+                WakeEnhancementPass.runWithSource(clip, ::current, filter = options.beamforming) { audio, lag, original ->
+                    timing = null
                     val source = if (lag == null) (if (options.beamforming) "Mono spectral" else "Mono") else
                         String.format(Locale.ROOT, "Beam %+.1f samples", lag)
                     // The live detector already received the unchanged stream.
@@ -124,16 +127,19 @@ internal class WakeEnhancementWorker(
                         (if (boosted != null) " · soft speech" else "")
                     reports.add("$source$pass · $detail")
                     accepted = address
+                    // A soft-word gain retry must never raise the measured level.
+                    // Carry only the result for this direction through the async callback.
+                    if (address != null) level = sourceMeter?.measureOriginal(original, timing)
                     address != null
                 }
                 if (current() && reports.isNotEmpty()) {
                     val message = reports.joinToString("\n")
-                    pending.set { if (current()) result(message, accepted, timing) }
+                    pending.set { if (current()) result(message, accepted, timing, level) }
                 }
             } catch (error: Throwable) {
                 releaseModels()
                 val reason = error.javaClass.simpleName
-                pending.set { if (current()) result("Enhanced wake unavailable ($reason) · original detector active", null, null) }
+                pending.set { if (current()) result("Enhanced wake unavailable ($reason) · original detector active", null, null, null) }
             } finally {
                 clip.clear()
                 busy.set(false)

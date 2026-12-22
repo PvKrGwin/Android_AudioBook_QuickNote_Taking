@@ -240,6 +240,33 @@ internal fun HandsFreeListeningSettings(
                     }
                     Text("A new sound above phone playback lowers the speaker slightly for up to 2 seconds while the app checks for a wake phrase. Headset volume stays unchanged. Your volume changes take priority.",
                         style = MaterialTheme.typography.bodySmall)
+                    ToggleChoice("Minimum wake level (phone speaker)", options.filterSpeakerWakeLevel) { enabled ->
+                        options = options.copy(filterSpeakerWakeLevel = enabled)
+                        WakeListeningPreferences.write(context, options)
+                    }
+                    Text("When enabled, wake phrases must reach a sustained microphone level in phone speaker mode. Bluetooth and other headsets skip this check.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (options.filterSpeakerWakeLevel) {
+                        val level = options.minimumSpeakerWakeDbfs
+                        Text("Wake level · $level dBFS", fontWeight = FontWeight.SemiBold)
+                        Slider(
+                            value = level.toFloat(),
+                            onValueChange = { value ->
+                                options = options.copy(minimumSpeakerWakeDbfs = value.roundToInt())
+                                WakeListeningPreferences.write(context, options)
+                            },
+                            valueRange = WakeListeningPreferences.MIN_SPEAKER_WAKE_DBFS.toFloat()..
+                                WakeListeningPreferences.MAX_SPEAKER_WAKE_DBFS.toFloat(),
+                            steps = WakeListeningPreferences.MAX_SPEAKER_WAKE_DBFS -
+                                WakeListeningPreferences.MIN_SPEAKER_WAKE_DBFS - 1,
+                            modifier = Modifier.fillMaxWidth().semantics {
+                                contentDescription = "Minimum wake level for the phone speaker"
+                                stateDescription = "$level dBFS"
+                            }
+                        )
+                        Text("−50 dBFS accepts quieter speech than −40 dBFS. Wake sensitivity still controls how closely the words must match. Commands after the chime use their own level.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 ToggleChoice("Experimental beamforming", options.beamforming) {
                     options = options.copy(beamforming = it)
@@ -282,6 +309,8 @@ internal fun HandsFreeListeningSettings(
                     options = options.copy(highSensitivity = it)
                     WakeListeningPreferences.write(context, options)
                 }
+                Text("Keyword threshold ${options.threshold}. Standard (0.25) requires a closer match. Higher sensitivity (0.15) can catch less distinct words and may trigger more often. Microphone level is measured separately in dBFS.",
+                    style = MaterialTheme.typography.bodySmall)
             }
             if (showDiagnostics) {
                 HeadsetSignalDiagnosticPanel(

@@ -9,6 +9,17 @@
 5. On Android 12 or later, **Google on-device command fallback** checks for the English (US) model. If the device offers a download, use **Download English (US) model** and keep Settings open while it runs. The local decoder and Scrib can work without it.
 6. Start listening again. Say **Hey Notes**, let the chime finish and then say **Pause**, **Play** or **Back twenty**. Commands spoken during the chime are intentionally excluded.
 
+## Minimum wake level on the phone speaker
+
+On Android 13 and later, stop listening, open **Home → Hands-free listening → Show settings** and turn on **Minimum wake level (phone speaker)**. Start with **−45 dBFS** and restart listening. The switch is off by default. You can adjust it from −60 to −20 dBFS in 1 dB steps.
+
+* **Higher wake and Stop sensitivity** changes the keyword detector’s acoustic threshold from 0.25 to 0.15. A candidate scoring 0.20 clears the more sensitive threshold. The score measures how closely the sounds match a keyword. Microphone volume and speaker identification use separate checks.
+* **Minimum wake level** checks a recognized phrase before the chime and any wake-triggered media pause. At least five 20 ms frames in a 300 ms interval must reach the selected level. The app measures the original channel or beam before applying extra gain for quiet speech. A click alone cannot pass. Echo and other voices can still contribute to the measured level.
+* This applies when the built-in mic and phone speaker are confirmed, including when playback is idle and when a wake phrase opens a command window during a hands-free note. Bluetooth, other headsets, and unconfirmed routes bypass the check. Direct recording stop and exit commands and the one-step Back shortcut keep their existing controls.
+* The two-second speaker dip still responds to possible speech. A dip can occur even if the wake is later rejected. **Minimum command level** applies separately after the wake chime.
+
+In **Show diagnostics**, compare **Phone wake minimum** with the measured level. If your own quiet phrases are ignored, move toward −50 dBFS. If soft background phrases wake the app, try −40 dBFS. Change one setting at a time and restart listening. Try Bluetooth with the same setting to verify bypass. If there is no candidate at all, the level check has no new result to display.
+
 ## Hands-free timing on the phone and Bluetooth
 
 * Wait for the full wake chime. There are four seconds for a command after the audio tail clears. If the app hears something unclear, the original deadline stays in place. Two descending beeps end the window. There is no spoken retry or suspension message. Previously playing media can resume while idle wake detection cools down for five seconds.

@@ -7,6 +7,9 @@ internal object WakeListeningPreferences {
     const val DEFAULT_COMMAND_DBFS = -35
     const val MIN_COMMAND_DBFS = -60
     const val MAX_COMMAND_DBFS = -20
+    const val DEFAULT_SPEAKER_WAKE_DBFS = -45
+    const val MIN_SPEAKER_WAKE_DBFS = -60
+    const val MAX_SPEAKER_WAKE_DBFS = -20
 
     data class Options(
         val echoCancelled: Boolean = true,
@@ -21,7 +24,9 @@ internal object WakeListeningPreferences {
         val savedWakesOnly: Boolean = false,
         val pocketBluetoothMic: Boolean = true,
         val lowerSpeakerForWake: Boolean = true,
-        val pocketOnScreenOff: Boolean = false
+        val pocketOnScreenOff: Boolean = false,
+        val filterSpeakerWakeLevel: Boolean = false,
+        val minimumSpeakerWakeDbfs: Int = DEFAULT_SPEAKER_WAKE_DBFS
     ) {
         val threshold: Float get() = if (highSensitivity) 0.15f else 0.25f
         val requiresEnrolledWake: Boolean get() = personalVoiceEnabled && savedWakesOnly
@@ -34,6 +39,9 @@ internal object WakeListeningPreferences {
         Options(
             echoCancelled = it.getBoolean("echo_cancelled", true),
             lowerSpeakerForWake = it.getBoolean("lower_speaker_for_wake", true),
+            filterSpeakerWakeLevel = it.getBoolean("filter_speaker_wake_level", false),
+            minimumSpeakerWakeDbfs = it.getInt("minimum_speaker_wake_dbfs", DEFAULT_SPEAKER_WAKE_DBFS)
+                .coerceIn(MIN_SPEAKER_WAKE_DBFS, MAX_SPEAKER_WAKE_DBFS),
             highSensitivity = it.getBoolean("high_sensitivity", false),
             pauseForWeakBluetooth = it.getBoolean("pause_for_weak_bluetooth", false),
             // Retain the original key so an existing pocket preference survives the rename.
@@ -56,6 +64,9 @@ internal object WakeListeningPreferences {
         preferences(context).edit()
             .putBoolean("echo_cancelled", options.echoCancelled)
             .putBoolean("lower_speaker_for_wake", options.lowerSpeakerForWake)
+            .putBoolean("filter_speaker_wake_level", options.filterSpeakerWakeLevel)
+            .putInt("minimum_speaker_wake_dbfs",
+                options.minimumSpeakerWakeDbfs.coerceIn(MIN_SPEAKER_WAKE_DBFS, MAX_SPEAKER_WAKE_DBFS))
             .putBoolean("high_sensitivity", options.highSensitivity)
             .putBoolean("pause_for_weak_bluetooth", options.pauseForWeakBluetooth)
             .putBoolean("pause_in_pocket", options.exitInPocket)

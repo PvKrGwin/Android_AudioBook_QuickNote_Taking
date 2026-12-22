@@ -17,11 +17,16 @@ import java.util.Locale
  */
 internal class VoiceStopDetector(
     context: Context,
-    private val linkedMedia: Boolean = true
+    private val linkedMedia: Boolean = true,
+    private val phoneInput: (() -> Boolean)? = null
 ) : AutoCloseable {
+    private val options = WakeListeningPreferences.read(context)
+    private val speakerWakeLevel = if (phoneInput == null) null else SpeakerWakeLevel.create(options,
+        bluetoothWake = false, routeSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU)
+    private val wakeRoute = speakerWakeLevel?.let { VoiceCueAudioRoute(context) }
     private val detector = ChitChatWakePcm(
         context,
-        threshold = WakeListeningPreferences.read(context).threshold,
+        threshold = options.threshold,
         target = ChitChatWakePcm.Target.RecordingStop
     )
     private var closed = false
@@ -46,7 +51,8 @@ internal class VoiceStopDetector(
     val awaitingContinuation: Boolean get() = synchronized(this) { gate.awaitingContinuation }
     val lastCommandWords: String get() = synchronized(this) { finalCommandWords }
     val commandDiagnostics: String get() = synchronized(this) {
-        "Local recording command words: $finalCommandWords\n$commandStatus"
+        "Local recording command words: $finalCommandWords\n$commandStatus" +
+            (speakerWakeLevel?.let { "\n${it.detail}" } ?: "")
     }
 
     @Synchronized
@@ -55,6 +61,7 @@ internal class VoiceStopDetector(
         val now = SystemClock.elapsedRealtime()
         gate.expire(now)?.let {
             detector.reset()
+            speakerWakeLevel?.live?.reset()
             resetCommandCapture()
             resetPending = false
             return it
@@ -92,11 +99,22 @@ internal class VoiceStopDetector(
         if (!gate.acceptsAudio(now)) return null
         if (resetPending) {
             detector.reset()
+            speakerWakeLevel?.live?.reset()
             resetCommandCapture(gate.bareCommandGeneration(now))
             resetPending = false
         }
+        if (gate.phase == RecordingStopCommandGate.Phase.WAITING_WAKE)
+            speakerWakeLevel?.live?.observe(samples, count)
         if (detector.accept(samples, count)) {
             recordingKeyword(detector.lastMatchedKeyword)?.let { keyword ->
+                // Filter only a wake that would open a new command window.
+                // Direct Stop/Exit and an already-open window retain their own rules.
+                if (keyword == RecordingStopCommandGate.Keyword.WAKE && speakerWakeLevel != null &&
+                    gate.phase == RecordingStopCommandGate.Phase.WAITING_WAKE) {
+                    val phone = phoneInput?.invoke() == true
+                    if (!speakerWakeLevel.accepts(speakerWakeLevel.live.finish(), phone,
+                            phone && wakeRoute?.selectedSpeaker(requirePlayback = false) == true)) return null
+                }
                 gate.match(keyword, detector.lastMatchedText.orEmpty(), SystemClock.elapsedRealtime())?.let { return it }
             }
         }

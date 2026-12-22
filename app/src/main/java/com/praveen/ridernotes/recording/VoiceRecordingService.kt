@@ -1589,7 +1589,10 @@ class VoiceRecordingService : Service() {
         }
         if (voiceControlled) {
             voiceStopDetector = runCatching { VoiceStopDetector(this,
-                linkedMedia = !topicOnly && MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false) }.getOrElse { error ->
+                linkedMedia = !topicOnly && MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false,
+                phoneInput = if (!handsFreeRecording || handsFreePocketBluetoothRecording) null else ({
+                    voiceRecorder?.routedDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+                })) }.getOrElse { error ->
                 val message = "Offline voice stop could not start. Use Rider Record for a standard note."
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
                 failRecordingStart("$message ${error.javaClass.simpleName}")
