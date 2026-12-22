@@ -62,6 +62,10 @@ class VoiceRecordingService : Service() {
     private var outputFile: File? = null
     private var recordingStarted = false
     private var pauseRetryDeadlineElapsedMs = 0L
+    private var speakerRecordingTarget: MediaControlGateway.VoicePlaybackTarget.Available? = null
+    private var speakerRecordingWatch: Runnable? = null
+    private var speakerRecordingPause: SpeakerMediaPause? = null
+    private var speakerMicPrimed = false
     private var recordingInputLabel = "Phone microphone"
     private var recordingWakeLock: PowerManager.WakeLock? = null
     private var communicationRouteRequested = false
@@ -1187,11 +1191,15 @@ class VoiceRecordingService : Service() {
                 announceHandsFreeCue(VoiceCommandFeedback.Cue.SESSION_CLOSE, lease, endSessionAfterCue = true)
             }
             VoiceCommand.Record, VoiceCommand.RecordStandalone -> {
+                val speakerTarget = if (!fromPocketBluetooth && command == VoiceCommand.Record)
+                    handsFreeCapture?.speakerTargetFor(lease) else null
                 val refusal = runCatching {
                     RecordingController.prepareHandsFreeRecording(this,
-                        standalone = fromPocketBluetooth || command == VoiceCommand.RecordStandalone, lease = lease)
+                        standalone = fromPocketBluetooth || command == VoiceCommand.RecordStandalone,
+                        lease = lease, speakerTarget = speakerTarget)
                 }.getOrElse { "Hands-free recording could not start." }
                 if (refusal != null) {
+                    if (speakerTarget != null) ButtonEventStore.record(ButtonEvent.recordingResult(refusal, false))
                     HandsFreeSession.updateMessage(refusal)
                     val cue = if (refusal == DeviceStorage.retry) {
                         DeviceStorageAlerts.show(refusal)
@@ -1205,6 +1213,7 @@ class VoiceRecordingService : Service() {
                 recordingLease = lease
                 handsFreeCommandLease = null
                 handsFreeRecording = true
+                speakerRecordingTarget = speakerTarget as? MediaControlGateway.VoicePlaybackTarget.Available
                 handsFreePocketBluetoothRecording = fromPocketBluetooth
                 handsFreePocketBluetoothAddress = (handsFreeCapture?.pocketBluetoothAddress ?:
                     handsFreeAudioState.selectedBluetoothAddress ?: handsFreeBluetoothHandoff.address).takeIf { fromPocketBluetooth }
@@ -1240,6 +1249,9 @@ class VoiceRecordingService : Service() {
                     VoiceCommand.Stop, VoiceCommand.Pause ->
                         (handsFreeCapture?.playbackTargetFor(lease) as? MediaControlGateway.VoicePlaybackTarget.Available)
                             ?.takeIf { it.wasPlaying }
+                    VoiceCommand.Play ->
+                        (handsFreeCapture?.speakerTargetFor(lease) as? MediaControlGateway.VoicePlaybackTarget.Available)
+                            ?.takeIf { it.wasPlaying && it.media.item != null }
                     is VoiceCommand.Rewind -> handsFreeCapture?.playbackTargetFor(lease)
                     VoiceCommand.VolumeUp, VoiceCommand.VolumeDown -> handsFreeCapture?.volumeTargetFor(lease)
                     else -> null
@@ -1638,6 +1650,11 @@ class VoiceRecordingService : Service() {
             else -> RecordingAnnouncement.Cue.INDIVIDUAL
         }
         if (handsFreeRecording && cue == RecordingAnnouncement.Cue.MEDIA) {
+            val speaker = speakerRecordingTarget
+            if (speaker != null) {
+                prepareSpeakerRecording(lease, speaker)
+                return
+            }
             if (!awaitRecordingMediaPause(announceHandsFreeRecordingStart)) return
             pauseRetryDeadlineElapsedMs = 0L
             announcement.play(cue, { playStartBeepAndSchedule(lease) }, { failIndividualAnnouncement(lease) })
@@ -1648,6 +1665,66 @@ class VoiceRecordingService : Service() {
         } else {
             announcement.play(cue, { playStartBeepAndSchedule(lease) })
         }
+    }
+
+    /** Keep one recorder alive across the spoken prompt and start beep. Its
+     * priming frames never reach the WAV, command decoder or silence timer. */
+    private fun prepareSpeakerRecording(lease: ControlLease, target: MediaControlGateway.VoicePlaybackTarget.Available) {
+        if (speakerRecordingWatch != null || voiceRecorder != null) return
+        if (PhoneBattery.rejectRecording(this)) {
+            failRecordingStart(expectedLease = lease)
+            return
+        }
+        updateNotification("Waiting for paused media and phone microphone…")
+        try {
+            startVoiceRecorder(createRecordingFile(), lease)
+        } catch (error: Exception) {
+            failRecordingStart("Recording failed at $recorderStage: ${error.javaClass.simpleName}",
+                lowStorage = DeviceStorage.isFull(error), expectedLease = lease)
+            return
+        }
+        val pause = SpeakerMediaPause(SystemClock.elapsedRealtime())
+        speakerRecordingPause = pause
+        val watch = object : Runnable {
+            override fun run() {
+                if (speakerRecordingWatch !== this || !isCurrentRecording(lease) || stopping) return
+                val now = SystemClock.elapsedRealtime()
+                val request = pause.mayRequestPause(now)
+                val state = MediaControlGateway.checkSpeakerMedia(this@VoiceRecordingService,
+                    lease, target, request, duringWake = false)
+                pause.observed(state, now, request)
+                if (recordingStarted) {
+                    // A route change must never let this watch operate the headset.
+                    if (state != SpeakerMediaState.ROUTE_CHANGED) handler.postDelayed(this, 250L)
+                    return
+                }
+                val ready = speakerMicPrimed && voiceRecorder?.primedReady() == true
+                when (pause.note(state, ready, now)) {
+                    SpeakerMediaPause.Note.ANNOUNCE -> {
+                        if (!canStartHandsFreeNote() || !hasSpaceToStartRecording()) return
+                        ButtonEventStore.record(ButtonEvent.recordingResult(
+                            "Speaker media paused · phone microphone verified before Media mode", true))
+                        announcement.play(RecordingAnnouncement.Cue.MEDIA,
+                            { pause.announcementFinished(SystemClock.elapsedRealtime()) },
+                            { failIndividualAnnouncement(lease) })
+                    }
+                    SpeakerMediaPause.Note.BEEP -> playStartBeepAndSchedule(lease)
+                    SpeakerMediaPause.Note.FAILED -> {
+                        val reason = when {
+                            state == SpeakerMediaState.ROUTE_CHANGED -> "Phone speaker route changed"
+                            state != SpeakerMediaState.PAUSED -> "The original media item did not stay paused"
+                            else -> "No live audio from the phone microphone"
+                        }
+                        failRecordingStart("Recording cancelled: $reason", expectedLease = lease)
+                        return
+                    }
+                    SpeakerMediaPause.Note.WAIT -> Unit
+                }
+                if (speakerRecordingWatch === this && !stopping) handler.postDelayed(this, 80L)
+            }
+        }
+        speakerRecordingWatch = watch
+        watch.run()
     }
 
     private fun failIndividualAnnouncement(lease: ControlLease) {
@@ -1665,24 +1742,27 @@ class VoiceRecordingService : Service() {
             return
         }
         if (!hasSpaceToStartRecording()) return
-        if (!topicOnly && !awaitRecordingMediaPause(beginAfterBeep)) return
+        if (speakerRecordingTarget == null && !topicOnly && !awaitRecordingMediaPause(beginAfterBeep)) return
 
         try {
-            recorderStage = "create output file"
-            val folder = File(filesDir, "voice_notes").apply { mkdirs() }
-            val timestampPattern = if (voiceControlled) "yyyy-MM-dd_HH-mm-ss-SSS" else "yyyy-MM-dd_HH-mm-ss"
-            val timestamp = SimpleDateFormat(timestampPattern, Locale.US).format(Date())
-            val mediaContext = if (topicOnly) null else MediaControlGateway.currentVoiceNoteContext()
-            val sourceName = if (mediaContext?.isStandalone == false) {
-                safeFilePart(mediaContext.appName ?: "Media")
+            val speaker = speakerRecordingTarget
+            if (speaker != null) {
+                recorderStage = "confirm paused speaker and live phone microphone"
+                if (MediaControlGateway.checkSpeakerMedia(this, lease, speaker, requestPause = true,
+                        duringWake = false) != SpeakerMediaState.PAUSED) {
+                    if (speakerRecordingPause?.repeatBeep(SystemClock.elapsedRealtime()) == true) {
+                        updateNotification("Playback restarted · wait for the next recording beep")
+                        return
+                    }
+                    error("Media resumed during the recording beep")
+                }
+                check(speakerMicPrimed && voiceRecorder?.beginSavingPrimed() == true) {
+                    "The phone microphone stopped delivering audio"
+                }
             } else {
-                "Standalone"
+                val file = createRecordingFile()
+                if (voiceControlled) startVoiceRecorder(file, lease) else startMediaRecorder(file)
             }
-            val extension = if (voiceControlled) "wav" else "m4a"
-            val file = File(folder, "RiderNote_${sourceName}_${timestamp}.$extension")
-            outputFile = file
-
-            if (voiceControlled) startVoiceRecorder(file, lease) else startMediaRecorder(file)
             val microphoneStartedAt = SystemClock.elapsedRealtime()
             recordingStarted = true
             check(RecordingController.markMicrophoneStarted(lease)) { "Recording ownership expired" }
@@ -1722,6 +1802,18 @@ class VoiceRecordingService : Service() {
                 expectedLease = lease
             )
         }
+    }
+
+    private fun createRecordingFile(): File {
+        recorderStage = "create output file"
+        val folder = File(filesDir, "voice_notes").apply { mkdirs() }
+        val timestampPattern = if (voiceControlled) "yyyy-MM-dd_HH-mm-ss-SSS" else "yyyy-MM-dd_HH-mm-ss"
+        val timestamp = SimpleDateFormat(timestampPattern, Locale.US).format(Date())
+        val mediaContext = if (topicOnly) null else MediaControlGateway.currentVoiceNoteContext()
+        val sourceName = if (mediaContext?.isStandalone == false) safeFilePart(mediaContext.appName ?: "Media")
+            else "Standalone"
+        val extension = if (voiceControlled) "wav" else "m4a"
+        return File(folder, "RiderNote_${sourceName}_${timestamp}.$extension").also { outputFile = it }
     }
 
     private fun hasSpaceToStartRecording(): Boolean {
@@ -1790,7 +1882,11 @@ class VoiceRecordingService : Service() {
     }
 
     private fun startVoiceRecorder(file: File, lease: ControlLease) {
-        val preferredInput = prepareBluetoothInput()
+        val primePhone = speakerRecordingTarget != null
+        val preferredInput = if (primePhone) {
+            getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_INPUTS)
+                .firstOrNull { it.isSource && it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+        } else prepareBluetoothInput()
         val detector = checkNotNull(voiceStopDetector)
         val linkedMedia = !topicOnly && MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false
         val speechActivity = if (handsFreeRecording) runCatching { HandsFreeSpeechActivityDetector(this) }.getOrNull() else null
@@ -2155,14 +2251,28 @@ class VoiceRecordingService : Service() {
             },
             onFailure = { message ->
                 handler.post {
-                    if (isCurrentRecording(lease) && voiceRecorder === pcmRecorder && recordingStarted && !stopping) {
-                        ButtonEventStore.record(ButtonEvent.recordingResult(message, false))
-                        stopAndSave(if (message == "low device storage") message else "voice capture error", expectedLease = lease)
+                    if (isCurrentRecording(lease) && voiceRecorder === pcmRecorder && !stopping) {
+                        if (recordingStarted) {
+                            ButtonEventStore.record(ButtonEvent.recordingResult(message, false))
+                            stopAndSave(if (message == "low device storage") message else "voice capture error", expectedLease = lease)
+                        } else if (primePhone) {
+                            failRecordingStart("Phone microphone check failed: $message",
+                                lowStorage = message == "low device storage", expectedLease = lease)
+                        }
                     }
                 }
             },
-            requireBuiltInMic = false,
-            requirePreferredDevice = handsFreePocketBluetoothRecording
+            requireBuiltInMic = primePhone,
+            requirePreferredDevice = handsFreePocketBluetoothRecording,
+            onPrimed = if (!primePhone) null else ({
+                handler.post {
+                    if (isCurrentRecording(lease) && voiceRecorder === pcmRecorder && !stopping && !recordingStarted) {
+                        speakerMicPrimed = true
+                        recordingInputLabel = describeRecordingInput(pcmRecorder.routedDevice)
+                    }
+                }
+                Unit
+            })
         )
         voiceRecorder = pcmRecorder
         recorderStage = "start voice PCM capture"
@@ -2202,6 +2312,10 @@ class VoiceRecordingService : Service() {
     }
 
     private fun releaseCapture() {
+        speakerRecordingWatch?.let(handler::removeCallbacks)
+        speakerRecordingWatch = null
+        speakerRecordingPause = null
+        speakerMicPrimed = false
         recordingWakeCue.cancel()
         handsFreeStopFallback?.close()
         handsFreeStopFallback = null
@@ -2227,6 +2341,8 @@ class VoiceRecordingService : Service() {
         if (stopping) return
         stopping = true
         deferResumeUntilCallEnds = deferMediaResume
+        val failedSpeaker = speakerRecordingTarget != null
+        if (failedSpeaker) announcement.cancel()
         handler.removeCallbacks(beginAfterBeep)
         handler.removeCallbacks(announceHandsFreeRecordingStart)
         handler.removeCallbacks(callSafetyCheck)
@@ -2253,6 +2369,12 @@ class VoiceRecordingService : Service() {
                 if (!topicOnly) MediaControlGateway.finishVoiceNote(this, delayMs = mediaResumeDelayMs,
                     deferForCall = deferMediaResume)
                 completeStop(lease)
+            }
+        } else if (failedSpeaker && !deferMediaResume && !handsFreeBatteryStopPending &&
+            !CallControlGateway.hasOngoingCall(this) && recordingCueRoute.selectedSpeaker(requirePlayback = false)) {
+            HandsFreeSession.updateMessage(message ?: "Recording unavailable.")
+            announcement.playResource(R.raw.cue_hands_free_record_unavailable) {
+                if (isCurrentRecording(lease)) completeStop(lease)
             }
         } else {
             completeStop(lease)
@@ -2420,7 +2542,8 @@ class VoiceRecordingService : Service() {
     }
 
     private fun playStartBeepAndSchedule(lease: ControlLease) {
-        if (!isCurrentRecording(lease) || stopping || recorder != null || voiceRecorder != null || recordingStarted) return
+        if (!isCurrentRecording(lease) || stopping || recorder != null || recordingStarted) return
+        if (voiceRecorder != null && (speakerRecordingTarget == null || !speakerMicPrimed)) return
         val tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }.getOrNull()
         if (tone != null) handsFreeAudioMonitor?.beginMusicTone(START_BEEP_MS + START_BEEP_TAIL_MS)
         if (!isCurrentRecording(lease) || stopping) {
@@ -2818,6 +2941,7 @@ class VoiceRecordingService : Service() {
         handsFreePocketBluetoothRecording = false
         handsFreePocketBluetoothAddress = null
         handsFreeRecording = false
+        speakerRecordingTarget = null
         recordingFlowRequestedAtElapsedMs = 0L
         pauseRetryDeadlineElapsedMs = 0L
         recorderStage = "not started"

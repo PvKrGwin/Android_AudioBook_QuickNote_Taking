@@ -135,7 +135,10 @@ object RecordingController {
     fun blockingCloudRevision(context: Context) = pendingCloudRevision(context)
 
     /** Borrowed lease stays owned on refusal, until the caller finishes its feedback. */
-    internal fun prepareHandsFreeRecording(context: Context, standalone: Boolean, lease: ControlLease): String? {
+    internal fun prepareHandsFreeRecording(
+        context: Context, standalone: Boolean, lease: ControlLease,
+        speakerTarget: MediaControlGateway.VoicePlaybackTarget? = null
+    ): String? {
         val state = ControlOwnership.snapshot
         if (lease.owner != ControlOwner.HANDS_FREE || !ControlOwnership.isCurrent(lease) ||
             state.operation != ControlOperation.INPUT || state.phase != ControlPhase.ACCEPTED) return busyMessage()
@@ -143,14 +146,24 @@ object RecordingController {
         if (pendingCloudRevision(context) != null || deferredNoteStart != null) {
             return "Open Rider Notes to review the newer cloud version before recording"
         }
+        val anchor = (speakerTarget as? MediaControlGateway.VoicePlaybackTarget.Available)
+            ?.takeIf { it.wasPlaying && it.media.item != null }?.media
+        if (speakerTarget != null && (standalone || anchor == null)) {
+            return "Cannot identify the playing item. Check notification access and the player's media controls."
+        }
         if (!ControlOwnership.promote(lease, ControlOperation.RECORDING)) return busyMessage()
         try {
-            MediaControlGateway.prepareForVoiceNote(context, forceStandalone = standalone, voiceControlled = true)
+            MediaControlGateway.prepareForVoiceNote(context, forceStandalone = standalone,
+                voiceControlled = true, speakerAnchor = anchor)
         } catch (error: RuntimeException) {
             MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
+            if (anchor != null) return "The speaker media item changed or became unavailable. Say your wake phrase again."
             return "Recording could not start: ${error.javaClass.simpleName}"
         }
-        if (!markPreparing(context, lease, voiceControlled = true)) return busyMessage()
+        if (!markPreparing(context, lease, voiceControlled = true)) {
+            MediaControlGateway.finishVoiceNote(context, delayMs = 0L)
+            return busyMessage()
+        }
         acceptedRecordingId = lease.id
         return null
     }

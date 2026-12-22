@@ -13,6 +13,7 @@ internal class SpeakerWakeGate {
     private var possible = 0
     private var strongRise = 0
     private var speechRise = 0
+    private var maskedRise = 0
     private var soundRise = 0
     private var soundGap = 0
     private var soundBaseline = 0L
@@ -27,6 +28,7 @@ internal class SpeakerWakeGate {
         clearFrame()
         strongRise = 0
         speechRise = 0
+        maskedRise = 0
         soundRise = 0
         soundGap = 0
         soundBaseline = 0L
@@ -77,31 +79,39 @@ internal class SpeakerWakeGate {
             }
             if (++breakFrames >= 10) releaseLevel = 0L
         }
-        if (filled >= MIN_BACKGROUND_FRAMES && releaseLevel == 0L &&
+        if (filled >= EARLY_BACKGROUND_FRAMES && releaseLevel == 0L &&
             (triggeredAt < 0L || nowMs - triggeredAt >= COOLDOWN_MS)) {
-            // Start after 768 ms, then retain up to three seconds. A short pause
-            // in narration should not turn the next syllable into a new foreground voice.
+            // Only a strong speech onset over an audible background can use
+            // the shorter initial history. Retain up to three seconds thereafter.
             history.copyInto(sorted, endIndex = filled)
             sorted.sort(0, filled)
             val background = sorted[(filled - 1) * 3 / 4]
+            val ready = filled >= MIN_BACKGROUND_FRAMES
             // Count a strong onset while VAD settles. A smaller rise needs
             // full speech on both frames, even if the first frame was loud.
             val audible = energy >= MIN_ENERGY
-            strongRise = if (audible && speech + possible >= FRAME / 2 &&
+            strongRise = if ((ready || background >= SOUND_MIN_ENERGY) &&
+                audible && speech + possible >= FRAME / 2 &&
                 energy >= background * POWER_9_DB) strongRise + 1 else 0
-            speechRise = if (audible && speech >= FRAME / 2 &&
+            speechRise = if (ready && audible && speech >= FRAME / 2 &&
                 energy >= background * POWER_6_DB) speechRise + 1 else 0
             // A voice mixed into loud playback can look like noise to the speech
             // model. Freeze the upper quartile during a candidate so the
             // voice cannot become its own reference level.
             if (soundRise == 0) soundBaseline = background
-            if (energy >= SOUND_MIN_ENERGY && energy >= soundBaseline * POWER_3_DB) {
+            // When speech detection is unavailable or masked, a sustained 6 dB
+            // rise can act sooner. Never bridge gaps, borrow a speech vote or
+            // take this shortcut when playback is coming out of silence.
+            maskedRise = if (ready && audible && speech + possible == 0 &&
+                soundBaseline >= SOUND_MIN_ENERGY && energy >= soundBaseline * POWER_6_DB
+            ) maskedRise + 1 else 0
+            if (ready && energy >= SOUND_MIN_ENERGY && energy >= soundBaseline * POWER_3_DB) {
                 soundRise++
             } else if (soundRise > 0 && ++soundGap > 2) {
                 soundRise = 0
                 soundGap = 0
             }
-            if (strongRise >= 2 || speechRise >= 2 || soundRise >= SOUND_FRAMES) {
+            if (strongRise >= 2 || speechRise >= 2 || maskedRise >= MASKED_FRAMES || soundRise >= SOUND_FRAMES) {
                 triggeredAt = nowMs
                 reset()
                 releaseLevel = maxOf(MIN_ENERGY, 2L * background)
@@ -122,11 +132,13 @@ internal class SpeakerWakeGate {
     }
 
     private companion object {
+        const val EARLY_BACKGROUND_FRAMES = 12 // 384 ms for strong speech only
         const val MIN_BACKGROUND_FRAMES = 24
         const val FRAME = 512 // 32 ms at 16 kHz
         const val MIN_ENERGY = 130L * 130L * FRAME // about −48 dBFS
         const val SOUND_MIN_ENERGY = 82L * 82L * FRAME // about −52 dBFS
         const val POWER_3_DB = 1.995262315
+        const val MASKED_FRAMES = 4 // 128 ms without a speech hint
         const val SOUND_FRAMES = 6 // 192 ms, independent of speech classification
         const val POWER_9_DB = 7.943282347 // 10^(9/10)
         const val POWER_6_DB = 3.981071706 // 10^(6/10)

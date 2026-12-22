@@ -18,6 +18,19 @@ internal object PhoneSpeakerRoute {
     fun speaker(type: Int) = type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
         type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE
 
+    /** Some phones briefly withdraw the selected media port on Pause. Treat
+     * that gap as unknown. Do not send any command until selection returns. */
+    fun missingSelection(manager: AudioManager): SpeakerMediaState {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return SpeakerMediaState.ROUTE_CHANGED
+        return runCatching {
+            val communication = manager.communicationDevice?.type
+            if (manager.mode == AudioManager.MODE_NORMAL &&
+                (communication == null || communication == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE || speaker(communication)) &&
+                manager.getAudioDevicesForAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build()).isEmpty()) SpeakerMediaState.ROUTE_PENDING else SpeakerMediaState.ROUTE_CHANGED
+        }.getOrDefault(SpeakerMediaState.ROUTE_CHANGED)
+    }
+
     fun ids(
         selected: List<Port>,
         communicationType: Int?,

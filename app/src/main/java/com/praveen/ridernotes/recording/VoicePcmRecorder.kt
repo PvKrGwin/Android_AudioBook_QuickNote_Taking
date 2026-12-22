@@ -25,9 +25,11 @@ internal class VoicePcmRecorder(
     private val onPcm: (ShortArray, Int) -> Unit,
     private val onFailure: (String) -> Unit,
     private val requireBuiltInMic: Boolean = false,
-    private val requirePreferredDevice: Boolean = false
+    private val requirePreferredDevice: Boolean = false,
+    private val onPrimed: (() -> Unit)? = null
 ) {
     private val capturing = AtomicBoolean(false)
+    private val priming = if (onPrimed != null) SpeakerRecordingPriming() else null
     private var input: AudioRecord? = null
     private var output: PcmWaveFile? = null
     private var reader: Thread? = null
@@ -40,6 +42,7 @@ internal class VoicePcmRecorder(
     @SuppressLint("MissingPermission")
     fun start() {
         check(input == null) { "Voice recording has already started." }
+        check(priming == null || requireBuiltInMic) { "Only the built-in microphone can be primed." }
         val strictPreferred = if (requirePreferredDevice) {
             check(!requireBuiltInMic) { "Recording cannot require both the phone and Bluetooth microphones." }
             val selected = preferredRouteDevice(preferredDevice)
@@ -86,6 +89,25 @@ internal class VoicePcmRecorder(
         }
     }
 
+    /** Keep the verified stream open across the announcement. The reader drops
+     * the whole read that straddles the service's post-beep boundary. */
+    fun primedReady(): Boolean {
+        val audio = input ?: return false
+        return capturing.get() && usablePhoneInput(audio) && priming?.ready(SystemClock.elapsedRealtime()) == true
+    }
+
+    fun beginSavingPrimed(): Boolean {
+        val gate = priming ?: return false
+        val audio = input ?: return false
+        return capturing.get() && usablePhoneInput(audio) && gate.beginSaving(SystemClock.elapsedRealtime())
+    }
+
+    private fun usablePhoneInput(audio: AudioRecord): Boolean = runCatching {
+        audio.recordingState == AudioRecord.RECORDSTATE_RECORDING &&
+            audio.routedDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_MIC &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || audio.activeRecordingConfiguration?.isClientSilenced != true)
+    }.getOrDefault(false)
+
     private fun readMicrophone(audio: AudioRecord, wave: PcmWaveFile,
                                strictPreferred: VoicePcmPreferredRoutePolicy.Device?) {
         val samples = ShortArray(CHUNK_SAMPLES)
@@ -104,6 +126,7 @@ internal class VoicePcmRecorder(
                 // Strict Bluetooth routing must reach its deadline even when a
                 // disconnected device leaves native capture without any audio.
                 val readMode = if (preferredRoute != null) AudioRecord.READ_NON_BLOCKING else AudioRecord.READ_BLOCKING
+                val savingBeforeRead = priming?.saving ?: true
                 val count = audio.read(samples, 0, samples.size, readMode)
                 if (!capturing.get()) break
                 if (count < 0) throw IOException("The microphone stopped supplying audio ($count).")
@@ -133,6 +156,14 @@ internal class VoicePcmRecorder(
                     SystemClock.sleep(10L)
                     continue
                 }
+                if (priming != null && !savingBeforeRead) {
+                    if (priming.observe(samples, count, SystemClock.elapsedRealtime()) && capturing.get()) {
+                        check(usablePhoneInput(audio)) { "The phone microphone is unavailable or silenced." }
+                        onPrimed?.invoke()
+                    }
+                    // This buffer must never enter either the note or the voice commands.
+                    continue
+                }
                 for (index in 0 until count) {
                     val sample = samples[index].toInt()
                     encoded[index * BYTES_PER_SAMPLE] = sample.toByte()
@@ -145,6 +176,7 @@ internal class VoicePcmRecorder(
             failure = error
         } finally {
             val unexpected = capturing.getAndSet(false)
+            priming?.close()
             val finalizationError = wave.finish().exceptionOrNull()
             if (unexpected) {
                 val cause = failure ?: finalizationError
@@ -159,6 +191,7 @@ internal class VoicePcmRecorder(
 
     fun stop() {
         capturing.set(false)
+        priming?.close()
         input?.let { audio ->
             runCatching {
                 if (audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) audio.stop()
@@ -270,5 +303,57 @@ internal class VoicePcmRecorder(
             .put("data".toByteArray(Charsets.US_ASCII))
             .putInt(size.toInt())
             .array()
+    }
+}
+
+/** Separate input health from speech activity. Even very quiet nonzero PCM
+ * counts. Never require a spoken word before the user hears the start cue. */
+internal class SpeakerRecordingPriming {
+    @Volatile var saving = false
+        private set
+    private var closed = false
+    private var primed = false
+    private var liveSamples = 0
+    private var lastReadMs = -1L
+    private var lastSignalMs = -1L
+
+    /** Notify the reader exactly once after two normal 40 ms buffers. */
+    @Synchronized
+    fun observe(samples: ShortArray, count: Int, nowMs: Long): Boolean {
+        if (closed || saving || count !in 1..samples.size || nowMs < 0L || nowMs < lastReadMs) return false
+        if (nowMs - lastReadMs > MAX_READ_GAP_MS) liveSamples = 0
+        lastReadMs = nowMs
+        if ((0 until count).none { samples[it].toInt() != 0 }) {
+            liveSamples = 0
+            return false
+        }
+        lastSignalMs = nowMs
+        if (primed) return false
+        liveSamples += count
+        if (liveSamples < VoicePcmRecorder.SAMPLE_RATE * 80 / 1000) return false
+        primed = true
+        return true
+    }
+
+    @Synchronized
+    fun ready(nowMs: Long): Boolean = !closed && primed && !saving &&
+        nowMs - lastReadMs in 0L..MAX_READ_GAP_MS && nowMs - lastSignalMs in 0L..MAX_SIGNAL_GAP_MS
+
+    @Synchronized
+    fun beginSaving(nowMs: Long): Boolean {
+        if (!ready(nowMs)) return false
+        saving = true
+        return true
+    }
+
+    @Synchronized
+    fun close() {
+        closed = true
+        saving = false
+    }
+
+    private companion object {
+        const val MAX_READ_GAP_MS = 250L
+        const val MAX_SIGNAL_GAP_MS = 750L
     }
 }

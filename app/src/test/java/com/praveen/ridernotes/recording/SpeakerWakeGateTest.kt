@@ -85,6 +85,44 @@ class SpeakerWakeGateTest {
         assertTrue(feed(1_410, 1, POSSIBLE_SPEECH, chunk = 64))
     }
 
+    @Test fun onlyStrongSpeechOverAudiblePlaybackCanUseShortInitialHistory() {
+        assertFalse(feed(500, 12, NO_SPEECH))
+        assertFalse(feed(1_500, 1, POSSIBLE_SPEECH))
+        assertTrue(feed(1_500, 1, SPEECH))
+
+        gate.reset()
+        now += 5_000L
+        assertFalse(feed(500, 12, NO_SPEECH))
+        assertFalse(feed(1_100, 2, SPEECH))
+        assertFalse(feed(2_000, 6, NO_SPEECH))
+
+        gate.reset()
+        assertFalse(feed(0, 12, NO_SPEECH))
+        assertFalse(feed(1_500, 2, SPEECH))
+    }
+
+    @Test fun sharpMaskedRiseDipsOnFourthConsecutiveFrameAndCannotExtendItself() {
+        for (hint in listOf(NO_SPEECH, RecordingSpeechActivity.UNAVAILABLE)) {
+            gate.reset()
+            now += 5_000L
+            assertFalse(feed(500, 32, hint))
+            assertFalse(feed(1_000, 3, hint, chunk = 640))
+            assertTrue(feed(1_000, 1, hint, chunk = 64))
+            assertFalse(feed(1_000, 170, hint))
+            assertFalse(feed(4_000, 6, hint))
+        }
+    }
+
+    @Test fun sharpMaskedRiseCannotJoinAcrossAGapOrStartFromSilence() {
+        assertFalse(feed(500, 32, NO_SPEECH))
+        assertFalse(feed(1_500, 2, NO_SPEECH))
+        assertFalse(feed(500, 1, NO_SPEECH))
+        assertFalse(feed(1_500, 3, NO_SPEECH))
+        gate.reset()
+        assertFalse(feed(0, 32, NO_SPEECH))
+        assertFalse(feed(1_500, 5, NO_SPEECH))
+    }
+
     @Test fun strongOnsetContinuesWhenPossibleSpeechBecomesSpeech() {
         assertFalse(feed(500, 30))
         assertFalse(feed(1_500, 1, POSSIBLE_SPEECH))

@@ -125,7 +125,7 @@ internal class HandsFreePlaybackAcknowledgement(
         ) { hold ->
             // Capture an intentionally cancelled pending resume in the hold first,
             // so Pause can acknowledge it even when the player is already quiet.
-            MediaControlGateway.cancelPendingResumeForPlayback(lease)
+            MediaControlGateway.cancelPendingResumeForPlayback(lease, rewind = command is VoiceCommand.Rewind)
             val target = hold.target
             if (target is VoicePlaybackTarget.Unavailable) {
                 reportFailure(hold, target.result, onFinished)

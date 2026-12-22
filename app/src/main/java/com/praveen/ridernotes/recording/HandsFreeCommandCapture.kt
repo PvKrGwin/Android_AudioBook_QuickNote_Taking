@@ -91,6 +91,8 @@ internal class HandsFreeCommandCapture(
     private val wakeRoute = VoiceCueAudioRoute(context)
     private var heldFocus: AudioFocusRequest? = null
     private var speakerWake = false
+    private var speakerTurnLease: ControlLease? = null
+    private var speakerWatch: Runnable? = null
     @Volatile private var wakeFocusStatus = ""
     private val wakeAcknowledgement = RequiredWakeAcknowledgement(context, onInternalAudioChanged)
     @Volatile private var microphoneRouteRevision = 0L
@@ -235,6 +237,7 @@ internal class HandsFreeCommandCapture(
             }
             windowGeneration++
             windowLease = lease
+            speakerTurnLease = null
             // Some players pause as soon as the wake cue takes transient focus.
             // Preserve the original item and play state for this whole wake turn.
             commandPlaybackTarget = lease to MediaControlGateway.voicePlaybackTarget(appContext)
@@ -496,10 +499,19 @@ internal class HandsFreeCommandCapture(
             scheduleWindowExpiry(generation)
             resetRequested.set(true)
             speakerWake = !preferBluetoothWake && wakeRoute.selectedSpeaker(requirePlayback = true)
-            // Preserve the playing item in beginWindow, request quiet, then
-            // restore the shared media level for the chime. Never wait for a player callback.
+            // Pause the pre-focus item first. Transient focus alone can be
+            // delayed or cause playback to come back during Record handoff.
+            val quiet = if (speakerWake) {
+                val lease = windowLease ?: return
+                speakerTurnLease = lease
+                val now = SystemClock.elapsedRealtime()
+                SpeakerMediaPause(now).also {
+                    it.observed(MediaControlGateway.checkSpeakerMedia(appContext, lease, playbackTargetFor(lease),
+                        requestPause = true, duringWake = true), now, requested = true)
+                }
+            } else null
             val granted = requestFocus(if (speakerWake) speakerFocus else focus)
-            speakerPlayback?.restore()
+            if (!speakerWake) speakerPlayback?.restore()
             val mode = if (speakerWake) "speaker · transient" else "allow ducking"
             wakeFocusStatus = "Wake audio focus · $mode · " + if (granted) "granted" else "unavailable"
             onDiagnostics(commandDiagnostics())
@@ -509,10 +521,59 @@ internal class HandsFreeCommandCapture(
                 postIfOpen microphoneReady@{
                     if (synchronized(windowLock) { audioPreparationGeneration != audioGeneration } ||
                         !isCurrentWindow(generation)) return@microphoneReady
-                    playWakeCue(generation)
+                    if (quiet != null) awaitSpeakerQuiet(generation, quiet) else playWakeCue(generation)
                 }
             }
             if (!requested) failPendingWake(generation, "Command microphone request unavailable")
+    }
+
+    /** Keep checking only the original player through the cue and answer.
+     * The app's own chime can mark music active, so check the system-wide
+     * playback bit only before the cue. Never wait forever for a media app. */
+    private fun awaitSpeakerQuiet(generation: Long, quiet: SpeakerMediaPause) {
+        val lease = speakerTurnLease ?: return
+        val target = playbackTargetFor(lease)
+        val watch = object : Runnable {
+            private var cueStarted = false
+            override fun run() {
+                if (speakerWatch !== this || !isCurrentWindow(generation) || speakerTurnLease != lease) return
+                val now = SystemClock.elapsedRealtime()
+                val request = quiet.mayRequestPause(now)
+                val state = MediaControlGateway.checkSpeakerMedia(appContext, lease, target, request, duringWake = true)
+                quiet.observed(state, now, request)
+                if (state == SpeakerMediaState.ROUTE_CHANGED) {
+                    if (!cueStarted) failPendingWake(generation, "Phone speaker route changed")
+                    return
+                }
+                if (!cueStarted) {
+                    val music = runCatching { manager.isMusicActive }.getOrDefault(true)
+                    when (quiet.wake(state, music, now)) {
+                        SpeakerMediaPause.Wake.CANCEL -> {
+                            failPendingWake(generation, "Phone speaker route unavailable")
+                            return
+                        }
+                        SpeakerMediaPause.Wake.WAIT -> {
+                            main.postDelayed(this, 60L)
+                            return
+                        }
+                        SpeakerMediaPause.Wake.READY -> {
+                            speakerPlayback?.restore()
+                            wakeFocusStatus += " · quiet before chime"
+                        }
+                        SpeakerMediaPause.Wake.FOCUS_ONLY -> {
+                            // Preserve the bounded dip for an uncooperative player.
+                            wakeFocusStatus += " · player quiet unconfirmed"
+                        }
+                    }
+                    cueStarted = true
+                    playWakeCue(generation)
+                }
+                if (speakerWatch === this && target is MediaControlGateway.VoicePlaybackTarget.Available &&
+                    target.wasPlaying && target.media.item != null) main.postDelayed(this, 200L)
+            }
+        }
+        speakerWatch = watch
+        watch.run()
     }
 
     private fun requestFocus(request: AudioFocusRequest): Boolean {
@@ -808,6 +869,7 @@ internal class HandsFreeCommandCapture(
                 }
             },
             onResult = { played, details ->
+                if (speakerWake && isCurrentWindow(generation)) speakerPlayback?.restore()
                 if (played && isCurrentWindow(generation)) openCommandWindow(generation, details, 0L)
                 else failPendingWake(generation, details)
             }
@@ -904,12 +966,15 @@ internal class HandsFreeCommandCapture(
             directBackWindow = false
             if (releaseLease) {
                 awaitingRewindDuration = false
+                speakerTurnLease = null
                 commandPlaybackTarget = null
                 commandVolumeTarget = null
                 wakeSpeakerFloorDbfs = null
             }
             previous
         }
+        speakerWatch?.let(main::removeCallbacks)
+        speakerWatch = null
         speakerPlayback?.restore()
         cancelWakeCueAudio()
         cancelPersonalWakeProbe()
@@ -1082,7 +1147,7 @@ internal class HandsFreeCommandCapture(
                 }
             }
             postIfOpen {
-                speakerPlayback?.restore()
+                if (!speakerWake) speakerPlayback?.restore()
                 cancelPersonalWakeProbe()
                 // Audio from different routes must not be joined into one command.
                 if (interrupted != null && endWindow(releaseLease = false, expectedGeneration = interrupted.first)) {
@@ -1232,6 +1297,9 @@ internal class HandsFreeCommandCapture(
         synchronized(windowLock) {
             commandPlaybackTarget?.takeIf { it.first == lease && ControlOwnership.isCurrent(lease) }?.second
         }
+
+    fun speakerTargetFor(lease: ControlLease): MediaControlGateway.VoicePlaybackTarget? =
+        if (speakerTurnLease == lease && !preferBluetoothWake) playbackTargetFor(lease) else null
 
     fun volumeTargetFor(lease: ControlLease): MediaControlGateway.VoicePlaybackTarget? =
         synchronized(windowLock) {
