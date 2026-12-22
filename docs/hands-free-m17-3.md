@@ -1,5 +1,32 @@
 # M17.3 hands-free recognition
 
+## Review wake detections
+
+Stop listening and open **Home → Hands-free listening → Show wake log**. Logging is off by default. Turn on **Log hands-free wake events**, choose any optional details, then start listening. Only accepted wakes create events. The log does not start another microphone or force an extra transcription.
+
+* **Measurements and transcripts** include the wake phrase, outcome, available phone, Scrib and Google results, microphone route, playback, device settings, speech levels, the effective recognition thresholds and personal voice decisions where evaluated. Missing results mean that the engine did not provide a result. The phone snapshot includes the delay between wake and observation. The pre-cue media target identifies what was playing before a temporary pause.
+* **Keep short audio clips** is optional. It can save up to 3.5 seconds of wake audio including surrounding sound and up to three seconds from the most recent complete command attempt. These clips can capture nearby voices or media. During a note the logger accepts measurements and explicitly addressed commands only. It never saves note audio. **Include media titles** is a separate choice.
+* Each completed turn including a wake without a command asks **Did you mean to wake Rider Notes?** A silent Android notification offers **Yes · TP** and **No · FP**. Dismiss it to review later. Only the six newest questions stay in the notification tray. With notifications disabled or while driving, review the list when parked. Opening the main app can end hands-free as usual. Rating from a notification does not open it.
+* In **Details and review**, label the wake separately from the command. If you said Hey Notes and the app missed Record, choose **TP** and **Missed**. If narration woke the app, choose **FP** and identify the environment. **Unsure** keeps it pending. Add what you actually said or heard. A Back question and its amount stay together. For clips, review audio privately before sharing.
+
+Events stay in private no-backup storage. Turning logging off retains previous reviews. Delete one event from Details or clear all local events. At 500 events, 96 MiB of log data or low free space, export and clear local events before continuing. Only completed events are persisted. A process kill during a turn can lose that turn.
+
+### Export and compare
+
+Choose **Export all events**. The ZIP excludes recorded clips by default even if you collected them. It contains transcripts, collected media details and summaries of all saved enrollment phrases. Include clips only if everyone recorded is comfortable sharing them. **Send to Cloud 1** places a fresh ZIP in **RiderNotes-WakeLogs** inside the linked primary folder. To keep it outside a shared folder choose another parent folder instead. This manual export uses the selected provider independently of note sync. It does not publish a note revision, add a note attachment or trigger a mirror. Verification checks the provider's readback. Your provider may still need time to upload. Clearing the local log does not delete exported ZIPs.
+
+Start with the same phrase and settings in a quiet room, then with spoken media through the phone speaker, then on Bluetooth. Keep your distance and media volume similar across repeats. Label unintended wakes during playback too. Compare one change at a time. Background is estimated in microphone dBFS, including any playback and speech. The estimate cannot establish who spoke. The optional spectrum overlap measures similarity of frequency bands. It is not a probability that the speaker is you.
+
+Extract **manifest.json** for the event index and **comparison.json** for reviewed groups. Each **events/&lt;id&gt;/event.json** carries its label, available results and a reference to a summary in **references/**. The app compares matching saved phrases on the same input. It never exports raw voice templates. Original enrollment audio was not retained. The in-note grammar has no personal voice evaluation.
+
+For several exports, run this from the repository with Python 3.9 or later.
+
+```powershell
+python scripts/analyze_wake_logs.py first.zip second.zip --output report.json
+```
+
+The report counts each event once, separates wake labels from command mistakes and estimates which reviewed phone-speaker wakes would fall below a stricter threshold. Pending events do not count as false wakes. Accepted wakes cannot measure missed wakes or false alarms per hour. Keep a separate tally of attempts and session length for those measures. No analysis changes the active model or thresholds.
+
 ## Try it on your phone
 
 1. Stop listening. Open **Home → Hands-free listening → Show settings**.

@@ -60,6 +60,10 @@
             </intent-filter>
         </activity-alias>
 
+        <receiver
+            android:name=".recording.WakeReviewReceiver"
+            android:exported="false" />
+
         <service
             android:name=".recording.RiderRecordTileService"
             android:icon="@drawable/ic_rider_record"

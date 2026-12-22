@@ -1596,7 +1596,9 @@ class VoiceRecordingService : Service() {
                 linkedMedia = !topicOnly && MediaControlGateway.currentVoiceNoteContext()?.isStandalone == false,
                 phoneInput = if (!handsFreeRecording || handsFreePocketBluetoothRecording) null else ({
                     voiceRecorder?.routedDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
-                })) }.getOrElse { error ->
+                }),
+                logInputType = if (handsFreeRecording) ({ voiceRecorder?.routedDevice?.type }) else null,
+                pocketBluetooth = handsFreePocketBluetoothRecording) }.getOrElse { error ->
                 val message = "Offline voice stop could not start. Use Rider Record for a standard note."
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
                 failRecordingStart("$message ${error.javaClass.simpleName}")
@@ -1898,6 +1900,8 @@ class VoiceRecordingService : Service() {
             // Claim Exit before posting. A recording-limit callback already in
             // the main queue may save first, but must still end this session.
             if (command == VoiceCommand.ExitHandsFree) recordingExitRequest.request(lease)
+            // Only the winner of the local/Scrib race completes the wake event.
+            runCatching { detector.recordAcceptedStop(source, words, command) }
             handler.post {
                 if (lease.owner == ControlOwner.HANDS_FREE && isCurrentRecording(lease) &&
                     voiceStopDetector === detector && recordingStarted && !stopping) {
@@ -1935,6 +1939,7 @@ class VoiceRecordingService : Service() {
             onContinuationReply = { reply, words, generation ->
                 detector.queueContinuationReply(reply, words, generation)
             },
+            onCommandMiss = detector::recordScribMiss,
             acceptsResult = { detectorFinished.get() || detector.acceptsFallbackResult() }
         ) else null
         handsFreeStopFallback = fallback

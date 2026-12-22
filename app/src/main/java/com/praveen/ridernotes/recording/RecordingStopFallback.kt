@@ -23,6 +23,7 @@ internal class RecordingStopFallback(
     private val awaitingRewindDuration: () -> Boolean = { false },
     private val awaitingContinuation: () -> Boolean = { false },
     private val onContinuationReply: (RecordingContinuationReply, String, Long) -> Unit = { _, _, _ -> },
+    private val onCommandMiss: (Long, String) -> Unit = { _, _ -> },
     private val acceptsResult: () -> Boolean = { true }
 ) : AutoCloseable {
     private data class Candidate(val samples: FloatArray, val commandGeneration: Long?)
@@ -71,6 +72,7 @@ internal class RecordingStopFallback(
                     isDecodedScribText(text)) {
                     // This was an explicitly opened command window. Keep actual
                     // unrecognized words visible so the user can diagnose speech.
+                    onCommandMiss(capturedGeneration, text)
                     onDiagnostic("Scrib fallback words: $text\nNo complete recording-end command recognized")
                 } else {
                     // Do not display or store unrelated dictation.

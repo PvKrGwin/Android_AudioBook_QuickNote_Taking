@@ -18,11 +18,20 @@ import java.util.Locale
 internal class VoiceStopDetector(
     context: Context,
     private val linkedMedia: Boolean = true,
-    private val phoneInput: (() -> Boolean)? = null
+    private val phoneInput: (() -> Boolean)? = null,
+    logInputType: (() -> Int?)? = null,
+    pocketBluetooth: Boolean = false
 ) : AutoCloseable {
     private val options = WakeListeningPreferences.read(context)
+    private val wakeLog = logInputType?.let { route ->
+        runCatching {
+            val log = WakeLog(context, options, inNote = true, pocketBluetooth = pocketBluetooth)
+            if (log.enabled) RecordingWakeLog(log, route) else null
+        }.getOrNull()
+    }
     private val speakerWakeLevel = if (phoneInput == null) null else SpeakerWakeLevel.create(options,
         bluetoothWake = false, routeSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU)
+    private val levelMeter = speakerWakeLevel?.live ?: if (wakeLog != null) SpeakerWakeLevel.Meter() else null
     private val wakeRoute = speakerWakeLevel?.let { VoiceCueAudioRoute(context) }
     private val detector = ChitChatWakePcm(
         context,
@@ -60,8 +69,12 @@ internal class VoiceStopDetector(
         if (closed || count <= 0) return null
         val now = SystemClock.elapsedRealtime()
         gate.expire(now)?.let {
+            if (it is RecordingStopCommandGate.Event.Expired) {
+                if (it.announceSuspended) wakeLog?.finish("no_command", "Window expired")
+                else wakeLog?.finish("cue_failed", "Cue watchdog expired")
+            }
             detector.reset()
-            speakerWakeLevel?.live?.reset()
+            levelMeter?.reset()
             resetCommandCapture()
             resetPending = false
             return it
@@ -75,6 +88,7 @@ internal class VoiceStopDetector(
                 pendingRewindRequest = null
                 pendingContinuationReply = null
                 gate.requestContinuation(deadline, now)?.let {
+                    wakeLog?.resetAmbient()
                     resetPending = true
                     return it
                 }
@@ -92,6 +106,7 @@ internal class VoiceStopDetector(
         pendingRewindRequest?.let { (expected, words) ->
             pendingRewindRequest = null
             if (gate.generation == expected) gate.requestRewindDuration(words, now)?.let {
+                wakeLog?.scribBack(words)
                 resetPending = true
                 return it
             }
@@ -99,31 +114,49 @@ internal class VoiceStopDetector(
         if (!gate.acceptsAudio(now)) return null
         if (resetPending) {
             detector.reset()
-            speakerWakeLevel?.live?.reset()
+            levelMeter?.reset()
             resetCommandCapture(gate.bareCommandGeneration(now))
             resetPending = false
         }
         if (gate.phase == RecordingStopCommandGate.Phase.WAITING_WAKE)
-            speakerWakeLevel?.live?.observe(samples, count)
-        if (detector.accept(samples, count)) {
-            recordingKeyword(detector.lastMatchedKeyword)?.let { keyword ->
-                // Filter only a wake that would open a new command window.
-                // Direct Stop/Exit and an already-open window retain their own rules.
-                if (keyword == RecordingStopCommandGate.Keyword.WAKE && speakerWakeLevel != null &&
-                    gate.phase == RecordingStopCommandGate.Phase.WAITING_WAKE) {
-                    val phone = phoneInput?.invoke() == true
-                    if (!speakerWakeLevel.accepts(speakerWakeLevel.live.finish(), phone,
-                            phone && wakeRoute?.selectedSpeaker(requirePlayback = false) == true)) return null
-                }
-                gate.match(keyword, detector.lastMatchedText.orEmpty(), SystemClock.elapsedRealtime())?.let { return it }
-            }
-        }
+            levelMeter?.observe(samples, count)
         val rms = kotlin.math.sqrt((0 until count).sumOf {
             val sample = samples[it] / 32768.0
             sample * sample
         } / count)
-        acceptCommandAudio(samples, count, rms >= 0.006, now)?.let { return it }
-        return gate.afterAudio(rms >= 0.008, count, now)?.also { resetPending = true }
+        wakeLog?.observe(gate.phase, rms, count)
+        if (detector.accept(samples, count)) {
+            recordingKeyword(detector.lastMatchedKeyword)?.let { keyword ->
+                // Filter only a wake that would open a new command window.
+                // Direct Stop/Exit and an already-open window retain their own rules.
+                var measuredDbfs: Double? = null
+                if (keyword == RecordingStopCommandGate.Keyword.WAKE &&
+                    gate.phase == RecordingStopCommandGate.Phase.WAITING_WAKE) {
+                    measuredDbfs = levelMeter?.finish()
+                    if (speakerWakeLevel != null) {
+                        val phone = phoneInput?.invoke() == true
+                        if (!speakerWakeLevel.accepts(measuredDbfs, phone,
+                                phone && wakeRoute?.selectedSpeaker(requirePlayback = false) == true)) return null
+                    }
+                }
+                gate.match(keyword, detector.lastMatchedText.orEmpty(), SystemClock.elapsedRealtime())?.let { event ->
+                    if (event is RecordingStopCommandGate.Event.WakeDetected) {
+                        wakeLog?.begin(event.words, detector.lastMatchedKeyword, measuredDbfs, speakerWakeLevel?.detail)
+                    } else if (event is RecordingStopCommandGate.Event.ContinuationAnswered &&
+                        keyword == RecordingStopCommandGate.Keyword.ADDRESSED_EXIT) {
+                        // Bare answers to the continuation question are not wakes.
+                        wakeLog?.accepted("Local keyword detector", event.words, VoiceCommand.ExitHandsFree,
+                            detector.lastMatchedKeyword)
+                    }
+                    return event
+                }
+            }
+        }
+        acceptCommandAudio(samples, count, rms >= LOCAL_COMMAND_RMS, now)?.let { return it }
+        return gate.afterAudio(rms >= 0.008, count, now)?.also {
+            wakeLog?.cueRequested()
+            resetPending = true
+        }
     }
 
     /** PCM-thread only, called while synchronized with cue completion and close. */
@@ -178,6 +211,7 @@ internal class VoiceStopDetector(
                     !windowStillOpen -> "Recording command arrived after its wake window expired"
                     else -> "No complete ending command in local words · listening window remains open"
                 }
+                wakeLog?.local(text, commandStatus, event is RecordingStopCommandGate.Event.RewindAmountRequested)
                 // A failed utterance cannot prefix a later command or retain an
                 // old Back amount. Keep its actual words available to diagnostics.
                 if (event == null) resetCommandCapture(generation)
@@ -208,6 +242,23 @@ internal class VoiceStopDetector(
         runCatching { commandRecognizer?.close() }
         commandRecognizer = null
         commandUtterance.reset()
+    }
+
+    fun recordScribMiss(expectedGeneration: Long, words: String) {
+        if (wakeLog == null) return
+        synchronized(this) {
+            if (!closed && RecordingWakeLog.acceptsScribMiss(gate, expectedGeneration, SystemClock.elapsedRealtime()))
+                wakeLog.miss(words)
+        }
+    }
+
+    fun recordAcceptedStop(source: String, words: String, command: VoiceCommand) {
+        if (wakeLog == null) return
+        synchronized(this) {
+            val keyword = if (source == "Local keyword detector") detector.lastMatchedKeyword else null
+            wakeLog.accepted(source, words, command, keyword,
+                if (keyword != null) levelMeter?.finish() else null)
+        }
     }
 
     @Synchronized
@@ -266,6 +317,7 @@ internal class VoiceStopDetector(
     @Synchronized
     fun finishWakeCue(generation: Long, tailMs: Long): Boolean {
         if (closed || !gate.finishCue(generation, SystemClock.elapsedRealtime(), tailMs)) return false
+        wakeLog?.cue(tailMs)
         resetPending = true
         return true
     }
@@ -273,6 +325,7 @@ internal class VoiceStopDetector(
     @Synchronized
     fun rejectWakeCue(generation: Long): Boolean {
         if (closed || !gate.rejectWakeCue(generation, SystemClock.elapsedRealtime())) return false
+        wakeLog?.finish("cue_failed", "Wake cue unavailable")
         resetPending = true
         return true
     }
@@ -301,6 +354,7 @@ internal class VoiceStopDetector(
     override fun close() {
         if (closed) return
         closed = true
+        wakeLog?.finish("cancelled", "Recording listener closed")
         pendingRewindRequest = null
         pendingContinuationDeadline = null
         pendingContinuationReply = null
@@ -315,6 +369,7 @@ internal class VoiceStopDetector(
 
     companion object {
         const val SAMPLE_RATE = 16_000
+        const val LOCAL_COMMAND_RMS = 0.006
         private const val MODEL = "voice-keyword"
         private const val ENCODER = "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
         private const val DECODER = "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"

@@ -81,6 +81,7 @@ internal fun HandsFreeListeningSettings(
     }
     var showCommands by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showWakeLog by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestCanStart by rememberUpdatedState(canStart)
@@ -173,6 +174,7 @@ internal fun HandsFreeListeningSettings(
                 }
                 HandsFreeSectionToggle("commands", showCommands, { showCommands = !showCommands })
                 HandsFreeSectionToggle("settings", showSettings, { showSettings = !showSettings })
+                HandsFreeSectionToggle("wake log", showWakeLog, { showWakeLog = !showWakeLog })
                 HandsFreeSectionToggle("diagnostics", showDiagnostics, {
                     if (showDiagnostics) stopSignalTest()
                     showDiagnostics = !showDiagnostics
@@ -182,6 +184,7 @@ internal fun HandsFreeListeningSettings(
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             if (showCommands) HandsFreeCommandList()
+            if (showWakeLog) WakeLogPanel()
             if (showSettings) {
                 Text("Settings", fontWeight = FontWeight.SemiBold)
                 Text("Changes apply the next time you start listening.", style = MaterialTheme.typography.bodySmall)
@@ -454,6 +457,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                 HandsFreeSectionToggle("commands", showCommands, { showCommands = !showCommands }, contentColor)
                 HandsFreeSectionToggle("diagnostics", showDiagnostics, { showDiagnostics = !showDiagnostics }, contentColor)
             }
+            WakeQuestion(state.startedAtElapsedMs)
             if (showCommands || showDiagnostics) {
                 // This banner sits above the page scroll; keep its actions reachable when expanded.
                 Column(

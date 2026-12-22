@@ -18,21 +18,27 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** The reader submits clips and drains results. Only the worker touches its
- * own native models. Pending keyword decisions carry no audio. The original
- * transcript retains one bounded clip for a same-mic voice check on the reader. */
+ * own native models. With event logging enabled, one accepted keyword can
+ * retain its bounded microphone clip until delivery or cancellation. */
 internal class WakeEnhancementWorker(
     private val context: Context,
-    private val options: WakeListeningPreferences.Options
+    private val options: WakeListeningPreferences.Options,
+    private val logAcceptedWake: Boolean = false
 ) : AutoCloseable {
     private val executor = Executors.newSingleThreadExecutor { Thread(it, "RiderWakeEnhancement") }
     private val busy = AtomicBoolean()
     private val closed = AtomicBoolean()
-    private val pending = AtomicReference<(() -> Unit)?>(null)
+    class AcceptedSample(val audio: FloatArray, val words: String?, val check: String)
+    class Pending(private val sample: AcceptedSample?, private val callback: () -> Unit) {
+        fun clear() { sample?.audio?.fill(0f) }
+        fun deliver() = try { callback() } finally { clear() }
+    }
+    private val pending = AtomicReference<Pending?>(null)
     private class Transcript(val audio: FloatArray, val deliver: () -> Unit)
     private val transcript = AtomicReference<Transcript?>(null)
     private val decoding = AtomicBoolean()
     private val waiting = WakeClipSlot() // reader-owned, at most one waiting clip
-    private val sourceMeter = if (options.filterSpeakerWakeLevel) SpeakerWakeLevel.Meter() else null
+    private val sourceMeter = if (options.filterSpeakerWakeLevel || logAcceptedWake) SpeakerWakeLevel.Meter() else null
     private var spotter: ChitChatWakePcm? = null
     private var earlySpotter: ChitChatWakePcm? = null
     private var verifier: VoiceSignatureVerifier? = null
@@ -40,7 +46,7 @@ internal class WakeEnhancementWorker(
 
     fun drain() {
         if (!busy.get()) {
-            pending.getAndSet(null)?.invoke()
+            pending.getAndSet(null)?.deliver()
             waiting.runNext()
         }
         transcript.getAndSet(null)?.let {
@@ -50,7 +56,7 @@ internal class WakeEnhancementWorker(
 
     fun discardQueued() {
         waiting.clear()
-        pending.set(null)
+        pending.getAndSet(null)?.clear()
         transcript.getAndSet(null)?.audio?.fill(0f)
     }
 
@@ -93,7 +99,7 @@ internal class WakeEnhancementWorker(
     }
 
     fun submit(clip: WakeEnhancementWindow.Clip, capturedAt: Long, eligible: () -> Boolean,
-               result: (String, VoiceWakeAddress?, TimedWakeWords?, Double?) -> Unit) {
+               result: (String, VoiceWakeAddress?, TimedWakeWords?, Double?, AcceptedSample?) -> Unit) {
         val lifetime = if (clip.early) 1_500L else 3_000L
         fun current() = !closed.get() && SystemClock.elapsedRealtime() - capturedAt < lifetime && eligible()
         if (!current()) {
@@ -108,6 +114,7 @@ internal class WakeEnhancementWorker(
         }
         busy.set(true)
         executor.execute {
+            var sample: AcceptedSample? = null
             try {
                 val reports = mutableListOf<String>()
                 var accepted: VoiceWakeAddress? = null
@@ -131,17 +138,30 @@ internal class WakeEnhancementWorker(
                     // A soft-word gain retry must never raise the measured level.
                     // Carry only the result for this direction through the async callback.
                     if (address != null && sourceMeter != null) level = matched?.measure(sourceMeter, original)
+                    if (address != null && logAcceptedWake) {
+                        // Snapshot the actual winning mono/beam before this pass
+                        // clears it. The next reader frame can be unrelated.
+                        val hit = matched
+                        val from = hit?.from ?: 0
+                        val until = hit?.endExclusive ?: original.size
+                        sample = AcceptedSample(original.copyOfRange(from, until), hit?.text, reports.last())
+                    }
                     address != null
                 }
                 if (current() && reports.isNotEmpty()) {
                     val message = reports.joinToString("\n")
-                    pending.set { if (current()) result(message, accepted, timing, level) }
+                    val captured = sample
+                    pending.set(Pending(captured) { if (current()) result(message, accepted, timing, level, captured) })
+                    sample = null
                 }
             } catch (error: Throwable) {
                 releaseModels()
                 val reason = error.javaClass.simpleName
-                pending.set { if (current()) result("Enhanced wake unavailable ($reason) · original detector active", null, null, null) }
+                pending.set(Pending(null) {
+                    if (current()) result("Enhanced wake unavailable ($reason) · original detector active", null, null, null, null)
+                })
             } finally {
+                sample?.audio?.fill(0f)
                 clip.clear()
                 busy.set(false)
             }
@@ -151,7 +171,7 @@ internal class WakeEnhancementWorker(
     /** Diagnostics reference the full capture. A native match may end earlier,
      * and interrupted wakes can have fewer anchors than the transcript. */
     private class MatchedWords(val diagnostic: TimedWakeWords?, val forLevel: TimedWakeWords? = diagnostic,
-                               val from: Int = 0, val endExclusive: Int? = null) {
+                               val from: Int = 0, val endExclusive: Int? = null, val text: String? = null) {
         fun measure(meter: SpeakerWakeLevel.Meter, original: FloatArray): Double? =
             meter.measureOriginal(original, forLevel, from, endExclusive ?: original.size)
     }
@@ -200,7 +220,7 @@ internal class WakeEnhancementWorker(
                     val remaining = audio.size - streamStart
                     val timed = detector.lastTimedWords
                     onWords(MatchedWords(timed?.let { it.copy(samples = it.samples + remaining) },
-                        timed, previousStart, streamStart))
+                        timed, previousStart, streamStart, detector.lastMatchedText))
                     val ids = VoiceSignatureLearnedCommands.savedWakeIds(profile, address.wakeKeyword)
                     if (clip.early && !eligibleEarlyWake(clip, keyword, ids, detector.lastMatchedAudio)) {
                         rejected = "No matching saved wake with usable audio"
@@ -247,7 +267,7 @@ internal class WakeEnhancementWorker(
             if (retryOnly == null && !options.requiresEnrolledWake && endpoint && literal != null &&
                 VoiceSignatureLearnedCommands.savedWakeIds(profile, literal.wakeKeyword).isEmpty()) {
                 if (check != null && profile == null) return null to "Phone profile unavailable"
-                onWords(MatchedWords(timing))
+                onWords(MatchedWords(timing, text = words))
                 return literal to "Whole phrase · ${literal.displayName} · no saved speaker"
             }
             if (!saved || check == null || profile == null) return null to "No exact wake · no saved speaker"
@@ -264,7 +284,7 @@ internal class WakeEnhancementWorker(
                     if (retryOnly != null && name != retryOnly) return null to "Conflicting wake names"
                     val ids = VoiceSignatureLearnedCommands.savedWakeIds(profile, name.wakeKeyword)
                     if (ids.isEmpty() || !current()) return null to "No matching saved wake for interruption"
-                    onWords(MatchedWords(timing, split.levelTiming))
+                    onWords(MatchedWords(timing, split.levelTiming, text = words))
                     // Re-run the acoustic grammar from scratch on the two words.
                     // Neither an edit to the transcript nor the delay test can grant a wake.
                     detector.reset()
@@ -284,7 +304,7 @@ internal class WakeEnhancementWorker(
             if (!endpoint) return null to "No isolated wake in overlapping speech"
             val candidate = VoiceSignatureLearnedCommands.fallbackWake(profile, VoiceSignatureTextEngine.LOCAL, words)
                 ?: return null to "Decoded words did not match a saved wake"
-            onWords(MatchedWords(timing))
+            onWords(MatchedWords(timing, text = words))
             val learned = VoiceWakeAddress.entries.firstOrNull { it.wakeKeyword == candidate.group }
                 ?: return null to "Unknown wake"
             if (!current()) return null to "Expired"
@@ -314,7 +334,7 @@ internal class WakeEnhancementWorker(
         discardQueued()
         executor.execute {
             transcript.getAndSet(null)?.audio?.fill(0f)
-            pending.set(null)
+            pending.getAndSet(null)?.clear()
             releaseModels()
         }
         executor.shutdown()
