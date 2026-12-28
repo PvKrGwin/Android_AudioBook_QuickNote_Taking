@@ -130,7 +130,8 @@ internal class HandsFreeCommandCapture(
         val phrase: String, val engine: String, val words: String?, val check: String?,
         val level: Double?, val floor: Double?, val audio: FloatArray?,
         val reference: String?, val preWakeFloor: Double?,
-        val localHint: String? = null, val capturedAt: Long? = null
+        val localHint: String? = null, val capturedAt: Long? = null,
+        val path: MicrophoneCapturePath? = null
     )
     private var turnExpiry: Runnable? = null
     private var cooldownObserved = false // Reader-thread-owned.
@@ -262,7 +263,8 @@ internal class HandsFreeCommandCapture(
         val event = wakeLog.begin(hit.phrase,
             "wakeEngine" to hit.engine,
             "wakeReferencePhrase" to hit.reference,
-            "wakeInput" to microphone.signatureRoute?.name,
+            "wakeInput" to (hit.path?.route ?: microphone.signatureRoute)?.name,
+            "wakeClipPeak20Dbfs" to hit.audio?.let(::clipPeak20Dbfs),
             "wakeVoiceCheck" to hit.check,
             "wakeDbfs" to hit.level,
             "speakerFloorDbfs" to hit.floor,
@@ -270,6 +272,7 @@ internal class HandsFreeCommandCapture(
             "speakerActive" to microphone.selectedSpeakerPlaying,
             "candidateAgeMs" to hit.capturedAt?.let { SystemClock.elapsedRealtime() - it },
             wakeAudio = hit.audio) ?: return
+        hit.path?.let { event.add(*it.fields("wake")) }
         loggedTurn.start(lease, event)?.finish("cancelled")
         event.media(commandPlaybackTarget?.second)
         lastSpeakerDipAt?.let { time ->
@@ -295,12 +298,13 @@ internal class HandsFreeCommandCapture(
 
     fun markMissedWake(): Boolean {
         val history = missed ?: return false
-        val report = synchronized(windowLock) {
+        val (report, path) = synchronized(windowLock) {
             if (wakeQueued.get()) return false
             val now = SystemClock.elapsedRealtime()
-            history.take(missedScope(now), now, wakeProbePending.get())
-        } ?: return false
-        wakeLog.markMissed(report)
+            val clip = history.take(missedScope(now), now, wakeProbePending.get()) ?: return false
+            clip to microphone.capturePath?.takeIf { it.route?.name == clip.input }
+        }
+        wakeLog.markMissed(report, path)
         return true
     }
 
@@ -395,7 +399,10 @@ internal class HandsFreeCommandCapture(
             if (generation == windowGeneration) loggedTurn.event else null
         } else null
         event?.commandAudio(samples)
+        if (event != null) microphone.capturePath?.let { event.add(*it.fields("command")) }
         event?.add("commandInput" to microphone.signatureRoute?.name,
+            "commandClipPeak20Dbfs" to clipPeak20Dbfs(samples),
+            "commandGainRetry" to null, "commandGainRetrySelected" to null,
             "commandClipMs" to samples.size / 16, "commandStage" to when {
                 directBack -> "inline_back"
                 awaitingRewindDuration -> "rewind_duration"
@@ -468,7 +475,7 @@ internal class HandsFreeCommandCapture(
                     val decision = commandVerdict(verified)
                     if (verified != null) event.add("commandSource" to label)
                     event.add("localDecodeMs" to decodeMs, "commandDecision" to decision,
-                        "commandGainRetry" to (retryWords != null))
+                        "commandGainRetry" to (retryWords != null), "commandGainRetrySelected" to gainRetry)
                     event.transcript("command_local", originalWords, when {
                         originalWords == null -> "Local decoder unavailable"
                         gainRetry -> "No complete command before gain retry"
@@ -638,7 +645,8 @@ internal class HandsFreeCommandCapture(
         // The native detector, worker and Scrib each clear their own PCM as soon
         // as their callback returns. Retain the winning clip until admission only.
         val hit = if (wakeLog.enabled) WakeHit(phrase, engine, words, check, level,
-            speakerFloor, audio?.takeIf { it.isNotEmpty() }?.copyOf(), reference, preWakeFloor, localHint, capturedAt) else null
+            speakerFloor, audio?.takeIf { it.isNotEmpty() }?.copyOf(), reference, preWakeFloor, localHint, capturedAt,
+            path = microphone.capturePath) else null
         main.post {
             // Hold the single admission until the command turn owns the mic.
             // A concurrent detector must not see an idle gap before beginWindow.
@@ -721,18 +729,28 @@ internal class HandsFreeCommandCapture(
     /** Keep checking only the original player through the cue and answer.
      * The app's own chime can mark music active, so check the system-wide
      * playback bit only before the cue. Never wait forever for a media app. */
-    private fun awaitSpeakerQuiet(generation: Long, quiet: SpeakerMediaPause) {
+    private fun awaitSpeakerQuiet(generation: Long, quiet: SpeakerMediaPause, afterPrompt: Boolean = false) {
         val lease = speakerTurnLease ?: return
         val target = playbackTargetFor(lease)
         val watch = object : Runnable {
-            private var cueStarted = false
+            private var cueStarted = afterPrompt
             override fun run() {
                 if (speakerWatch !== this || !isCurrentWindow(generation) || speakerTurnLease != lease) return
                 val now = SystemClock.elapsedRealtime()
                 val request = quiet.mayRequestPause(now)
                 val state = MediaControlGateway.checkSpeakerMedia(appContext, lease, target, request, duringWake = true)
                 quiet.observed(state, now, request)
+                if (cueStarted && commandAfter != Long.MAX_VALUE) {
+                    quiet.commandObservation(state)
+                    loggedTurn.event?.let { event ->
+                        val prefix = if (afterPrompt) "rewind" else "speaker"
+                        event.add("${prefix}MediaAtCommand" to quiet.atCommand,
+                            "${prefix}MediaLast" to state,
+                            "${prefix}PlayingDuringCommand" to quiet.playingDuringCommand)
+                    }
+                }
                 if (state == SpeakerMediaState.ROUTE_CHANGED) {
+                    speakerWatch = null
                     if (!cueStarted) failPendingWake(generation, "Phone speaker route changed")
                     return
                 }
@@ -756,6 +774,7 @@ internal class HandsFreeCommandCapture(
                             wakeFocusStatus += " · player quiet unconfirmed"
                         }
                     }
+                    loggedTurn.event?.add("speakerMediaAtCue" to state)
                     cueStarted = true
                     playWakeCue(generation)
                 }
@@ -1134,7 +1153,8 @@ internal class HandsFreeCommandCapture(
     private fun beginInlineBack(phrase: String, level: Double?) {
         val now = SystemClock.elapsedRealtime()
         val hit = if (wakeLog.enabled) WakeHit(phrase, "inline_back", phrase, null,
-            level, measuredSpeakerFloor(), null, null, wakeHistory?.floorDbfs()) else null
+            level, measuredSpeakerFloor(), null, null, wakeHistory?.floorDbfs(),
+            path = microphone.capturePath) else null
         val generation = beginWindow(true, now, now + 18000L, hit) ?: return
         loggedTurn.event?.add("wakeCue" to "Inline Back without a chime")
         postIfOpen {
@@ -1180,6 +1200,9 @@ internal class HandsFreeCommandCapture(
             wakeCueStatus = cue
             // The full cue text can include a headset product name. Keep the
             // completion proof and timing without the user-defined device name.
+            loggedTurn.event?.let { event ->
+                microphone.capturePath?.let { event.add(*it.fields("command")) }
+            }
             loggedTurn.event?.add("wakeCue" to wakeCueProof(cue),
                 "audioFocus" to wakeFocusStatus,
                 "commandInput" to microphone.signatureRoute?.name,
@@ -1190,6 +1213,13 @@ internal class HandsFreeCommandCapture(
             resetRequested.set(true)
             // Publish the admission boundary last, after decoder reset was requested.
             commandAfter = after
+        }
+        // A player can restart when the cue ends. Check the original item
+        // immediately, then continue the same rate-limited watch. No delay
+        // is added to microphone admission or to the four-second deadline.
+        speakerWatch?.let { watch ->
+            main.removeCallbacks(watch)
+            watch.run()
         }
         scribText = "Wake detected · say command"
         onWakeStatus("Wake detected · say “Record” or another command within 4 seconds.")
@@ -1321,7 +1351,7 @@ internal class HandsFreeCommandCapture(
                     commandBoundary.endedOverBackground -> "Complete · foreground dropped for 700 ms"
                     else -> "Complete"
                 }
-                describeCapture(stage, admittedCommandDbfs ?: levels.admissionDbfs)
+                describeCapture(stage, admittedCommandDbfs ?: levels.admissionDbfs, complete = true)
                 submitAudio(commandAudio.since(speechStart), directBack = false)
             }
             CommandUtteranceDecision.TooLong -> {
@@ -1340,8 +1370,12 @@ internal class HandsFreeCommandCapture(
 
     // Keep the command mic and its own levels visible after routing returns
     // to the phone mic. The idle RMS describes a different point in time.
-    private fun describeCapture(stage: String, threshold: Double) {
+    private fun describeCapture(stage: String, threshold: Double, complete: Boolean = false) {
         val peak = commandBoundary.loudestDbfs ?: return
+        val event = synchronized(windowLock) {
+            if (loggedTurn.event != null) loggedTurn.captureReadout(complete) ?: return
+            else null
+        }
         val probability = commandBoundary.maxSpeech?.let {
             java.lang.String.format(java.util.Locale.ROOT, "%.2f", it)
         } ?: "unavailable"
@@ -1354,7 +1388,7 @@ internal class HandsFreeCommandCapture(
         val route = microphone.signatureRoute?.displayName ?: "Unknown microphone"
         lastCommandCapture = "$route · $state · loudest frame ${peak.toInt()} dBFS · " +
             "gate ${threshold.toInt()} dBFS · peak speech probability $probability"
-        loggedTurn.event?.add("commandPeakDbfs" to peak, "commandGateDbfs" to threshold,
+        event?.add("commandPeakDbfs" to peak, "commandGateDbfs" to threshold,
             "commandCapture" to state, "commandInput" to microphone.signatureRoute?.name,
             "maxSpeechProbability" to commandBoundary.maxSpeech,
             "commandSpeechSupported" to commandBoundary.speechSupported)
@@ -1424,6 +1458,7 @@ internal class HandsFreeCommandCapture(
         onClosed = {
             synchronized(windowLock) { missed?.reset() }
             wakeLog.resetAudio()
+            wakeLog.comparison?.close()
             wakeHistory?.reset()
             main.post { endWindow() }
             sourceMonitor?.reset(sourceStream)
@@ -1606,7 +1641,11 @@ internal class HandsFreeCommandCapture(
             paused.set(false)
             windowGeneration
         } ?: return admission
-        requestFocus(focus)
+        // Back's amount window retains the original item and lease. The
+        // previous watch ended before the prompt. Never pause a replacement.
+        speakerWake = speakerTargetFor(lease) != null && wakeRoute.selectedSpeaker(requirePlayback = false)
+        requestFocus(if (speakerWake) speakerFocus else focus)
+        if (speakerWake) awaitSpeakerQuiet(generation, SpeakerMediaPause(SystemClock.elapsedRealtime()), afterPrompt = true)
         if (!isCurrentWindow(generation)) {
             val expired = synchronized(windowLock) {
                 if (windowGeneration == generation && windowLease == lease &&
@@ -1733,6 +1772,7 @@ internal class HandsFreeCommandCapture(
                     if (wakeHistory != null && count > 0) {
                         wakeHistory.observe(sqrt((energy - beforeEnergy) / count) / 32768.0, count)
                         wakeLog.observe(samples, count)
+                        wakeLog.comparison?.observe(samples, other, count, lag, microphone.signatureRoute)
                     }
                     val matched = active.accept(samples, count)
                     val keyword = active.lastMatchedKeyword
@@ -1821,6 +1861,7 @@ internal class HandsFreeCommandCapture(
             (speakerWakeLevel?.let { "${it.detail}\n" } ?: "") +
             (if (wakeFocusStatus.isEmpty()) "" else "$wakeFocusStatus\n") +
             (if (lastCommandCapture.isEmpty()) "" else "Post-cue capture · $lastCommandCapture\n") +
+            (wakeLog.comparison?.let { it.diagnostic + "\n" } ?: "") +
             (if (savedWakeStatus.isEmpty()) "" else "$savedWakeStatus\n") +
             (speakerPlayback?.let {
                 val status = if (microphone.selectedSpeakerPlaying) "listening for a sound rise"
@@ -1840,7 +1881,18 @@ internal class WakeLogTurn<T : Any> {
     @Volatile var event: T? = null
         private set
 
+    private var hasSubmission = false
+
+    /** Once a clip reaches a decoder, subsequent waiting/silence belongs to
+     * another attempt. Only a new completed clip may replace its readings. */
+    fun captureReadout(complete: Boolean): T? {
+        if (complete) hasSubmission = true
+        else if (hasSubmission) return null
+        return event
+    }
+
     fun start(lease: ControlLease, next: T): T? {
+        hasSubmission = false
         val orphan = event
         owner = lease
         event = next

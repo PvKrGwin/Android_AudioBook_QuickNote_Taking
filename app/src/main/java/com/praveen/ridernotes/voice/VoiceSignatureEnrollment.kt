@@ -69,6 +69,7 @@ internal class VoiceSignatureEnrollment(
         val localWords: String?,
         val embedding: FloatArray,
         val acoustics: VoiceSignatureAcoustics,
+        val trajectory: WakeTrajectory?,
         var fallbackAudio: FloatArray?
     ) {
         fun eraseAudio() {
@@ -278,10 +279,14 @@ internal class VoiceSignatureEnrollment(
             try {
                 val words = decodeLocally(trimmed)?.takeIf { it.length <= 2048 }
                 val acoustics = VoiceSignatureAcousticAnalyzer.analyze(trimmed)
+                // Extract before Scrib releases the trimmed audio. Testing and
+                // commands never add a new pattern to a microphone profile.
+                val trajectory = if (job.phrase.isWake && !job.testing)
+                    WakeTrajectoryDsp.extract(trimmed) else null
                 val vector = engine.embedding(job.audio)
                     ?: error("Not enough usable voice information. Try a clear natural utterance.")
                 retained = true
-                return PreparedSample(words, vector, acoustics, trimmed)
+                return PreparedSample(words, vector, acoustics, trajectory, trimmed)
             } finally {
                 if (!retained) trimmed.fill(0f)
             }
@@ -341,7 +346,7 @@ internal class VoiceSignatureEnrollment(
         sample.eraseAudio()
         check.probe?.close()
         check.probe = null
-        val observation = VoiceSignatureObservation(sample.localWords, scribWords, sample.acoustics)
+        val observation = VoiceSignatureObservation(sample.localWords, scribWords, sample.acoustics, sample.trajectory)
         publish(state.copy(validating = false,
             message = "Confirm what you actually said. Different decoder words are useful training data.",
             review = SampleReview(check.capture.phrase.spoken, observation, scribStatus, check.capture.testing)))

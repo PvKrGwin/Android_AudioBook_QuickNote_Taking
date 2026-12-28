@@ -104,6 +104,37 @@ internal class HandsFreeMicrophone(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
             runCatching { audio.activeRecordingConfiguration?.format }.getOrNull() else null
 
+    private fun sourceName(source: Int) = when (source) {
+        MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+        MediaRecorder.AudioSource.UNPROCESSED -> "UNPROCESSED"
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
+        MediaRecorder.AudioSource.MIC -> "MIC"
+        else -> "OTHER"
+    }
+
+    /** Sample the active configuration at handoff, never per audio frame. The
+     * reported effects do not include undocumented processing inside the HAL. */
+    private fun captureDetails(audio: AudioRecord, effects: String): MicrophoneCapturePath? = runCatching {
+        val config = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            runCatching { audio.activeRecordingConfiguration }.getOrNull() else null
+        val active = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            runCatching { config?.audioSource?.let(::sourceName) }.getOrNull() else null
+        val enabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching {
+            config?.effects?.map { descriptor ->
+                when (descriptor.type) {
+                    AudioEffect.EFFECT_TYPE_AEC -> "AEC"
+                    AudioEffect.EFFECT_TYPE_NS -> "NS"
+                    AudioEffect.EFFECT_TYPE_AGC -> "AGC"
+                    else -> "other"
+                }
+            }?.distinct()?.joinToString(", ")?.ifEmpty { "none reported" }
+        }.getOrNull() else null
+        val format = config?.format
+        MicrophoneCapturePath(signatureRoute, sourceName(audio.audioSource), active, audio.channelCount,
+            audio.sampleRate, format?.channelCount?.takeIf { it > 0 }, format?.sampleRate?.takeIf { it > 0 },
+            enabled ?: "App settings only" + effects)
+    }.getOrNull()
+
     private fun arrayDetails(audio: AudioRecord, attempt: WakeArrayRoutes.Attempt?): String {
         val routes = arrayRoutes ?: return ""
         val device = deviceFormat(audio)?.let {
@@ -134,6 +165,11 @@ internal class HandsFreeMicrophone(
         private set
     // Set only after this capture observes matching routed PCM.
     @Volatile var signatureRoute: VoiceSignatureRoute? = null
+        private set
+
+    // Keep the last confirmed path across empty nonblocking reads. The
+    // transient signatureRoute remains strict for actual recognition.
+    @Volatile var capturePath: MicrophoneCapturePath? = null
         private set
 
     fun start() {
@@ -288,6 +324,7 @@ internal class HandsFreeMicrophone(
                     speakerPlaybackActive = false
                     selectedSpeakerPlaying = false
                     signatureRoute = null
+                    capturePath = null
                     synchronized(lock) { input = null }
                     recorder?.let { audio ->
                         synchronized(audio) {
@@ -466,6 +503,7 @@ internal class HandsFreeMicrophone(
         var pair: WakeArrayInput.PairInfo? = null
         var verifyAt = 0L
         var applied: HandsFreeMicrophoneRoute.Request? = null
+        var measured: HandsFreeMicrophoneRoute.Request? = null
         var preferred = initialInput
         var recheckAt = 0L
         var speakerMediaActive = false
@@ -479,6 +517,7 @@ internal class HandsFreeMicrophone(
             if (stereo && request.commandInput) return
             if (applied !== request) {
                 signatureRoute = null
+                capturePath = null
                 if (useSpeakerFilters(manager) != speakerFilters ||
                     arrayAttempt(request, speakerFilters, manager) != attempt) return
                 val selected = synchronized(lock) {
@@ -598,6 +637,10 @@ internal class HandsFreeMicrophone(
             }
             speakerPlaybackActive = speakerMediaActive && route.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
             selectedSpeakerPlaying = verifiedSpeakerMedia && route.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+            if (measured !== request || route.id != lastRouteId) {
+                capturePath = captureDetails(audio, effects)
+                measured = request
+            }
             if (route.id != lastRouteId) {
                 lastRouteId = route.id
                 onRoute((if (isBluetooth(route)) "Bluetooth mic: " + route.productName

@@ -122,7 +122,10 @@ internal class WakeLogFiles(private val root: File) {
             // Never compare a new label using an older label's measurements.
             data.put("phrase", review.intendedPhrase)
             val id = data.optString("referenceId", "")
-            val signal = data.optJSONObject("wakeSignal")
+            val comparison = data.optJSONObject("wakeComparison")
+            val localized = comparison?.takeIf { it.optString("phrase") == review.intendedPhrase }
+                ?.optJSONObject("localizedSignal")
+            val signal = localized ?: data.optJSONObject("wakeSignal")
             if (profiles != null && id.isNotEmpty() && signal != null) {
                 val profile = profiles.getOrPut(id) { JSONObject(reference(id).readText()) }
                 val input = data.optJSONObject("fields")?.optString("wakeInput", "").orEmpty()
@@ -139,6 +142,8 @@ internal class WakeLogFiles(private val root: File) {
         data.remove("referenceId")
         data.remove("referenceAvailable")
         data.remove("referenceComparison")
+        // The entire comparison includes results derived from private enrollment.
+        data.remove("wakeComparison")
         data.optJSONObject("fields")?.apply {
             remove("wakeReferencePhrase")
             remove("wakeVoiceCheck")
@@ -317,6 +322,11 @@ IN_POCKET describes placement. UNKNOWN includes older reviews with no distance.
 timeUtcMs is Unix time in milliseconds. Transcript times are relative to acceptance. Missing values are unknown.
 Only engines that actually ran can report results. Diagnostics never start an extra recognizer.
 When requested, referenceId links to the enrolled phrase summaries in references/. No saved voice templates are included.
+M17.4 wakeComparison is an optional diagnostic replay. It cannot wake the app or run a command.
+Window offsets are samples at 16 kHz. First and last token positions are approximate.
+The ordinary wakeSignal is unchanged. For a manually labelled FN with one matching localized phrase,
+referenceComparison uses that interval and reports regionSource=comparison_keyword_tokens.
+The optional comparison is omitted unless enrollment statistics are included.
 Without enrollment, the export omits profile comparisons and decision details that can contain speaker scores.
 Acoustic levels are mixed microphone dBFS. The wake noise floor uses the 20th percentile of an earlier
 background segment where available. Overlapping speech, gain and playback can bias the SNR estimate.

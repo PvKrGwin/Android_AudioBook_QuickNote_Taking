@@ -143,4 +143,42 @@ class MissedWakeLogTest {
         assertEquals(.5, group.getDouble("reviewedPrecision"), 1e-8)
         assertEquals(2.0 / 3, group.getDouble("reportedRecall"), 1e-8)
     }
+
+    @Test fun comparisonIsPrivateAndOnlyTheReviewedPhraseCanUseTheLocalizedRegion() {
+        val phrase = JSONObject().put("id", "hey notes").put("acousticSamples", 5)
+            .put("acoustics", JSONObject().put("rmsDbfs", -34.0))
+        val profile = JSONObject().put("referenceId", "b".repeat(24)).put("routes",
+            JSONObject().put("PHONE", JSONObject().put("phrases", JSONArray().put(phrase))))
+        val earlier = JSONObject().put("regionSource", "comparison_keyword_tokens")
+            .put("acoustics", JSONObject().put("rmsDbfs", -40.0))
+        val data = event().put("wakeSignal", JSONObject().put("regionSource", "estimated_level_rise"))
+            .put("wakeComparison", JSONObject().put("phrase", "Hey Notes").put("localizedSignal", earlier)
+                .put("speakerCheck", "private verdict"))
+        val id = data.getString("id")
+        logs.save(data, profile, wake, null)
+        logs.rate(id) { it.copy(intendedPhrase = "Hey Notes") }
+        val row = logs.entries().single().data
+        assertEquals("estimated_level_rise", row.getJSONObject("wakeSignal").getString("regionSource"))
+        assertEquals("comparison_keyword_tokens", row.getJSONObject("referenceComparison").getString("regionSource"))
+        assertEquals(-6.0, row.getJSONObject("referenceComparison").getDouble("rmsDeltaDb"), .001)
+        val out = ByteArrayOutputStream()
+        logs.export(out, includeClips = false, includeEnrollment = false)
+        val files = mutableListOf<String>()
+        ZipInputStream(out.toByteArray().inputStream()).use { zip ->
+            while (zip.nextEntry != null) files.add(zip.readBytes().toString(Charsets.UTF_8))
+        }
+        assertFalse(files.any { "private verdict" in it || "\"wakeComparison\"" in it })
+        logs.rate(id) { it.copy(intendedPhrase = "Rider Notes") }
+        assertEquals("estimated_level_rise", logs.entries().single().data
+            .getJSONObject("referenceComparison").getString("regionSource"))
+    }
+
+    @Test fun comparisonRequiresIndependentConsent() {
+        val old = JSONObject().put("enabled", true).put("audio", true).put("titles", true)
+        assertFalse(WakeLogSettings.parse(old).compareWake)
+        val on = WakeLogSettings(enabled = true, compareWake = true)
+        assertEquals(on, WakeLogSettings.parse(on.json()))
+        assertFalse(WakeLogSettings.parse(on.copy(enabled = false).json()).compareWake)
+        assertFalse(on.audio || on.missed)
+    }
 }

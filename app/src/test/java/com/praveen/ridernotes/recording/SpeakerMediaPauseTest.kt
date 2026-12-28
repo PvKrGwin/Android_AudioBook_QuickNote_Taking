@@ -39,6 +39,30 @@ class SpeakerMediaPauseTest {
         assertEquals(Wake.READY, wake(PAUSED, false, 640))
     }
 
+    @Test fun commandRestartIsRetainedEvenIfTheNextCheckConfirmsQuiet() {
+        assertEquals(Wake.WAIT, wake(PLAYING, true, 0))
+        assertEquals(Wake.WAIT, wake(PAUSED, false, 120))
+        assertEquals(Wake.READY, wake(PAUSED, false, 240))
+        pause.commandObservation(PAUSED)
+        assertEquals(false, pause.playingDuringCommand)
+        assertTrue(pause.mayRequestPause(1850))
+        pause.observed(PLAYING, 1850, requested = true)
+        pause.commandObservation(PLAYING)
+        assertFalse(pause.mayRequestPause(2050))
+        pause.commandObservation(PAUSED)
+        assertEquals(PAUSED, pause.atCommand)
+        assertEquals(true, pause.playingDuringCommand)
+        assertTrue(pause.mayRequestPause(2150))
+    }
+
+    @Test fun unconfirmedCommandEntryNeverRewritesItselfToPaused() {
+        pause.commandObservation(UNAVAILABLE)
+        assertEquals(null, pause.playingDuringCommand)
+        pause.commandObservation(PAUSED)
+        assertEquals(UNAVAILABLE, pause.atCommand)
+        assertEquals(false, pause.playingDuringCommand)
+    }
+
     @Test fun unavailablePlayerCanUseFocusForWakeButCannotAnnounceAMediaNote() {
         assertEquals(Wake.WAIT, wake(UNAVAILABLE, true, 100))
         assertEquals(Wake.READY, wake(UNAVAILABLE, false, 150))

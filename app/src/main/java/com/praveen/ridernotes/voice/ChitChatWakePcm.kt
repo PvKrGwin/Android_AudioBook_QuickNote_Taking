@@ -1,6 +1,7 @@
 package com.praveen.ridernotes.voice
 
 import android.content.Context
+import com.praveen.ridernotes.recording.WakeSpan
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
@@ -50,6 +51,8 @@ internal class ChitChatWakePcm(
     var lastMatchedText: String? = null
         private set
     private var realStreamSamples = 0L
+    var lastTokenSpan: WakeSpan? = null
+        private set
     var lastTimedWords: TimedWakeWords? = null
         private set
     private var closed = false
@@ -63,6 +66,7 @@ internal class ChitChatWakePcm(
         lastMatchedKeyword = null
         lastMatchedText = null
         lastTimedWords = null
+        lastTokenSpan = null
         lastMatchedAudio?.fill(0f)
         lastMatchedAudio = null
         if (closed || count <= 0) return false
@@ -90,6 +94,7 @@ internal class ChitChatWakePcm(
                     keyword == VoiceWakeAddress.RECORDING_EXIT_COMMAND_KEYWORD
             }
             if (accepted) {
+                if (target == Target.Wake) lastTokenSpan = WakeSpan.read(keyword, result.timestamps, realStreamSamples)
                 if (target == Target.Wake) lastTimedWords = runCatching {
                     TimedWakeWords.read(result.tokens, result.timestamps, realStreamSamples)
                 }.getOrNull()
@@ -117,6 +122,7 @@ internal class ChitChatWakePcm(
         if (!closed) replaceStream()
         decodedFrames = 0
         lastTimedWords = null
+        lastTokenSpan = null
         lastMatchedKeyword = null
         lastMatchedText = null
         lastMatchedAudio?.fill(0f)

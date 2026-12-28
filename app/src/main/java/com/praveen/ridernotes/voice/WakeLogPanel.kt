@@ -159,6 +159,8 @@ internal fun WakeLogPanel() {
             askNotices.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
     if (config.enabled) {
+        ToggleChoice("Compare M17.4 wake detection", config.compareWake) { set(config.copy(compareWake = it)) }
+        Small("Runs locally alongside normal listening. No extra chime or actions. May increase battery use. Enable Personal Voice and save five new takes of each wake phrase for personalized timing. Include enrolled phrase statistics to export comparisons.")
         ToggleChoice("Keep audio for detected wakes", config.audio) { set(config.copy(audio = it)) }
         Small("Optional clips include up to 3.5 seconds around a detected wake and up to 3 seconds of command audio. They may include nearby voices or playback. During a note only command results and measurements are logged. No note audio is copied.")
         ToggleChoice("Save missed wakes (FN)", config.missed) { set(config.copy(missed = it)) }
@@ -461,6 +463,43 @@ private fun WakeDetail(entry: WakeEntry, onDismiss: () -> Unit, onRemove: () -> 
                 val signal = data.optJSONObject("wakeSignal")
                 val floor = signal?.optDouble("noiseFloorDbfs")?.takeIf { it.isFinite() }
                 if (floor != null) Small("Estimated background " + String.format(Locale.ROOT, "%.1f dBFS", floor))
+                val fields = data.optJSONObject("fields")
+                if (fields != null && fields.has("wakeAudioSource")) {
+                    for (part in listOf("wake", "command")) {
+                        val source = fields.optString(part + "AudioSource", "")
+                        if (source.isEmpty()) continue
+                        val confirmed = if (fields.optBoolean(part + "SourceConfirmed")) "" else " (requested)"
+                        val level = fields.optDouble(part + "ClipPeak20Dbfs").takeIf { it.isFinite() }
+                            ?.let { String.format(Locale.ROOT, " · %.1f dBFS", it) }.orEmpty()
+                        Small(part.replaceFirstChar { it.uppercase() } + " · " + source + confirmed +
+                            " · " + fields.optInt(part + "Channels") + " ch" + level)
+                    }
+                    if (fields.has("speakerMediaAtCommand")) Small("Media at command start · " +
+                        fields.optString("speakerMediaAtCommand").lowercase(Locale.ROOT))
+                }
+                val replay = data.optJSONObject("wakeComparison")
+                if (replay != null) {
+                    Text("M17.4 comparison only", fontWeight = FontWeight.SemiBold)
+                    val decision = replay.optString("decision").replace('_', ' ')
+                    val phrase = replay.optString("phrase", "")
+                    val stamp = if (replay.has("firstTokenMs"))
+                        " · ${replay.optInt("firstTokenMs")}–${replay.optInt("lastTokenMs")} ms" else ""
+                    Small(listOf(phrase, decision).filter { it.isNotBlank() }.joinToString(" · ") + stamp)
+                    val trials = replay.optJSONArray("windows")
+                    if (trials != null && trials.length() > 0) {
+                        val selected = (0 until trials.length()).map { trials.getJSONObject(it) }
+                            .firstOrNull { it.optInt("windowStartSample") == replay.optInt("selectedWindowStartSample", -1) }
+                        if (selected != null) {
+                            val db = selected.optDouble("preVadGainDb", 0.0)
+                            val score = selected.optDouble("alignmentScore")
+                            Small(String.format(Locale.ROOT, "Speech check gain +%.1f dB", db) +
+                                (if (score.isFinite()) String.format(Locale.ROOT, " · Timing match %.3f", score) else "") +
+                                (if (selected.optBoolean("personalMask")) " · Selective gain" else ""))
+                            if (selected.has("speakerCheck")) Small(selected.optString("speakerCheck"))
+                        }
+                        if (replay.optInt("trajectoryPhrases") == 0) Small("No personalized timing patterns on this input. The regular voice profile is unchanged.")
+                    }
+                }
                 val transcript = data.optJSONArray("transcripts")
                 if (transcript != null) for (i in 0 until transcript.length()) {
                     val line = transcript.getJSONObject(i)

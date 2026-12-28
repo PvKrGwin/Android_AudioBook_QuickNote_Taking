@@ -750,7 +750,7 @@ class VoiceRecordingService : Service() {
                 handsFreeOptions.pocketOnScreenOff -> "screen off only"
                 else -> "proximity and light"
             }
-            add("M17.3 · Pocket detection $mode · Bluetooth mic " +
+            add("M17.4 · Pocket detection $mode · Bluetooth mic " +
                 if (handsFreeOptions.exitInPocket && handsFreeOptions.pocketBluetoothMic) "enabled" else "off")
             if (handsFreeOptions.pauseForWeakBluetooth) {
                 add(handsFreeSignalDetail)

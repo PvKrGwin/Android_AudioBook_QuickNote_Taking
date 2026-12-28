@@ -9,6 +9,7 @@ internal enum class VoiceSignatureRoute(val displayName: String) {
 
 internal data class VoiceSignaturePhrase(val spoken: String, val group: String) {
     val id: String get() = VoiceSignatureCatalog.normalize(spoken)
+    val isWake: Boolean get() = VoiceWakeAddress.isWakeKeyword(group)
 }
 
 /**
@@ -125,7 +126,9 @@ internal const val VOICE_SIGNATURE_MAX_THRESHOLD = 90
 internal data class VoiceSignatureObservation(
     val local: String? = null,
     val scrib: String? = null,
-    val acoustics: VoiceSignatureAcoustics? = null
+    val acoustics: VoiceSignatureAcoustics? = null,
+    // Private, per-take features. Do not copy these into wake log references.
+    val trajectory: WakeTrajectory? = null
 ) {
     fun text(engine: VoiceSignatureTextEngine): String? = when (engine) {
         VoiceSignatureTextEngine.LOCAL -> local
@@ -138,6 +141,7 @@ internal data class VoiceSignatureObservation(
             "Decoder text too long for a short training sample"
         }
         acoustics?.validate()
+        trajectory?.validate()
     }
 }
 
@@ -160,7 +164,8 @@ internal data class VoiceSignatureProfile(
     fun withSample(id: String, embedding: FloatArray,
                    observation: VoiceSignatureObservation = VoiceSignatureObservation()): VoiceSignatureProfile {
         observation.validate()
-        require(VoiceSignatureCatalog.phrases.any { it.id == id })
+        val phrase = requireNotNull(VoiceSignatureCatalog.phrases.find { it.id == id })
+        require(observation.trajectory == null || phrase.isWake)
         val value = requireNotNull(VoiceSignatureMatch.normalized(embedding)) { "Invalid voice embedding" }
         val previous = draft[id].orEmpty()
         require(previous.size < VOICE_SIGNATURE_SAMPLES) { "Phrase already has five samples; use Retry first" }
@@ -196,6 +201,16 @@ internal data class VoiceSignatureProfile(
 
     fun hasSavedWake(): Boolean = VoiceSignatureCatalog.phrases.any {
         it.group.endsWith("_wake") && saved[it.id]?.size == VOICE_SIGNATURE_SAMPLES
+    }
+
+    /** A legacy take cannot be reconstructed from a whole-phrase spectrum.
+     * Mixed drafts stay valid for the original speaker check. */
+    fun savedWakeTrajectories(id: String): List<WakeTrajectory> {
+        if (saved[id]?.size != VOICE_SIGNATURE_SAMPLES ||
+            VoiceSignatureCatalog.find(id)?.isWake != true) return emptyList()
+        val samples = savedObservations[id].orEmpty()
+        if (samples.size != VOICE_SIGNATURE_SAMPLES) return emptyList()
+        return samples.map { it.trajectory ?: return emptyList() }
     }
 
     fun completedDraftCount(): Int = draft.count { it.value.size == VOICE_SIGNATURE_SAMPLES }

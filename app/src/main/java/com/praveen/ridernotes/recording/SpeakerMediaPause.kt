@@ -17,6 +17,19 @@ internal class SpeakerMediaPause(private val startedMs: Long) {
     private var beepStarted = false
     private var beepRetried = false
 
+    var atCommand: SpeakerMediaState? = null
+        private set
+    var playingDuringCommand: Boolean? = null
+        private set
+
+    /** Only observations of the same selected item after the chime count.
+     * A corrective pause must not erase a restart heard during the command. */
+    fun commandObservation(state: SpeakerMediaState) {
+        if (atCommand == null) atCommand = state
+        if (state == SpeakerMediaState.PLAYING) playingDuringCommand = true
+        else if (state == SpeakerMediaState.PAUSED && playingDuringCommand == null) playingDuringCommand = false
+    }
+
     fun announcementFinished(now: Long) {
         if (announced && announcementEnded == null) announcementEnded = now
     }

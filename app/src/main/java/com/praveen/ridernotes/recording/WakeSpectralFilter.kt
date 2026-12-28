@@ -115,7 +115,7 @@ internal object WakeSpectralFilter {
     }
 
     // In-place radix-2 FFT. The synthesis window applies the inverse scale.
-    private fun transform(real: DoubleArray, imag: DoubleArray, inverse: Boolean) {
+    internal fun transform(real: DoubleArray, imag: DoubleArray, inverse: Boolean) {
         var j = 0
         for (i in 1 until SIZE) {
             var bit = HOP

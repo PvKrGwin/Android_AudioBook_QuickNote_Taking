@@ -28,13 +28,15 @@ internal data class WakeLogSettings(
     val audio: Boolean = false,
     val titles: Boolean = false,
     val notifications: Boolean = true,
-    val missed: Boolean = false
+    val missed: Boolean = false,
+    val compareWake: Boolean = false
 ) {
     val allowMissed get() = enabled && missed
 
     internal fun json() = JSONObject().put("enabled", enabled)
         .put("audio", enabled && audio).put("titles", enabled && titles)
         .put("notifications", notifications).put("missed", allowMissed)
+        .put("compareWake", enabled && compareWake)
 
     companion object {
         // Consent must never migrate from an Android backup to a different device.
@@ -43,7 +45,7 @@ internal data class WakeLogSettings(
         internal fun parse(value: JSONObject) =
             WakeLogSettings(value.getBoolean("enabled"), value.getBoolean("audio"),
                 value.getBoolean("titles"), value.optBoolean("notifications", true),
-                value.optBoolean("missed", false))
+                value.optBoolean("missed", false), value.optBoolean("compareWake", false))
 
         @Synchronized fun read(context: Context): WakeLogSettings = runCatching {
             parse(JSONObject(file(context).readFully().toString(Charsets.UTF_8)))
@@ -205,14 +207,15 @@ internal class WakeLog(
     val enabled = consent.enabled
     val allowMissed = consent.allowMissed && !inNote
     private val buffer = if (enabled && !inNote) WakeAudioBuffer() else null
+    val comparison = if (enabled && !inNote && consent.compareWake) WakeComparison(app, options) else null
     private val baseline by lazy {
         runCatching { WakeReference.snapshot(app) }.getOrNull()
     }
 
     fun observe(samples: ShortArray, count: Int) { buffer?.observe(samples, count) }
-    fun resetAudio() { buffer?.reset() }
+    fun resetAudio() { buffer?.reset(); comparison?.reset() }
 
-    fun markMissed(report: MissedWakeReport) {
+    fun markMissed(report: MissedWakeReport, capturePath: MicrophoneCapturePath? = null) {
         if (!allowMissed) {
             report.samples.fill(0)
             return
@@ -221,6 +224,8 @@ internal class WakeLog(
         event.add("wakeEngine" to "manual_fn", "wakeInput" to report.input,
             "speakerActive" to report.speakerPlaying, "lastSampleAgeMs" to report.lastSampleAgeMs,
             "secondaryPendingAtMark" to report.probePending, "contextTime" to "manual_mark")
+        capturePath?.let { event.add(*it.fields("wake")) }
+        event.compare()
         report.rejection?.let {
             event.add("recentRejection" to it.reason, "rejectedPhrase" to it.phrase,
                 "rejectedLevelDbfs" to it.level, "rejectionAgeMs" to report.markedMs - it.atMs)
@@ -237,7 +242,10 @@ internal class WakeLog(
                 wakeAudio != null -> pcm(wakeAudio, 56_000)
                 else -> buffer?.snapshot()
             }
-            Event(phrase, started, System.currentTimeMillis(), voice).also { it.add(*fields) }
+            Event(phrase, started, System.currentTimeMillis(), voice).also {
+                it.add(*fields)
+                if (it.traceEngine() != "inline_back") it.compare()
+            }
         }.getOrNull()
     }
 
@@ -251,6 +259,16 @@ internal class WakeLog(
         private var target: MediaControlGateway.VoicePlaybackTarget? = null
         private var commandSamples: ShortArray? = null
         private var phone = JSONObject()
+        private var replay: java.util.concurrent.Future<JSONObject>? = null
+
+        fun traceEngine() = trace.fields.optString("wakeEngine", "")
+
+        fun compare() {
+            if (comparison == null || wake == null) return
+            // Capture mic identity and this event's PCM before requesting the command input.
+            replay = runCatching { comparison.event(wake, trace.fields.optString("wakeInput", "")) }.getOrNull()
+        }
+
         init {
             // Capture provider state before waiting on a command or doing model analysis.
             WakeLogQueue.submit {
@@ -343,6 +361,17 @@ internal class WakeLog(
             }.getOrNull())
             else if (inNote) row.put("wakeSignal", JSONObject().put("noiseFloorDbfs", fields.opt("noiseFloorDbfs"))
                 .put("sustainedWakeDbfs", fields.opt("wakeDbfs")))
+            if (comparison != null && clip != null && traceEngine() != "inline_back") {
+                val summary = runCatching {
+                    replay?.get(5, java.util.concurrent.TimeUnit.SECONDS)
+                }.getOrNull() ?: JSONObject().put("mode", "comparison_only").put("decision", "unavailable")
+                row.put("wakeComparison", summary)
+            }
+            if (clip != null && !manual && fields.isNull("wakeClipPeak20Dbfs")) {
+                val signalCopy = FloatArray(clip.size) { clip[it] / 32768f }
+                try { fields.put("wakeClipPeak20Dbfs", clipPeak20Dbfs(signalCopy)) }
+                finally { signalCopy.fill(0f) }
+            }
             val ref = baseline
             val signal = row.optJSONObject("wakeSignal")
             if (signal != null && !signal.has("noiseFloorDbfs") && fields.optDouble("preWakeFloorDbfs").isFinite()) {

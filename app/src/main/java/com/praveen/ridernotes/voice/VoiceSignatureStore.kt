@@ -93,10 +93,13 @@ internal object VoiceSignatureProfileCodec {
             output.writeUTF(VOICE_SIGNATURE_MODEL_ID)
             output.writeMap(profile.saved, true)
             output.writeMap(profile.draft, false)
-            // Append a versioned extension; older encrypted profiles still decode.
-            output.writeUTF(OBSERVATION_FORMAT)
-            output.writeObservations(profile.savedObservations, profile.saved)
-            output.writeObservations(profile.draftObservations, profile.draft)
+            // Preserve the original wire format until a new wake pattern is captured.
+            val patterns = listOf(profile.savedObservations, profile.draftObservations).any { map ->
+                map.values.any { rows -> rows.any { it.trajectory != null } }
+            }
+            output.writeUTF(if (patterns) OBSERVATIONS_V2 else OBSERVATIONS_V1)
+            output.writeObservations(profile.savedObservations, profile.saved, patterns)
+            output.writeObservations(profile.draftObservations, profile.draft, patterns)
         }
         buffer.toByteArray()
     }
@@ -106,18 +109,24 @@ internal object VoiceSignatureProfileCodec {
         val saved = input.readMap(true)
         val draft = input.readMap(false)
         if (input.available() == 0) return@use VoiceSignatureProfile(saved, draft)
-        require(input.readUTF() == OBSERVATION_FORMAT) { "Unexpected profile data" }
-        val savedObs = input.readObservations(saved)
-        val draftObs = input.readObservations(draft)
+        val patterns = when (input.readUTF()) {
+            OBSERVATIONS_V1 -> false
+            OBSERVATIONS_V2 -> true
+            else -> error("Unexpected profile data")
+        }
+        val savedObs = input.readObservations(saved, patterns)
+        val draftObs = input.readObservations(draft, patterns)
         require(input.read() == -1) { "Unexpected profile data" }
         VoiceSignatureProfile(saved, draft, savedObs, draftObs)
     }
 
-    private const val OBSERVATION_FORMAT = "voice-observations-v1"
+    private const val OBSERVATIONS_V1 = "voice-observations-v1"
+    private const val OBSERVATIONS_V2 = "voice-observations-v2"
 
     private fun DataOutputStream.writeObservations(
         map: Map<String, List<VoiceSignatureObservation>>,
-        vectors: Map<String, List<FloatArray>>
+        vectors: Map<String, List<FloatArray>>,
+        patterns: Boolean
     ) {
         require(map.size <= vectors.size)
         writeInt(map.size)
@@ -142,11 +151,18 @@ internal object VoiceSignatureProfileCodec {
                     writeDouble(a.rolloffHz)
                     a.bandFractions.forEach { writeDouble(it) }
                 }
+                if (patterns) {
+                    // A zero length represents an older take or a command.
+                    val pattern = row.trajectory
+                    require(pattern == null || VoiceSignatureCatalog.find(id)?.isWake == true)
+                    writeByte(pattern?.frames?.size ?: 0)
+                    pattern?.frames?.forEach { frame -> frame.forEach { writeByte(it) } }
+                }
             }
         }
     }
 
-    private fun DataInputStream.readObservations(vectors: Map<String, List<FloatArray>>):
+    private fun DataInputStream.readObservations(vectors: Map<String, List<FloatArray>>, patterns: Boolean):
         Map<String, List<VoiceSignatureObservation>> {
         val size = readInt()
         require(size in 0..vectors.size)
@@ -168,7 +184,13 @@ internal object VoiceSignatureProfileCodec {
                     VoiceSignatureAcoustics(duration, rms, peak, voiced, pitch,
                         readDouble(), readDouble(), List(6) { readDouble() })
                 }
-                VoiceSignatureObservation(local, scrib, acoustics).also { it.validate() }
+                val frameCount = if (patterns) readUnsignedByte() else 0
+                val trajectory = if (frameCount == 0) null else {
+                    require(VoiceSignatureCatalog.find(id)?.isWake == true)
+                    require(frameCount in WakeTrajectory.MIN_FRAMES..WakeTrajectory.MAX_FRAMES)
+                    WakeTrajectory(List(frameCount) { List(WakeTrajectory.WIDTH) { readUnsignedByte() } })
+                }
+                VoiceSignatureObservation(local, scrib, acoustics, trajectory).also { it.validate() }
             }
         }
         return map

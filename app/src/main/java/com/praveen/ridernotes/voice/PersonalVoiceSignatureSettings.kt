@@ -73,6 +73,8 @@ internal fun PersonalVoiceSignatureSettings(
     Text("Save five samples of a phrase for the microphone you use. Saved phrases use speaker checks. With higher sensitivity on, Rider Notes can also retry a soft interruption between Hey and Notes. Commands during a recording keep their usual recognition.",
         style = MaterialTheme.typography.bodySmall)
     if (options.personalVoiceEnabled) {
+        Text("M17.4 can compare the timing and sound of your wake phrase while waiting for a wake. In Wake log, enable “Log hands-free wake events” and “Compare M17.4 wake detection” to try it. This comparison cannot wake the app or run commands.",
+            style = MaterialTheme.typography.bodySmall)
         ToggleChoice("Only my saved wake phrases", options.savedWakesOnly) {
             onOptions(options.copy(savedWakesOnly = it))
         }
@@ -178,6 +180,8 @@ private fun VoiceSignatureEnrollmentDialog(threshold: Int, onDismiss: () -> Unit
                             }
                             Text("${profile?.completedDraftCount() ?: 0} phrases have five draft samples ready to save.",
                                 style = MaterialTheme.typography.bodySmall)
+                            Text("Existing voice checks still work. For optional wake comparisons, save five new samples of each wake phrase you use on this microphone. Timing patterns stay encrypted here and are excluded from exports.",
+                                style = MaterialTheme.typography.bodySmall)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { confirmation = "refresh" }, enabled = canEdit) {
                                     Text("Refresh all words")
@@ -234,10 +238,25 @@ private fun VoiceSignatureEnrollmentDialog(threshold: Int, onDismiss: () -> Unit
                                     )
                                     if (saved) Text("Saved voice reference available",
                                         color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                                    if (selected.isWake && profile != null && !state.busy) {
+                                        val ready = profile.savedWakeTrajectories(selected.id).isNotEmpty()
+                                        val patterns = profile.draftObservations[selected.id].orEmpty().count { it.trajectory != null }
+                                        val guidance = when {
+                                            patterns < draft -> "An earlier sample has no timing pattern. Choose “Retry this word” to record five new samples for comparison."
+                                            ready -> "Wake comparison ready on this microphone."
+                                            patterns == VOICE_SIGNATURE_SAMPLES -> "Choose “Save completed” to enable comparison for this phrase."
+                                            else -> "Wake timing patterns in draft · $patterns / $VOICE_SIGNATURE_SAMPLES"
+                                        }
+                                        Text(guidance, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                                    }
                                     if (state.review != null) {
                                         val review = state.review!!
                                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             VoiceObservationDetails(review.observation)
+                                            if (selected.isWake && !review.testing && review.observation.trajectory == null) {
+                                                Text("Only the voice reference is available. Record again for a wake timing pattern.",
+                                                    style = MaterialTheme.typography.bodySmall)
+                                            }
                                             review.scribStatus?.let { Text("Scrib: $it", style = MaterialTheme.typography.bodySmall) }
                                             Text("Did you say '${review.intended}'? The recognizers do not have to spell it correctly. Confirm only if this was your voice and the requested phrase.",
                                                 style = MaterialTheme.typography.bodyMedium)
@@ -320,6 +339,10 @@ private fun VoiceSignatureEnrollmentDialog(threshold: Int, onDismiss: () -> Unit
                                     }
                                     SampleProgressSegments(count, Modifier.fillMaxWidth())
                                     Text(if (hasSaved) "Saved profile" else if (count == VOICE_SIGNATURE_SAMPLES) "Ready to save" else "Not saved",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    if (phrase.isWake && hasSaved) Text(
+                                        if (profile?.savedWakeTrajectories(phrase.id).isNullOrEmpty())
+                                            "Wake comparison needs five new samples" else "Wake comparison ready",
                                         style = MaterialTheme.typography.bodySmall)
                                 }
                             }
@@ -422,6 +445,9 @@ private fun VoiceObservationDetails(observation: VoiceSignatureObservation) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Internal: ${shown(observation.local)}", style = MaterialTheme.typography.bodySmall)
         Text("Scrib: ${shown(observation.scrib)}", style = MaterialTheme.typography.bodySmall)
+        observation.trajectory?.let {
+            Text("Wake timing pattern captured", style = MaterialTheme.typography.bodySmall)
+        }
         observation.acoustics?.let { a ->
             Text("Measured voice features", fontWeight = FontWeight.Medium)
             val pitch = a.pitchHz?.let { "${it[0].roundToInt()}–${it[2].roundToInt()} Hz (median ${it[1].roundToInt()} Hz)" }
