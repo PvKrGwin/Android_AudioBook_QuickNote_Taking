@@ -160,7 +160,7 @@ internal fun WakeLogPanel() {
     }
     if (config.enabled) {
         ToggleChoice("Compare M17.4 wake detection", config.compareWake) { set(config.copy(compareWake = it)) }
-        Small("Runs locally alongside normal listening. No extra chime or actions. May increase battery use. Enable Personal Voice and save five new takes of each wake phrase for personalized timing. Include enrolled phrase statistics to export comparisons.")
+        Small("Only the phone microphone runs this comparison, even when playback uses Bluetooth. The headset mic keeps M17.3 recognition. Phone comparison adds battery use and cannot trigger actions. For personalized timing, save five phone mic samples per wake phrase. Include enrolled phrase statistics to export comparisons.")
         ToggleChoice("Keep audio for detected wakes", config.audio) { set(config.copy(audio = it)) }
         Small("Optional clips include up to 3.5 seconds around a detected wake and up to 3 seconds of command audio. They may include nearby voices or playback. During a note only command results and measurements are logged. No note audio is copied.")
         ToggleChoice("Save missed wakes (FN)", config.missed) { set(config.copy(missed = it)) }

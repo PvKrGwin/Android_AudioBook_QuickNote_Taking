@@ -322,7 +322,7 @@ IN_POCKET describes placement. UNKNOWN includes older reviews with no distance.
 timeUtcMs is Unix time in milliseconds. Transcript times are relative to acceptance. Missing values are unknown.
 Only engines that actually ran can report results. The optional comparison uses its own local models.
 When requested, referenceId links to the enrolled phrase summaries in references/. No saved voice templates are included.
-M17.4 wakeComparison is an optional diagnostic replay. It cannot wake the app or run a command.
+M17.4 wakeComparison runs only on confirmed phone mic audio in current builds. It cannot wake the app or run a command.
 Window offsets are samples at 16 kHz. First and last token positions are approximate.
 For a missed wake, wakeClipPeak20Dbfs covers the whole clip and can include louder sounds after the phrase.
 The ordinary wakeSignal is unchanged. For a manually labelled FN with one matching localized phrase,

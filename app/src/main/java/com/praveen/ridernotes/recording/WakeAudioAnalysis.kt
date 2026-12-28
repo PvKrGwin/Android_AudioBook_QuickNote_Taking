@@ -2,6 +2,7 @@ package com.praveen.ridernotes.recording
 
 import com.praveen.ridernotes.voice.VoiceSignatureAcousticAnalyzer
 import com.praveen.ridernotes.voice.VoiceSignatureAudio
+import com.praveen.ridernotes.voice.VoiceSignatureRoute
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -18,11 +19,16 @@ internal class WakeAudioBuffer {
     private val ring = ShortArray(WINDOW)
     private var next = 0
     private var used = 0
+    private var input: VoiceSignatureRoute? = null
 
     @Synchronized
-    fun observe(samples: ShortArray, count: Int) {
+    fun observe(samples: ShortArray, count: Int, route: VoiceSignatureRoute? = null) {
         val end = count.coerceIn(0, samples.size)
         if (end == 0) return
+        if (input != route) {
+            reset()
+            input = route
+        }
         val n = minOf(end, ring.size)
         val first = minOf(n, ring.size - next)
         samples.copyInto(ring, next, end - n, end - n + first)
@@ -45,6 +51,7 @@ internal class WakeAudioBuffer {
     @Synchronized
     fun reset() {
         ring.fill(0)
+        input = null
         next = 0
         used = 0
     }

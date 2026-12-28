@@ -14,7 +14,8 @@ internal class ChitChatWakePcm(
     val threshold: Float,
     private val target: Target = Target.Wake,
     private val retainMatchAudio: Boolean = false,
-    private val earlyWake: Boolean = false
+    private val earlyWake: Boolean = false,
+    private val comparisonTiming: Boolean = false
 ) : AutoCloseable {
     enum class Target(internal val assetFileName: String) {
         Wake("chit_chat_wake.txt"),
@@ -94,7 +95,7 @@ internal class ChitChatWakePcm(
                     keyword == VoiceWakeAddress.RECORDING_EXIT_COMMAND_KEYWORD
             }
             if (accepted) {
-                if (target == Target.Wake) lastTokenSpan = WakeSpan.read(keyword, result.timestamps, realStreamSamples)
+                if (comparisonTiming && target == Target.Wake) lastTokenSpan = WakeSpan.read(keyword, result.timestamps, realStreamSamples)
                 if (target == Target.Wake) lastTimedWords = runCatching {
                     TimedWakeWords.read(result.tokens, result.timestamps, realStreamSamples)
                 }.getOrNull()

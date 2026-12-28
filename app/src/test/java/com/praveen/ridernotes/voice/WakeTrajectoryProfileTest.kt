@@ -16,6 +16,16 @@ class WakeTrajectoryProfileTest {
     private fun roundTrip(p: VoiceSignatureProfile) =
         VoiceSignatureProfileCodec.decode(VoiceSignatureProfileCodec.encode(p))
 
+    @Test fun timingIsCollectedOnlyForPhoneWakeEnrollment() {
+        for (phrase in VoiceSignatureCatalog.phrases) {
+            assertEquals(phrase.isWake, phrase.collectsWakeTiming(VoiceSignatureRoute.PHONE, testing = false))
+            assertTrue(!phrase.collectsWakeTiming(VoiceSignatureRoute.HEADSET, testing = false))
+            for (route in VoiceSignatureRoute.entries) {
+                assertTrue(!phrase.collectsWakeTiming(route, testing = true))
+            }
+        }
+    }
+
     @Test fun previousObservationsAndPartialDraftsKeepTheirSpeakerChecks() {
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->

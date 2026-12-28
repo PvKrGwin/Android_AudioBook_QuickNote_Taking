@@ -16,10 +16,10 @@ import java.util.concurrent.atomic.AtomicLong
 private class AndroidComparisonModels(
     private val context: Context, private val options: WakeListeningPreferences.Options
 ) : ComparisonModels, AutoCloseable {
-    private val kws = lazy { ChitChatWakePcm(context, .15f) }
+    private val kws = lazy { ChitChatWakePcm(context, .15f, comparisonTiming = true) }
     private val vad = lazy { HandsFreeSpeechActivityDetector(context) }
     private val verifier = lazy { VoiceSignatureVerifier(context, options.personalVoiceThreshold) }
-    var route: VoiceSignatureRoute? = null
+    private val route = VoiceSignatureRoute.PHONE
 
     override fun keyword(pcm: FloatArray): WakeSpan? {
         val detector = kws.value
@@ -71,7 +71,7 @@ private class AndroidComparisonModels(
 
     override fun speaker(address: VoiceWakeAddress, pcm: FloatArray): ShadowSpeaker {
         if (!options.personalVoiceEnabled) return ShadowSpeaker(true, "Personal voice off")
-        val current = route ?: return ShadowSpeaker(false, "Unknown microphone")
+        val current = route
         val v = verifier.value
         val profile = v.profile(current) ?: return ShadowSpeaker(false, "Unreadable profile")
         val ids = VoiceSignatureLearnedCommands.savedWakeIds(profile, address.wakeKeyword)
@@ -96,7 +96,6 @@ internal class ComparisonBuffer {
     private val right = ShortArray(left.size)
     private var next = 0
     private var remaining = left.size
-    private var route: VoiceSignatureRoute? = null
     private var historyLag = 0
     private var last = -1L
     var samples = 0L
@@ -105,22 +104,20 @@ internal class ComparisonBuffer {
     fun reset() {
         left.fill(0)
         right.fill(0)
-        route = null
         samples = 0
         next = 0
         remaining = left.size
         last = -1L
     }
 
-    fun add(a: ShortArray, b: ShortArray?, count: Int, lag: Int, input: VoiceSignatureRoute?, now: Long): Boolean {
-        if (input == null || count !in 1..minOf(a.size, WakeComparisonCore.STEP) ||
+    fun add(a: ShortArray, b: ShortArray?, count: Int, lag: Int, now: Long): Boolean {
+        if (count !in 1..minOf(a.size, WakeComparisonCore.STEP) ||
             (b != null && count > b.size)) {
             reset()
             return false
         }
         val bound = if (b == null) 0 else lag.coerceIn(0, 16)
-        if (route != input || bound != historyLag || last >= 0 && (now < last || now - last > 320L + count / 16)) reset()
-        route = input
+        if (bound != historyLag || last >= 0 && (now < last || now - last > 320L + count / 16)) reset()
         historyLag = bound
         last = now
         for (i in 0 until count) {
@@ -143,7 +140,63 @@ internal class ComparisonBuffer {
     }
 }
 
-internal class WakeComparison(context: Context, private val options: WakeListeningPreferences.Options) : AutoCloseable {
+/** Use the verified input of each read. A Bluetooth output, screen state or
+ * pocket setting cannot identify which microphone supplied a wake. */
+internal class WakeComparison(private val create: () -> Worker) : AutoCloseable {
+    constructor(context: Context, options: WakeListeningPreferences.Options) :
+        this({ PhoneComparisonWorker(context, options) })
+
+    internal interface Worker : AutoCloseable {
+        val diagnostic: String
+        fun reset()
+        fun observe(a: ShortArray, b: ShortArray?, count: Int, lag: Int)
+        fun event(pcm: ShortArray): Future<JSONObject>?
+    }
+
+    private var closed = false
+    private var phone: Worker? = null
+    private var input: VoiceSignatureRoute? = null
+
+    val diagnostic: String
+        @Synchronized get() = phone?.diagnostic ?: when (input) {
+            VoiceSignatureRoute.HEADSET -> "Bluetooth mic · M17.3 wake detection · comparison off"
+            else -> "M17.4 comparison · waiting for phone mic"
+        }
+
+    @Synchronized fun observe(a: ShortArray, b: ShortArray?, count: Int, lag: Int, route: VoiceSignatureRoute?) {
+        if (closed) return
+        input = route
+        if (route != VoiceSignatureRoute.PHONE) {
+            // Discard the previous window and its pending live decision once.
+            // A headset-only session never creates a buffer, thread or model.
+            phone?.close()
+            phone = null
+            return
+        }
+        val worker = phone ?: create().also { phone = it }
+        worker.observe(a, b, count, lag)
+    }
+
+    /** Apply the same rule to detected wakes and manual misses. The command
+     * mic may already have changed by the time the event is written to disk. */
+    @Synchronized fun event(pcm: ShortArray, wakeInput: String): Future<JSONObject>? {
+        if (closed || wakeInput != VoiceSignatureRoute.PHONE.name) return null
+        return phone?.event(pcm)
+    }
+
+    @Synchronized fun reset() {
+        phone?.reset()
+    }
+
+    @Synchronized override fun close() {
+        closed = true
+        phone?.close()
+        phone = null
+    }
+}
+
+private class PhoneComparisonWorker(context: Context, private val options: WakeListeningPreferences.Options) :
+    WakeComparison.Worker {
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "RiderWakeComparison").apply { priority = Thread.MIN_PRIORITY }
     }
@@ -156,18 +209,18 @@ internal class WakeComparison(context: Context, private val options: WakeListeni
     private val dropped = AtomicInteger()
     private var processed = 0
     private var matches = 0
-    @Volatile var diagnostic = "M17.4 comparison only · waiting for audio"
+    @Volatile override var diagnostic = "M17.4 comparison only · waiting for audio"
         private set
 
-    fun reset() {
+    override fun reset() {
         generation.incrementAndGet()
         buffer.reset()
     }
 
     /** At most one idle trial, no pending stream backlog. A delayed result can
      * only update a diagnostic. Never reuse that result for another event. */
-    fun observe(a: ShortArray, b: ShortArray?, count: Int, lag: Int, route: VoiceSignatureRoute?) {
-        if (closed.get() || !buffer.add(a, b, count, lag, route, SystemClock.elapsedRealtime())) return
+    override fun observe(a: ShortArray, b: ShortArray?, count: Int, lag: Int) {
+        if (closed.get() || !buffer.add(a, b, count, lag, SystemClock.elapsedRealtime())) return
         if (events.get() != 0 || !busy.compareAndSet(false, true)) { dropped.incrementAndGet(); return }
         val epoch = generation.get()
         val clip = buffer.snapshot()
@@ -175,7 +228,6 @@ internal class WakeComparison(context: Context, private val options: WakeListeni
         executor.execute {
             try {
                 if (closed.get() || generation.get() != epoch) return@execute
-                models.route = route
                 val beams = clip.other?.let { WakeBeamformer.beams(clip.primary, it, clip.maxLag) }.orEmpty()
                 var result: WakeComparisonCore.Result? = null
                 var source = "mono"
@@ -212,17 +264,16 @@ internal class WakeComparison(context: Context, private val options: WakeListeni
 
     /** Freeze exactly the audio associated with a detected wake or FN tap.
      * Results are relative to that clip. Drop excess work rather than blocking capture. */
-    @Synchronized fun event(pcm: ShortArray, route: String): Future<JSONObject>? {
+    override fun event(pcm: ShortArray): Future<JSONObject>? {
         if (closed.get() || events.get() >= 2 || pcm.size !in 3_200..80_000) return null
         val copy = pcm.copyOf()
         events.incrementAndGet()
         return executor.submit<JSONObject> {
             try {
                 val now = SystemClock.elapsedRealtime()
-                models.route = VoiceSignatureRoute.entries.firstOrNull { it.name == route }
                 WakeComparisonReview.analyze(copy, models, options.beamforming).apply {
                     put("elapsedMs", SystemClock.elapsedRealtime() - now)
-                    put("input", models.route?.name ?: "unknown")
+                    put("input", VoiceSignatureRoute.PHONE.name)
                     put("trajectoryPhrases", models.templates().size)
                 }
             } finally { copy.fill(0); events.decrementAndGet() }

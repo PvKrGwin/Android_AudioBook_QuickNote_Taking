@@ -10,6 +10,9 @@ internal enum class VoiceSignatureRoute(val displayName: String) {
 internal data class VoiceSignaturePhrase(val spoken: String, val group: String) {
     val id: String get() = VoiceSignatureCatalog.normalize(spoken)
     val isWake: Boolean get() = VoiceWakeAddress.isWakeKeyword(group)
+
+    fun collectsWakeTiming(route: VoiceSignatureRoute, testing: Boolean): Boolean =
+        route == VoiceSignatureRoute.PHONE && !testing && isWake
 }
 
 /**

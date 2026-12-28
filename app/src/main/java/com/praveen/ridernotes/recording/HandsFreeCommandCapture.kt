@@ -131,7 +131,7 @@ internal class HandsFreeCommandCapture(
         val level: Double?, val floor: Double?, val audio: FloatArray?,
         val reference: String?, val preWakeFloor: Double?,
         val localHint: String? = null, val capturedAt: Long? = null,
-        val path: MicrophoneCapturePath? = null
+        val input: VoiceSignatureRoute?, val path: MicrophoneCapturePath? = null
     )
     private var turnExpiry: Runnable? = null
     private var cooldownObserved = false // Reader-thread-owned.
@@ -263,8 +263,8 @@ internal class HandsFreeCommandCapture(
         val event = wakeLog.begin(hit.phrase,
             "wakeEngine" to hit.engine,
             "wakeReferencePhrase" to hit.reference,
-            "wakeInput" to (hit.path?.route ?: microphone.signatureRoute)?.name,
-            "wakeClipPeak20Dbfs" to hit.audio?.let(::clipPeak20Dbfs),
+            "wakeInput" to hit.input?.name,
+            "wakeClipPeak20Dbfs" to if (hit.input == VoiceSignatureRoute.PHONE) hit.audio?.let(::clipPeak20Dbfs) else null,
             "wakeVoiceCheck" to hit.check,
             "wakeDbfs" to hit.level,
             "speakerFloorDbfs" to hit.floor,
@@ -401,7 +401,8 @@ internal class HandsFreeCommandCapture(
         event?.commandAudio(samples)
         if (event != null) microphone.capturePath?.let { event.add(*it.fields("command")) }
         event?.add("commandInput" to microphone.signatureRoute?.name,
-            "commandClipPeak20Dbfs" to clipPeak20Dbfs(samples),
+            "commandClipPeak20Dbfs" to if (microphone.signatureRoute == VoiceSignatureRoute.PHONE)
+                clipPeak20Dbfs(samples) else null,
             "commandGainRetry" to null, "commandGainRetrySelected" to null,
             "commandClipMs" to samples.size / 16, "commandStage" to when {
                 directBack -> "inline_back"
@@ -636,17 +637,18 @@ internal class HandsFreeCommandCapture(
 
     private fun wake(phrase: String, level: Double?, expectedGeneration: Long? = null, expectedEpoch: Long? = null,
                      speakerFloor: Double? = measuredSpeakerFloor(),
-                     phoneInput: Boolean = microphone.signatureRoute == VoiceSignatureRoute.PHONE,
+                     wakeInput: VoiceSignatureRoute? = microphone.signatureRoute,
                      engine: String = "wake_native", words: String? = phrase, check: String? = null,
                      audio: FloatArray? = null, localHint: String? = null, capturedAt: Long? = null,
                      reference: String? = phrase, preWakeFloor: Double? = wakeHistory?.floorDbfs()) {
         if (!wakeQueued.compareAndSet(false, true)) return
+        val phoneInput = wakeInput == VoiceSignatureRoute.PHONE
         val idleGeneration = synchronized(windowLock) { expectedGeneration ?: windowGeneration }
         // The native detector, worker and Scrib each clear their own PCM as soon
         // as their callback returns. Retain the winning clip until admission only.
         val hit = if (wakeLog.enabled) WakeHit(phrase, engine, words, check, level,
             speakerFloor, audio?.takeIf { it.isNotEmpty() }?.copyOf(), reference, preWakeFloor, localHint, capturedAt,
-            path = microphone.capturePath) else null
+            input = wakeInput, path = microphone.capturePath?.takeIf { it.route == wakeInput }) else null
         main.post {
             // Hold the single admission until the command turn owns the mic.
             // A concurrent detector must not see an idle gap before beginWindow.
@@ -1051,7 +1053,7 @@ internal class HandsFreeCommandCapture(
         val reviewAudio = if (wakeLog.enabled) audio.copyOf() else null
         val speakerFloor = measuredSpeakerFloor()
         val level = endpointMeter?.measureOriginal(audio, timing)
-        val phoneInput = microphone.signatureRoute == VoiceSignatureRoute.PHONE
+        val wakeInput = microphone.signatureRoute
         val voiceCheck = personalVoiceStatus
         main.post {
             if (!current()) {
@@ -1077,7 +1079,7 @@ internal class HandsFreeCommandCapture(
                         onDiagnostics(commandDiagnostics())
                         val address = VoiceWakeAddress.entries.firstOrNull { it.wakeKeyword == group }
                         if (matched && address != null && current()) wake(address.displayName, level, generation, epoch,
-                            speakerFloor, phoneInput, engine = "wake_scrib", words = words, check = personalVoiceStatus,
+                            speakerFloor, wakeInput, engine = "wake_scrib", words = words, check = personalVoiceStatus,
                             audio = captured, localHint = localHint, capturedAt = startedAt, preWakeFloor = preWakeFloor)
                     } finally { captured?.fill(0f) }
                 }
@@ -1154,7 +1156,7 @@ internal class HandsFreeCommandCapture(
         val now = SystemClock.elapsedRealtime()
         val hit = if (wakeLog.enabled) WakeHit(phrase, "inline_back", phrase, null,
             level, measuredSpeakerFloor(), null, null, wakeHistory?.floorDbfs(),
-            path = microphone.capturePath) else null
+            input = microphone.signatureRoute, path = microphone.capturePath) else null
         val generation = beginWindow(true, now, now + 18000L, hit) ?: return
         loggedTurn.event?.add("wakeCue" to "Inline Back without a chime")
         postIfOpen {
@@ -1771,7 +1773,7 @@ internal class HandsFreeCommandCapture(
                     liveMeter?.observe(samples, count)
                     if (wakeHistory != null && count > 0) {
                         wakeHistory.observe(sqrt((energy - beforeEnergy) / count) / 32768.0, count)
-                        wakeLog.observe(samples, count)
+                        wakeLog.observe(samples, count, microphone.signatureRoute)
                         wakeLog.comparison?.observe(samples, other, count, lag, microphone.signatureRoute)
                     }
                     val matched = active.accept(samples, count)

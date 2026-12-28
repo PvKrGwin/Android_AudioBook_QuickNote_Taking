@@ -15,6 +15,7 @@ import android.util.AtomicFile
 import android.widget.Toast
 import com.praveen.ridernotes.media.MediaControlGateway
 import com.praveen.ridernotes.voice.WakeListeningPreferences
+import com.praveen.ridernotes.voice.VoiceSignatureRoute
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
@@ -212,7 +213,9 @@ internal class WakeLog(
         runCatching { WakeReference.snapshot(app) }.getOrNull()
     }
 
-    fun observe(samples: ShortArray, count: Int) { buffer?.observe(samples, count) }
+    fun observe(samples: ShortArray, count: Int, route: VoiceSignatureRoute?) {
+        buffer?.observe(samples, count, route)
+    }
     fun resetAudio() { buffer?.reset(); comparison?.reset() }
 
     fun markMissed(report: MissedWakeReport, capturePath: MicrophoneCapturePath? = null) {
@@ -244,7 +247,7 @@ internal class WakeLog(
             }
             Event(phrase, started, System.currentTimeMillis(), voice).also {
                 it.add(*fields)
-                if (it.traceEngine() != "inline_back") it.compare()
+                it.compare()
             }
         }.getOrNull()
     }
@@ -261,13 +264,15 @@ internal class WakeLog(
         private var phone = JSONObject()
         private var replay: java.util.concurrent.Future<JSONObject>? = null
 
-        fun traceEngine() = trace.fields.optString("wakeEngine", "")
+        private var comparisonRequested = false
 
         fun compare() {
             val worker = comparison ?: return
             val clip = wake ?: return
-            // Capture mic identity and this event's PCM before requesting the command input.
-            replay = runCatching { worker.event(clip, trace.fields.optString("wakeInput", "")) }.getOrNull()
+            val input = trace.fields.optString("wakeInput", "")
+            if (input != VoiceSignatureRoute.PHONE.name || trace.fields.optString("wakeEngine") == "inline_back") return
+            comparisonRequested = true
+            replay = runCatching { worker.event(clip, input) }.getOrNull()
         }
 
         init {
@@ -362,13 +367,14 @@ internal class WakeLog(
             }.getOrNull())
             else if (inNote) row.put("wakeSignal", JSONObject().put("noiseFloorDbfs", fields.opt("noiseFloorDbfs"))
                 .put("sustainedWakeDbfs", fields.opt("wakeDbfs")))
-            if (comparison != null && clip != null && traceEngine() != "inline_back") {
+            if (comparisonRequested && clip != null) {
                 val summary = runCatching {
                     replay?.get(5, java.util.concurrent.TimeUnit.SECONDS)
                 }.getOrNull() ?: JSONObject().put("mode", "comparison_only").put("decision", "unavailable")
                 row.put("wakeComparison", summary)
             }
-            if (clip != null && fields.isNull("wakeClipPeak20Dbfs")) {
+            if (clip != null && fields.optString("wakeInput") == VoiceSignatureRoute.PHONE.name &&
+                fields.isNull("wakeClipPeak20Dbfs")) {
                 val signalCopy = FloatArray(clip.size) { clip[it] / 32768f }
                 try { fields.put("wakeClipPeak20Dbfs", clipPeak20Dbfs(signalCopy)) }
                 finally { signalCopy.fill(0f) }

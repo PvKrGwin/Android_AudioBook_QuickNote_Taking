@@ -580,8 +580,8 @@ android {
         applicationId = "com.praveen.ridernotes"
         minSdk = 28
         targetSdk = 37
-        versionCode = 6
-        versionName = "0.2.1-milestone17.4-wake-comparison"
+        versionCode = 7
+        versionName = "0.2.1-milestone17.4-phone-mic"
         ndk {
             abiFilters.addAll(supportedVoiceAbis)
         }

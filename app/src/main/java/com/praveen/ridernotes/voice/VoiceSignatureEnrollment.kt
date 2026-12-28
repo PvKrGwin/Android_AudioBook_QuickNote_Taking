@@ -279,9 +279,9 @@ internal class VoiceSignatureEnrollment(
             try {
                 val words = decodeLocally(trimmed)?.takeIf { it.length <= 2048 }
                 val acoustics = VoiceSignatureAcousticAnalyzer.analyze(trimmed)
-                // Extract before Scrib releases the trimmed audio. Testing and
-                // commands never add a new pattern to a microphone profile.
-                val trajectory = if (job.phrase.isWake && !job.testing)
+                // Every captured block was checked against job.route before copying.
+                // The microphone has closed by now, so use that verified input.
+                val trajectory = if (job.phrase.collectsWakeTiming(job.route, job.testing))
                     WakeTrajectoryDsp.extract(trimmed) else null
                 val vector = engine.embedding(job.audio)
                     ?: error("Not enough usable voice information. Try a clear natural utterance.")

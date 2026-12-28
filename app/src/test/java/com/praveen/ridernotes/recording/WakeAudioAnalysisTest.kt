@@ -1,5 +1,6 @@
 package com.praveen.ridernotes.recording
 
+import com.praveen.ridernotes.voice.VoiceSignatureRoute
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,6 +13,18 @@ import kotlin.math.log10
 import kotlin.math.sin
 
 class WakeAudioAnalysisTest {
+    @Test fun wakeClipNeverCarriesHeadsetSamplesIntoAPhoneReplay() {
+        val ring = WakeAudioBuffer()
+        ring.observe(shortArrayOf(11, 12), 2, VoiceSignatureRoute.HEADSET)
+        ring.observe(shortArrayOf(21, 22), 2, VoiceSignatureRoute.PHONE)
+        ring.observe(shortArrayOf(23), 1, VoiceSignatureRoute.PHONE)
+        assertArrayEquals(shortArrayOf(21, 22, 23), ring.snapshot())
+        ring.observe(shortArrayOf(31), 1, null)
+        assertArrayEquals(shortArrayOf(31), ring.snapshot())
+        ring.observe(shortArrayOf(41), 1, VoiceSignatureRoute.HEADSET)
+        assertArrayEquals(shortArrayOf(41), ring.snapshot())
+    }
+
     @Test fun rollingCopyIsChronologicalBoundedAndIndependentOfBothBuffers() {
         val ring = WakeAudioBuffer()
         val data = ShortArray(73_000) { it.toShort() }

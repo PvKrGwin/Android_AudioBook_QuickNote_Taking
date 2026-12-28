@@ -6,6 +6,8 @@ import com.praveen.ridernotes.voice.WakeTrajectory
 import com.praveen.ridernotes.voice.WakeTrajectoryDsp
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
+import java.util.concurrent.CompletableFuture
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.pow
@@ -178,14 +180,74 @@ class WakeComparisonCoreTest {
         assertFalse(competing.has("localizedSignal"))
     }
 
+    private class TestWorker : WakeComparison.Worker {
+        override val diagnostic = "phone worker"
+        var reads = 0
+        var clips = 0
+        var closed = false
+        override fun reset() { reads = 0 }
+        override fun observe(a: ShortArray, b: ShortArray?, count: Int, lag: Int) { reads++ }
+        override fun event(pcm: ShortArray): CompletableFuture<JSONObject> {
+            clips++
+            return CompletableFuture.completedFuture(JSONObject().put("samples", pcm.size))
+        }
+        override fun close() { closed = true }
+    }
+
+    @Test fun bluetoothAndUnknownInputsNeverStartExtraProcessingEvenForManualMisses() {
+        var starts = 0
+        val gate = WakeComparison { starts++; TestWorker() }
+        val block = ShortArray(640)
+        repeat(100) {
+            gate.observe(block, null, block.size, 0, VoiceSignatureRoute.HEADSET)
+        }
+        assertTrue(gate.diagnostic.contains("comparison off"))
+        for (mic in listOf("HEADSET", "", "OTHER", "unknown", "phone")) {
+            assertNull(gate.event(ShortArray(80_000), mic))
+        }
+        gate.observe(block, null, block.size, 0, null)
+        gate.reset()
+        gate.close()
+        assertEquals(0, starts)
+    }
+
+    @Test fun onlyPhoneAudioReachesLiveAndReplayWorkersAcrossHandoffs() {
+        val workers = mutableListOf<TestWorker>()
+        val gate = WakeComparison { TestWorker().also { workers.add(it) } }
+        val block = ShortArray(640)
+        val clip = ShortArray(16_000)
+        fun input(route: VoiceSignatureRoute?) = gate.observe(block, null, block.size, 0, route)
+        repeat(2) { input(VoiceSignatureRoute.PHONE) }
+        val first = workers.single()
+        assertEquals(2, first.reads)
+        assertNull(gate.event(clip, "HEADSET"))
+        assertNull(gate.event(clip, "OTHER"))
+        assertEquals(0, first.clips)
+        val replay = checkNotNull(gate.event(clip, "PHONE"))
+        input(VoiceSignatureRoute.HEADSET)
+        assertTrue(first.closed)
+        assertEquals(2, first.reads)
+        assertEquals(clip.size, replay.get().getInt("samples"))
+        assertNull(gate.event(clip, "HEADSET"))
+        assertNull(gate.event(clip, "PHONE"))
+        input(VoiceSignatureRoute.PHONE)
+        assertEquals(2, workers.size)
+        assertEquals(1, workers.last().reads)
+        input(null)
+        assertTrue(workers.last().closed)
+        gate.close()
+        input(VoiceSignatureRoute.PHONE)
+        assertEquals(2, workers.size)
+    }
+
     @Test fun rollingStereoBufferDropsOldChannelsOnSourceChangeOrGap() {
         val buffer = ComparisonBuffer()
         val a = ShortArray(640) { 4096 }
         val b = ShortArray(640) { -8192 }
         var now = 0L
-        fun add(route: VoiceSignatureRoute? = VoiceSignatureRoute.PHONE, lag: Int = 4): Boolean {
+        fun add(lag: Int = 4): Boolean {
             now += 40
-            return buffer.add(a, if (lag == 0) null else b, a.size, lag, route, now)
+            return buffer.add(a, if (lag == 0) null else b, a.size, lag, now)
         }
         repeat(36) { assertFalse(add()) }
         assertTrue(add())
@@ -198,18 +260,18 @@ class WakeComparisonCoreTest {
         val second = buffer.snapshot()
         assertEquals(.125f, second.primary.first(), 0f)
         assertEquals(.5f, second.primary.last(), 0f)
-        assertFalse(add(VoiceSignatureRoute.HEADSET, 0))
+        assertFalse(add(0))
         assertEquals(640L, buffer.samples)
         assertTrue(runCatching { buffer.snapshot() }.isFailure)
-        repeat(35) { assertFalse(add(VoiceSignatureRoute.HEADSET, 0)) }
-        assertTrue(add(VoiceSignatureRoute.HEADSET, 0))
+        repeat(35) { assertFalse(add(0)) }
+        assertTrue(add(0))
         val mono = buffer.snapshot()
         assertNull(mono.other)
         assertTrue(mono.primary.all { it == .5f })
         now += 1000
-        assertFalse(add(VoiceSignatureRoute.HEADSET, 0))
+        assertFalse(add(0))
         assertEquals(640L, buffer.samples)
-        assertFalse(add(null))
+        buffer.reset()
         assertEquals(0L, buffer.samples)
         first.clear()
         second.clear()
