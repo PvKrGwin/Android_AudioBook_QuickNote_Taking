@@ -67,6 +67,8 @@ internal fun HandsFreeListeningSettings(
     microphoneEnabled: Boolean,
     canStart: Boolean,
     onStart: () -> String?,
+    onAddFnTile: () -> Unit,
+    fnTileStatus: String,
     onRequestMicrophone: () -> Unit
 ) {
     var startError by remember { mutableStateOf<String?>(null) }
@@ -185,7 +187,7 @@ internal fun HandsFreeListeningSettings(
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             if (showCommands) HandsFreeCommandList()
-            if (showWakeLog) WakeLogPanel()
+            if (showWakeLog) WakeLogPanel(onAddFnTile, fnTileStatus) else MissedWakeTitleCard()
             if (showSettings) {
                 Text("Settings", fontWeight = FontWeight.SemiBold)
                 Text("Changes apply the next time you start listening.", style = MaterialTheme.typography.bodySmall)
@@ -461,7 +463,7 @@ internal fun HandsFreeListeningBanner(state: HandsFreeSession.State, onEnd: () -
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
                         playTapSound = false
-                    ) { Text("Missed wake") }
+                    ) { Text("Missed wake (FN)") }
                 }
                 TactileTextButton(
                     onClick = onEnd,

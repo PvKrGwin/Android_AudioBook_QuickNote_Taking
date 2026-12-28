@@ -101,6 +101,15 @@ internal class WakeLogFiles(private val root: File) {
 
     fun entries(): List<WakeEntry> = entries(folders(), includeEnrollment = true)
 
+    /** Restore the Home prompt after leaving listening or restarting. Never load audio or profiles here. */
+    fun newestUntitledMiss(): WakeEntry? = folders().asSequence().mapNotNull { folder ->
+        val review = review(folder)
+        if (review.label != WakeLabel.FN || review.intendedPhrase.isNotBlank()) return@mapNotNull null
+        val data = readEvent(folder)
+        if (data.optString("outcome") != MISSED) return@mapNotNull null
+        WakeEntry(data, review)
+    }.maxByOrNull { it.time }
+
     private fun entries(folders: List<File>, includeEnrollment: Boolean): List<WakeEntry> {
         val profiles = if (includeEnrollment) mutableMapOf<String, JSONObject>() else null
         return folders.map { folder -> entry(folder, profiles) }.sortedByDescending { it.time }

@@ -164,6 +164,7 @@ internal object WakeLogExport {
                 val count = WakeLogQueue.files(app).deleteSelected(selection.ids)
                 selection.ids.forEach { WakeReviewNotice.dismiss(app, it) }
                 if (WakeLogQueue.latest.value?.id?.let { it in selection.ids } == true) WakeLogQueue.latest.value = null
+                if (WakeLogQueue.latestMissed.value?.id?.let { it in selection.ids } == true) WakeLogQueue.latestMissed.value = null
                 WakeLogQueue.warning.value = null
                 "Deleted $count local wake " + if (count == 1) "event." else "events."
             } catch (_: StaleSelection) {

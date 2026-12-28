@@ -73,11 +73,14 @@ internal object WakeLogQueue {
     val revision = MutableStateFlow(0L)
     val warning = MutableStateFlow<String?>(null)
     val latest = MutableStateFlow<WakeEntry?>(null)
+    // A manual miss asks for a title, independently of any outstanding TP/FP question.
+    val latestMissed = MutableStateFlow<WakeEntry?>(null)
     fun files(context: Context) = WakeLogFiles(File(context.noBackupFilesDir, "wake-events-v1"))
     fun changed() { revision.value += 1 }
     fun rate(context: Context, id: String, rememberDistance: Boolean = false, change: (WakeReview) -> WakeReview) {
-        files(context).rate(id, rememberDistance, change)
+        files(context).rate(id, rememberDistance, change) ?: return
         if (latest.value?.id == id) latest.value = null
+        if (latestMissed.value?.id == id) latestMissed.value = null
         WakeReviewNotice.dismiss(context, id)
         changed()
     }
@@ -395,7 +398,8 @@ internal class WakeLog(
             WakeLogQueue.files(app).save(row, baseline,
                 if (saveAudio) clip?.let(WakeAudioAnalysis::wav) else null,
                 if (saveAudio && !manual) action?.let(WakeAudioAnalysis::wav) else null)
-            if (!manual) WakeLogQueue.latest.value = WakeEntry(row, WakeReview())
+            if (manual) WakeLogQueue.latestMissed.value = WakeEntry(row, WakeReview(label = WakeLabel.FN))
+            else WakeLogQueue.latest.value = WakeEntry(row, WakeReview())
             WakeLogQueue.changed()
             if (!manual && consent.notifications) runCatching { WakeReviewNotice.post(app, id, utc, trace.command) }
         }

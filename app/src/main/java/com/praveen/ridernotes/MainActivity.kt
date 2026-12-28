@@ -160,6 +160,7 @@ import com.praveen.ridernotes.recording.ControlOperation
 import com.praveen.ridernotes.recording.ControlPhase
 import com.praveen.ridernotes.recording.ControlOwnership
 import com.praveen.ridernotes.recording.RiderRecordTileService
+import com.praveen.ridernotes.recording.RiderMissedWakeTileService
 import com.praveen.ridernotes.recording.PlaybackHighlightedTranscript
 import com.praveen.ridernotes.recording.VoiceRecordingService
 import com.praveen.ridernotes.transcription.ScribTranscriber
@@ -316,6 +317,7 @@ class MainActivity : ComponentActivity() {
     private val sharedLinkStatus = mutableStateOf("")
     private val remoteSetupStatus = mutableStateOf("")
     private val gestureActions = mutableStateOf<Map<RemotePressPatternDetector.Gesture, GestureActionConfig.Action>>(emptyMap())
+    private val fnTileSetupStatus = mutableStateOf("")
     private val quickTileSetupStatus = mutableStateOf(
         "Add Rider Record to Quick Settings for recording without Beauty-R1"
     )
@@ -571,7 +573,9 @@ class MainActivity : ComponentActivity() {
                     topicRecordingActive = topicRecordingActive,
                     topicRecordingStartedAtElapsedMs = topicRecordingStartedAtElapsedMs,
                     quickTileSetupStatus = quickTileSetupStatus,
-                    onAddQuickTile = ::addQuickSettingsTile,
+                    onAddQuickTile = { addQuickSettingsTile(missedWake = false) },
+                    fnTileSetupStatus = fnTileSetupStatus,
+                    onAddFnTile = { addQuickSettingsTile(missedWake = true) },
                     handsFreeStatus = {
                         HandsFreeListeningBanner(handsFree) { HandsFreeSession.endFromBanner(this@MainActivity) }
                     },
@@ -581,6 +585,8 @@ class MainActivity : ComponentActivity() {
                             microphoneEnabled = microphoneEnabled.value,
                             canStart = !recordingBusy.value,
                             onStart = ::startHandsFreeListening,
+                            onAddFnTile = { addQuickSettingsTile(missedWake = true) },
+                            fnTileStatus = fnTileSetupStatus.value,
                             onRequestMicrophone = ::requestRecordingPermissions
                         )
                     },
@@ -1729,27 +1735,32 @@ class MainActivity : ComponentActivity() {
         cloudSyncStatus.value = CloudSyncManager.status(this)
     }
 
-    private fun addQuickSettingsTile() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            quickTileSetupStatus.value = "Confirm Add in the Android Quick Settings dialog"
+    private fun addQuickSettingsTile(missedWake: Boolean) {
+        val status = if (missedWake) fnTileSetupStatus else quickTileSetupStatus
+        val label = if (missedWake) getString(R.string.rider_fn_tile) else "Rider Record"
+        val service = if (missedWake) RiderMissedWakeTileService::class.java else RiderRecordTileService::class.java
+        val icon = if (missedWake) R.drawable.ic_rider_fn else R.drawable.ic_rider_record
+        val manual = "Swipe down twice, tap Edit, then drag $label into Quick Settings."
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            status.value = manual
+            return
+        }
+        status.value = "Confirm Add for $label in the Android dialog."
+        try {
             getSystemService(StatusBarManager::class.java).requestAddTileService(
-                ComponentName(this, RiderRecordTileService::class.java),
-                "Rider Record",
-                Icon.createWithResource(this, R.drawable.ic_rider_record),
-                mainExecutor
+                ComponentName(this, service), label, Icon.createWithResource(this, icon), mainExecutor
             ) { result ->
-                quickTileSetupStatus.value = when (result) {
+                status.value = when (result) {
                     StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
-                        "Rider Record was added to Quick Settings"
+                        "$label was added to Quick Settings."
                     StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
-                        "Rider Record is already in Quick Settings"
-                    else ->
-                        "Swipe down twice, tap Edit, then drag Rider Record into Quick Settings"
+                        "$label is already in Quick Settings. Swipe across the tiles or use Edit to move it."
+                    else -> manual
                 }
             }
-        } else {
-            quickTileSetupStatus.value =
-                "Swipe down twice, tap Edit, then drag Rider Record into Quick Settings"
+        } catch (_: RuntimeException) {
+            // Some devices only expose the manual tile editor.
+            status.value = manual
         }
     }
 
@@ -2491,6 +2502,8 @@ private fun DetectorScreen(
     topicRecordingStartedAtElapsedMs: State<Long?>,
     quickTileSetupStatus: State<String>,
     onAddQuickTile: () -> Unit,
+    fnTileSetupStatus: State<String>,
+    onAddFnTile: () -> Unit,
     handsFreeStatus: @Composable () -> Unit,
     voiceModeSettings: @Composable () -> Unit,
     voiceModeStatus: @Composable () -> Unit
@@ -2706,7 +2719,7 @@ private fun DetectorScreen(
     if (setupGuideStep.intValue >= 0) {
         val step = setupGuideStep.intValue
         val titles = listOf(
-            "Add Rider Record to Quick Settings",
+            "Add Quick Settings tiles",
             "Enable the Rider Notes button service",
             "Choose your cloud-sync folder",
             "Review gesture actions",
@@ -2714,7 +2727,7 @@ private fun DetectorScreen(
             "Train your Bluetooth button"
         )
         val descriptions = listOf(
-            "Adds the Rider Record tile so you can start or stop a note without Beauty-R1. Confirm the Android dialog, then place the tile in Quick Settings.",
+            "Rider Record starts or stops a note. Rider FN saves a missed wake while hands-free listening is on. Add each tile separately.",
             "Android Accessibility must allow Rider Notes to receive the configured remote-button events while another media app is open.",
             "Choose a Google Drive, OneDrive, or other Android document-provider folder, then select Off, Wi-Fi only, or any network on the Home page.",
             "The defaults are single: play/pause, double: record, triple: rewind, and four presses: forward. You can change every mapping later on Home.",
@@ -2725,11 +2738,20 @@ private fun DetectorScreen(
             onDismissRequest = { },
             title = { Text("First-time setup ${step + 1} of 6\n${titles[step]}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(descriptions[step])
                     when (step) {
-                        0 -> Button(onClick = onAddQuickTile, modifier = Modifier.fillMaxWidth()) {
-                            Text("Add Rider Record tile")
+                        0 -> {
+                            Button(onClick = onAddQuickTile, modifier = Modifier.fillMaxWidth()) {
+                                Text("Add Rider Record tile")
+                            }
+                            Text(quickTileSetupStatus.value, style = MaterialTheme.typography.bodySmall)
+                            Button(onClick = onAddFnTile, modifier = Modifier.fillMaxWidth()) {
+                                Text("Add Rider FN tile")
+                            }
+                            if (fnTileSetupStatus.value.isNotBlank()) {
+                                Text(fnTileSetupStatus.value, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                         1 -> Button(onClick = onOpenAccessibilitySettings, modifier = Modifier.fillMaxWidth()) {
                             Text("Open Accessibility settings")
@@ -3387,6 +3409,22 @@ private fun DetectorScreen(
                             }
                         }
                         item { voiceModeSettings() }
+                        // Always offer the tile, including on upgrades and before opting in to audio capture.
+                        item {
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Quick Settings · Missed wake (FN)", fontWeight = FontWeight.Bold)
+                                    Text("Tap Rider FN right after a missed wake to save up to five seconds of recent audio. Listening continues without starting a note.")
+                                    Button(onClick = onAddFnTile) { Text("Add Rider FN tile") }
+                                    if (fnTileSetupStatus.value.isNotBlank()) {
+                                        Text(fnTileSetupStatus.value, color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Text("Before listening, open Show wake log and enable Log hands-free wake events and Save missed wakes (FN). Adding the tile alone leaves logging unchanged.",
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
                         item {
                             Card {
                                 Column(

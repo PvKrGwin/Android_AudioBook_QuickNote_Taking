@@ -16,9 +16,9 @@ class WakeDistanceTest {
     private val root by lazy { temporary.newFolder("wake-events") }
     private val logs by lazy { WakeLogFiles(root) }
 
-    private fun save(missed: Boolean = false): String {
+    private fun save(missed: Boolean = false, time: Long = 42L): String {
         val id = UUID.randomUUID().toString()
-        val data = JSONObject().put("schema", WakeLogFiles.SCHEMA).put("id", id).put("timeUtcMs", 42L)
+        val data = JSONObject().put("schema", WakeLogFiles.SCHEMA).put("id", id).put("timeUtcMs", time)
             .put("audioOptIn", missed).put("inNote", false).put("output", "phone_speaker")
             .put("phrase", if (missed) "Missed wake" else "Hey Notes")
             .put("outcome", if (missed) WakeLogFiles.MISSED else "no_command")
@@ -87,10 +87,27 @@ class WakeDistanceTest {
         assertEquals(WakeDistance.UNKNOWN, WakeLogFiles(root).lastDistance())
     }
 
+    @Test fun pendingDetectedWakeCannotHideTheNewestUnlabelledMissAfterRestart() {
+        val first = save(missed = true, time = 10L)
+        val second = save(missed = true, time = 20L)
+        val pending = save(time = 30L)
+        val reopened = WakeLogFiles(root)
+        assertEquals(second, reopened.newestUntitledMiss()?.id)
+        reopened.rate(second) { it.copy(intendedPhrase = "Chit-Chat Notes") }
+        assertEquals(first, reopened.newestUntitledMiss()?.id)
+        reopened.delete(first)
+        assertNull(reopened.newestUntitledMiss())
+        assertEquals(WakeLabel.PENDING, reopened.entries().single { it.id == pending }.review.label)
+        reopened.rate(second) { it.copy(intendedPhrase = "") }
+        assertEquals(second, reopened.newestUntitledMiss()?.id)
+        reopened.clear()
+        assertNull(reopened.newestUntitledMiss())
+    }
+
     @Test fun changingOrClearingAMissedWakeTitleKeepsItsDistance() {
         val id = save(missed = true)
         logs.rate(id, rememberDistance = true) { it.copy(distance = WakeDistance.CM_20_49) }
-        for (phrase in listOf("Hey Notes", "Rider Notes", "Panda Notes", "Tik-Tik Notes", "")) {
+        for (phrase in listOf("Hey Notes", "Rider Notes", "Panda Notes", "Tik-Tik Notes", "Chit-Chat Notes", "")) {
             logs.rate(id) { it.copy(intendedPhrase = phrase) }
             val saved = WakeLogFiles(root).entries().single()
             assertEquals(phrase.ifBlank { "Missed wake" }, saved.phrase)

@@ -107,17 +107,63 @@ internal fun WakeQuestion(started: Long) {
     val latest by WakeLogQueue.latest.collectAsState()
     val warning by WakeLogQueue.warning.collectAsState()
     warning?.let { Small(it) }
+    val missed by WakeLogQueue.latestMissed.collectAsState()
+    val firstTime = System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtime() - started) - 1000L
+    var deferredMiss by rememberSaveable(started) { mutableStateOf<String?>(null) }
+    val prompt = missed
+    if (prompt != null && prompt.time >= firstTime && prompt.id != deferredMiss) {
+        key(prompt.id) { MissedWakePrompt(prompt) { deferredMiss = prompt.id } }
+        return
+    }
     val event = latest ?: return
     if (event.review.label != WakeLabel.PENDING) return
     var deferred by rememberSaveable(event.id) { mutableStateOf(false) }
-    if (deferred || event.time < System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtime() - started) - 1000L) return
+    if (deferred || event.time < firstTime) return
     Text("Did you mean to wake Rider Notes?", fontWeight = FontWeight.SemiBold)
     Small(event.phrase + " · " + event.command.ifBlank { "No command" })
     Rate(event) { deferred = true }
 }
 
 @Composable
-internal fun WakeLogPanel() {
+internal fun MissedWakeTitleCard() {
+    val app = LocalContext.current.applicationContext
+    val revision by WakeLogQueue.revision.collectAsState()
+    var missed by remember { mutableStateOf<WakeEntry?>(null) }
+    var deferred by rememberSaveable { mutableStateOf<String?>(null) }
+    // Only the inactive Home card looks on disk. The live banner uses the saved event directly.
+    LaunchedEffect(revision) {
+        missed = withContext(WakeLogQueue.dispatcher) {
+            runCatching { WakeLogQueue.files(app).newestUntitledMiss() }.getOrNull()
+        }
+    }
+    val event = missed ?: return
+    if (event.id != deferred) key(event.id) { MissedWakePrompt(event) { deferred = event.id } }
+}
+
+@Composable
+private fun MissedWakePrompt(event: WakeEntry, later: () -> Unit) {
+    Text("Missed wake (FN)", fontWeight = FontWeight.Bold)
+    Small(event.caption())
+    MissedWakeTitle(event)
+    Action("Later", click = later)
+}
+
+@Composable
+private fun MissedWakeTitle(event: WakeEntry) {
+    val app = LocalContext.current.applicationContext
+    ReviewDropdown(event.review.intendedPhrase, missedWakeTitles, { it.ifBlank { "Choose FN title" } }) { title ->
+        WakeLogQueue.submit {
+            WakeLogQueue.rate(app, event.id) { current ->
+                // Keep the latest distance, environment and other review fields.
+                if (current.label == WakeLabel.FN && current.intendedPhrase == event.review.intendedPhrase)
+                    current.copy(intendedPhrase = title) else current
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WakeLogPanel(onAddFnTile: () -> Unit, fnTileStatus: String) {
     val app = LocalContext.current.applicationContext
     var config by remember { mutableStateOf(WakeLogSettings.read(app)) }
     val warning by WakeLogQueue.warning.collectAsState()
@@ -158,14 +204,17 @@ internal fun WakeLogPanel() {
         if (config.enabled && !permission && Build.VERSION.SDK_INT >= 33)
             askNotices.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
+    TactileButton(onClick = onAddFnTile) { Text("Add Rider FN tile") }
+    if (fnTileStatus.isNotBlank()) Small(fnTileStatus)
+    if (!config.allowMissed) Small("To use Rider FN, enable Log hands-free wake events and Save missed wakes (FN) before starting listening.")
     if (config.enabled) {
         ToggleChoice("Compare M17.4 wake detection", config.compareWake) { set(config.copy(compareWake = it)) }
         Small("Only the phone microphone runs this comparison, even when playback uses Bluetooth. The headset mic keeps M17.3 recognition. Phone comparison adds battery use and cannot trigger actions. For personalized timing, save five phone mic samples per wake phrase. Include enrolled phrase statistics to export comparisons.")
         ToggleChoice("Keep audio for detected wakes", config.audio) { set(config.copy(audio = it)) }
         Small("Optional clips include up to 3.5 seconds around a detected wake and up to 3 seconds of command audio. They may include nearby voices or playback. During a note only command results and measurements are logged. No note audio is copied.")
         ToggleChoice("Save missed wakes (FN)", config.missed) { set(config.copy(missed = it)) }
-        Small("While waiting for a wake phrase, this keeps up to 5 seconds of microphone audio in memory. If the app misses your phrase, tap Missed wake right away in the listening notification or hands-free banner. This saves the clip even when audio for detected wakes is off.")
-        Small("Clips may include nearby voices or media. The notification action may be available on the lock screen. You can’t save a missed wake during a note. Nothing uploads automatically.")
+        Small("While waiting for a wake phrase, this keeps up to 5 seconds of microphone audio in memory. Tap Rider FN in Quick Settings or Missed wake (FN) in the notification or banner right after a miss. This saves the clip even when audio for detected wakes is off.")
+        Small("Clips may include nearby voices or media. The tile and notification action may be available on the lock screen. You can’t save a missed wake during a note. Nothing uploads automatically.")
         ToggleChoice("Include media titles", config.titles) { set(config.copy(titles = it)) }
         ToggleChoice("Ask by silent notification after each wake", config.notifications) {
             set(config.copy(notifications = it))
@@ -255,6 +304,7 @@ private fun WakeEventBrowser(entries: List<WakeEntry>, loadedRevision: Long, loa
                         WakeLogQueue.files(app).clear()
                         WakeReviewNotice.dismissAll(app)
                         WakeLogQueue.latest.value = null
+                        WakeLogQueue.latestMissed.value = null
                         WakeLogQueue.warning.value = null
                         WakeLogQueue.changed()
                     }
@@ -329,6 +379,10 @@ private fun WakeEventBrowser(entries: List<WakeEntry>, loadedRevision: Long, loa
                                 (if (entry.review.distance == WakeDistance.UNKNOWN) "" else " · " + entry.review.distance.title))
                         }
                     }
+                    if (entry.review.label == WakeLabel.FN && ready) {
+                        Small("FN title · Select the phrase you said to save it")
+                        MissedWakeTitle(entry)
+                    }
                     if (entry.review.label == WakeLabel.PENDING && ready) {
                         Small("Did you mean to wake Rider Notes?")
                         Rate(entry)
@@ -369,9 +423,7 @@ private fun WakeEventBrowser(entries: List<WakeEntry>, loadedRevision: Long, loa
     }
 }
 
-private val missedWakeTitles = listOf(
-    VoiceWakeAddress.HEY, VoiceWakeAddress.RIDER, VoiceWakeAddress.PANDA, VoiceWakeAddress.TIK_TIK
-).map { it.displayName }
+private val missedWakeTitles = VoiceWakeAddress.entries.map { it.displayName }
 
 @Composable
 private fun <T> ReviewDropdown(

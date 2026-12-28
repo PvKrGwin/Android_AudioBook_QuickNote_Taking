@@ -79,6 +79,17 @@
         </service>
 
         <service
+            android:name=".recording.RiderMissedWakeTileService"
+            android:icon="@drawable/ic_rider_fn"
+            android:exported="true"
+            android:label="@string/rider_fn_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name=".input.BleButtonAccessibilityService"
             android:exported="true"
             android:label="Rider Notes button detector"

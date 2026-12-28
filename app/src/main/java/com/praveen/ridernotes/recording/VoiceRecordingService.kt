@@ -3172,7 +3172,8 @@ class VoiceRecordingService : Service() {
                     if (token != null && token == handsFreeCapture?.missedWakeToken &&
                         recordingLease == null && !handsFreeEnvironmentSuspended &&
                         afterHandsFreeCaptureClosed == null) {
-                        addAction(android.R.drawable.ic_menu_save, "Missed wake",
+                        setContentTitle("Rider Notes · Listening with FN enabled")
+                        addAction(android.R.drawable.ic_menu_save, "Missed wake (FN)",
                             PendingIntent.getService(this@VoiceRecordingService, 2005,
                                 missedWakeIntent(this@VoiceRecordingService, listeningStartedAt, token),
                                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
