@@ -474,8 +474,12 @@ private fun WakeDetail(entry: WakeEntry, onDismiss: () -> Unit, onRemove: () -> 
                         Small(part.replaceFirstChar { it.uppercase() } + " · " + source + confirmed +
                             " · " + fields.optInt(part + "Channels") + " ch" + level)
                     }
-                    if (fields.has("speakerMediaAtCommand")) Small("Media at command start · " +
-                        fields.optString("speakerMediaAtCommand").lowercase(Locale.ROOT))
+                    if (fields.has("speakerMediaAtCommand")) {
+                        Small("Media at command start · " + fields.optString("speakerMediaAtCommand").lowercase(Locale.ROOT))
+                        if (fields.optBoolean("speakerPlayingDuringCommand")) {
+                            Small("The player reported playback during the command window.")
+                        }
+                    }
                 }
                 val replay = data.optJSONObject("wakeComparison")
                 if (replay != null) {

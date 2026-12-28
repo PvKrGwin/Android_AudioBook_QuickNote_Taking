@@ -195,7 +195,7 @@ private fun pcm(samples: FloatArray, limit: Int): ShortArray {
     }
 }
 
-/** Per capture. No new microphone, route selection, audio focus, or recognition requests. */
+/** The optional comparison shares this capture. It never requests a microphone or audio focus. */
 internal class WakeLog(
     context: Context,
     private val options: WakeListeningPreferences.Options,
@@ -264,9 +264,10 @@ internal class WakeLog(
         fun traceEngine() = trace.fields.optString("wakeEngine", "")
 
         fun compare() {
-            if (comparison == null || wake == null) return
+            val worker = comparison ?: return
+            val clip = wake ?: return
             // Capture mic identity and this event's PCM before requesting the command input.
-            replay = runCatching { comparison.event(wake, trace.fields.optString("wakeInput", "")) }.getOrNull()
+            replay = runCatching { worker.event(clip, trace.fields.optString("wakeInput", "")) }.getOrNull()
         }
 
         init {
@@ -367,7 +368,7 @@ internal class WakeLog(
                 }.getOrNull() ?: JSONObject().put("mode", "comparison_only").put("decision", "unavailable")
                 row.put("wakeComparison", summary)
             }
-            if (clip != null && !manual && fields.isNull("wakeClipPeak20Dbfs")) {
+            if (clip != null && fields.isNull("wakeClipPeak20Dbfs")) {
                 val signalCopy = FloatArray(clip.size) { clip[it] / 32768f }
                 try { fields.put("wakeClipPeak20Dbfs", clipPeak20Dbfs(signalCopy)) }
                 finally { signalCopy.fill(0f) }
