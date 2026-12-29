@@ -333,6 +333,13 @@ Only engines that actually ran can report results. The optional comparison uses 
 When requested, referenceId links to the enrolled phrase summaries in references/. No saved voice templates are included.
 M17.4 wakeComparison runs only on confirmed phone mic audio in current builds. It cannot wake the app or run a command.
 Window offsets are samples at 16 kHz. First and last token positions are approximate.
+Build 9 windows are a mono replay. Motion, split and retry offsets are relative to that window.
+firstTokenSample and lastTokenSample on replay rows are absolute offsets into the saved clip.
+recentPhoneWindows are separate live observations up to five seconds before the mark.
+They may describe other sounds. Their dip estimates, beam lags and scores never enter the mono replay.
+A level change is a volume index. Only dipDropDb and dipAttenuationDb measure decibels per band.
+A confirmed comparison is an experimental match, not a notification, recognition probability or wake.
+comparison.json separates reviewed labels and counts replay decisions. Check the phrase as well as the decision.
 For a missed wake, wakeClipPeak20Dbfs covers the whole clip and can include louder sounds after the phrase.
 The ordinary wakeSignal is unchanged. For a manually labelled FN with one matching localized phrase,
 referenceComparison uses that interval and reports regionSource=comparison_keyword_tokens.
@@ -372,6 +379,16 @@ Elapsed listening time is needed to measure false alarms per hour. No setting is
                 for (label in listOf(WakeLabel.TP, WakeLabel.FP, WakeLabel.FN)) {
                     val rows = group.filter { it.review.label == label }
                     val details = JSONObject().put("outcomes", JSONObject(rows.groupingBy { it.outcome }.eachCount()))
+                    if (includeEnrollment) {
+                        val reports = rows.mapNotNull { it.data.optJSONObject("wakeComparison") }
+                        if (reports.isNotEmpty()) {
+                            val decisions = reports.groupingBy { it.optString("decision", "unknown") }.eachCount()
+                            details.put("phoneComparison", JSONObject().put("events", reports.size)
+                                .put("decisions", JSONObject(decisions))
+                                .put("confirmedPhrases", JSONObject(reports.filter { it.optString("decision") == "confirmed" }
+                                    .groupingBy { it.optString("phrase", "unknown") }.eachCount())))
+                        }
+                    }
                     if (label != WakeLabel.FN)
                         details.put("commandReview", JSONObject(rows.groupingBy { it.review.command.name }.eachCount()))
                     for (field in listOf("noiseFloorDbfs", "signalDbfs", "snrEstimateDb", "rmsDbfs")) {

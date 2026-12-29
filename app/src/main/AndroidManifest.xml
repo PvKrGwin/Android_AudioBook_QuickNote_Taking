@@ -29,7 +29,7 @@
         android:allowBackup="true"
         android:icon="@drawable/rider_notes_logo"
         android:roundIcon="@drawable/rider_notes_logo"
-        android:label="Rider Notes"
+        android:label="${riderAppLabel}"
         android:supportsRtl="true"
         android:theme="@style/Theme.RiderNotes">
 

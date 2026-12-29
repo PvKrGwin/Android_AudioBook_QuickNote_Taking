@@ -862,7 +862,11 @@ internal class HandsFreeCommandCapture(
         postIfOpen {
             if (SystemClock.elapsedRealtime() - now in 0L..250L && !resetRequested.get() &&
                 microphone.selectedSpeakerPlaying && idleCandidateCurrent(epoch, generation)) {
-                speakerPlayback?.lower()
+                // Observe the existing reduction only on a verified phone input.
+                // This comparison has no authority to request or extend a dip.
+                val dipObserver = if (microphone.signatureRoute == VoiceSignatureRoute.PHONE)
+                    wakeLog.comparison?.dips else null
+                speakerPlayback?.lower(dipObserver)
                 if (wakeLog.enabled) lastSpeakerDipAt = SystemClock.elapsedRealtime()
             }
         }

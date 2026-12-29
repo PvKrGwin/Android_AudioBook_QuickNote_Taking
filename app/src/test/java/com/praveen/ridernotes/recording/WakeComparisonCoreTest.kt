@@ -136,10 +136,20 @@ class WakeComparisonCoreTest {
         val x = tone()
         val refs = List(5) { requireNotNull(WakeTrajectoryDsp.extract(x)) }
         val whole = WakeSpan(hey, 0, x.size)
-        val models = Models(whole, whole, null).apply { enrolled = mapOf(hey to refs) }
+        val models = Models(whole, whole.shifted(core.SHIFT)).apply { enrolled = mapOf(hey to refs) }
         val result = core.trial(x, models, false)
-        assertTrue(result.json.getBoolean("personalMask"))
-        assertTrue(result.json.getDouble("processedPeakDbfs") > result.json.getDouble("rawPeakDbfs"))
+        // A strong match must no longer force a +6 dB mask on loud audio.
+        assertFalse(result.json.getBoolean("personalMask"))
+        assertEquals(result.json.getDouble("rawPeakDbfs"), result.json.getDouble("processedPeakDbfs"), .001)
+        val quiet = FloatArray(x.size) { if (it < 2560) 0f else x[it] / 16 }
+        val enrolledQuiet = List(5) { requireNotNull(WakeTrajectoryDsp.extract(quiet)) }
+        val m = Models(whole, whole, null).apply { enrolled = mapOf(hey to enrolledQuiet) }
+        val soft = core.trial(quiet, m, false)
+        assertTrue(soft.json.getBoolean("personalMask"))
+        assertTrue(soft.json.getDouble("processedPeakDbfs") > soft.json.getDouble("rawPeakDbfs"))
+        val factor = 10.0.pow(soft.json.getDouble("speakerGainDb") / 20).toFloat()
+        assertArrayEquals(FloatArray(quiet.size) { quiet[it] * factor }, m.speakerInput, 0f)
+        assertTrue(m.calls[1].all { it == 0f })
         assertArrayEquals(x, models.speakerInput, 0f)
         assertTrue(models.calls[1].all { it == 0f })
         val wrong = Models(whole, whole).apply { enrolled = mapOf(VoiceWakeAddress.PANDA to refs) }
@@ -178,6 +188,32 @@ class WakeComparisonCoreTest {
         val competing = WakeComparisonReview.analyze(pcm, two, false)
         assertEquals("multiple_candidates", competing.getString("decision"))
         assertFalse(competing.has("localizedSignal"))
+    }
+
+    @Test fun weakEndingsRequireSeparateOpeningEvidenceEvenWhenRepeated() {
+        val alias = hit.copy(exactSuffix = false)
+        val models = Models(alias, alias.shifted(core.SHIFT))
+        val r = core.trial(tone(), models, false)
+        assertEquals("weak_opening_for_alias", r.status)
+        assertTrue(r.json.getBoolean("shiftAgrees"))
+        assertNull(models.speakerInput)
+    }
+
+    @Test fun invalidInputNeverReachesTheModel() {
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, -2f)) {
+            val m = Models(hit)
+            val r = core.trial(tone().apply { this[42] = bad }, m, true)
+            assertEquals("invalid_audio", r.status)
+            assertTrue(m.calls.isEmpty())
+        }
+    }
+
+    @Test fun aRepeatedOpeningWithNoSpeakerMatchCannotPassAHighScore() {
+        val m = Models(hit, hit.shifted(core.SHIFT)).apply { acceptSpeaker = false }
+        val r = core.trial(tone(), m, false)
+        assertEquals("speaker_declined", r.status)
+        assertFalse(r.json.getBoolean("speakerVerified"))
+        assertTrue(r.json.getDouble("score") >= WakeConfidence.MIN_SCORE)
     }
 
     private class TestWorker : WakeComparison.Worker {

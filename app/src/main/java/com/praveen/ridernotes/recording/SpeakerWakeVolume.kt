@@ -105,6 +105,7 @@ internal class SpeakerWakePlayback(
 ) {
     private val volume = SpeakerWakeVolume()
     private var timeout: Runnable? = null
+    private var observedDip: WakeDipTracker.Ticket? = null
     @Volatile var detail = ""
         private set
 
@@ -120,7 +121,7 @@ internal class SpeakerWakePlayback(
         SpeakerWakeVolume.Output(ids, level, min, max)
     }.getOrNull()
 
-    fun lower() {
+    fun lower(observer: WakeDipTracker? = null) {
         if (volume.pending != null) return
         detail = "Phone speaker · heard possible speech · playback inactive or call in progress"
         if (!runCatching {
@@ -154,12 +155,15 @@ internal class SpeakerWakePlayback(
             detail = "Phone speaker · volume reduction failed"
             return
         }
+        observedDip = observer?.begin(change.original.level, change.reduced.level, SystemClock.elapsedRealtime())
         detail = "Phone speaker · requested ${change.original.level} → ${change.reduced.level}"
         // A successful void setStreamVolume call need not change the volume.
         // Give Android a moment to publish the actual index, without extending the window.
         main.postDelayed({
             if (volume.pending === change) {
-                detail = when (speaker()) {
+                val actual = speaker()
+                observedDip?.verify(actual == change.reduced, SystemClock.elapsedRealtime())
+                detail = when (actual) {
                     change.reduced -> "Phone speaker · checking for wake · ${change.original.level} → ${change.reduced.level} confirmed"
                     change.original -> "Phone speaker · Android reported no volume change"
                     else -> "Phone speaker · output or volume changed"
@@ -178,6 +182,8 @@ internal class SpeakerWakePlayback(
 
     private fun restore(change: SpeakerWakeVolume.Change, expired: Boolean = false) {
         if (volume.pending !== change) return
+        observedDip?.end()
+        observedDip = null
         timeout?.let(main::removeCallbacks)
         timeout = null
         val current = speaker()

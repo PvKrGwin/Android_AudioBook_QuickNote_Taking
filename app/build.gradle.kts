@@ -578,10 +578,11 @@ android {
 
     defaultConfig {
         applicationId = "com.praveen.ridernotes"
+        manifestPlaceholders["riderAppLabel"] = "Rider Notes"
         minSdk = 28
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.2.1-milestone17.4-fn-tile"
+        versionCode = 9
+        versionName = "0.2.1-milestone17.4-motion"
         ndk {
             abiFilters.addAll(supportedVoiceAbis)
         }
@@ -610,6 +611,14 @@ android {
     packaging.jniLibs.pickFirsts += "**/libc++_shared.so"
 
     buildTypes {
+        debug {
+            // Optional isolated install if the existing build has a different
+            // debug signer. Never uninstall or migrate the user's main app.
+            if (providers.gradleProperty("riderComparisonInstall").orNull == "true") {
+                applicationIdSuffix = ".comparison9"
+                manifestPlaceholders["riderAppLabel"] = "Rider Notes M17.4 Test"
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

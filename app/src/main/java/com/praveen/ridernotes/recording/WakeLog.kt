@@ -371,9 +371,18 @@ internal class WakeLog(
             else if (inNote) row.put("wakeSignal", JSONObject().put("noiseFloorDbfs", fields.opt("noiseFloorDbfs"))
                 .put("sustainedWakeDbfs", fields.opt("wakeDbfs")))
             if (comparisonRequested && clip != null) {
-                val summary = runCatching {
-                    replay?.get(5, java.util.concurrent.TimeUnit.SECONDS)
-                }.getOrNull() ?: JSONObject().put("mode", "comparison_only").put("decision", "unavailable")
+                fun unavailable(reason: String) = JSONObject().put("mode", "comparison_only")
+                    .put("revision", 9).put("decision", reason)
+                val summary = try {
+                    replay?.get(5, java.util.concurrent.TimeUnit.SECONDS) ?: unavailable("queue_unavailable")
+                } catch (_: java.util.concurrent.TimeoutException) {
+                    unavailable("replay_timeout")
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    unavailable("replay_interrupted")
+                } catch (_: Exception) {
+                    unavailable("replay_error")
+                }
                 row.put("wakeComparison", summary)
             }
             if (clip != null && fields.optString("wakeInput") == VoiceSignatureRoute.PHONE.name &&

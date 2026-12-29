@@ -209,7 +209,7 @@ internal fun WakeLogPanel(onAddFnTile: () -> Unit, fnTileStatus: String) {
     if (!config.allowMissed) Small("To use Rider FN, enable Log hands-free wake events and Save missed wakes (FN) before starting listening.")
     if (config.enabled) {
         ToggleChoice("Compare M17.4 wake detection", config.compareWake) { set(config.copy(compareWake = it)) }
-        Small("Only the phone microphone runs this comparison, even when playback uses Bluetooth. The headset mic keeps M17.3 recognition. Phone comparison adds battery use and cannot trigger actions. For personalized timing, save five phone mic samples per wake phrase. Include enrolled phrase statistics to export comparisons.")
+        Small("Only the phone microphone runs this comparison, even when playback uses Bluetooth. The headset mic keeps M17.3 recognition. Phone comparison adds battery use and cannot trigger actions. For personalized timing, turn on personal voice and save five phone mic samples per wake phrase. Check Wake comparison ready. Enable speaker lowering to measure playback interference. Include enrolled phrase statistics to export comparison details.")
         ToggleChoice("Keep audio for detected wakes", config.audio) { set(config.copy(audio = it)) }
         Small("Optional clips include up to 3.5 seconds around a detected wake and up to 3 seconds of command audio. They may include nearby voices or playback. During a note only command results and measurements are logged. No note audio is copied.")
         ToggleChoice("Save missed wakes (FN)", config.missed) { set(config.copy(missed = it)) }
@@ -542,8 +542,37 @@ private fun WakeDetail(entry: WakeEntry, onDismiss: () -> Unit, onRemove: () -> 
                         " · ${replay.optInt("firstTokenMs")}–${replay.optInt("lastTokenMs")} ms" else ""
                     Small(listOf(phrase, decision).filter { it.isNotBlank() }.joinToString(" · ") + stamp)
                     val trials = replay.optJSONArray("windows")
+                    if (replay.optInt("revision") >= 9) {
+                        Small("Saved mono replay · " + replay.optLong("elapsedMs") + " ms")
+                        val recent = replay.optJSONArray("recentPhoneWindows")
+                        Small("Live phone windows · " + replay.optInt("liveProcessed") + " checked · " +
+                            replay.optInt("liveSkipped") + " skipped")
+                        val dip = replay.optJSONObject("dipObservation")?.optString("status") ?: "unavailable"
+                        Small("Speaker reduction · " + dip.replace('_', ' '))
+                        if (recent != null && recent.length() > 0) {
+                            var showLive by remember(entry.id) { mutableStateOf(false) }
+                            Action(if (showLive) "Hide recent live checks" else "Show recent live checks") {
+                                showLive = !showLive
+                            }
+                            if (showLive) {
+                                Small("Overlapping windows before the event. They may include other sounds.")
+                                for (i in recent.length() - 1 downTo 0) {
+                                    val item = recent.optJSONObject(i) ?: continue
+                                    val window = item.optJSONObject("window") ?: continue
+                                    val detail = window.optJSONObject("result") ?: continue
+                                    Small(item.optLong("ageMs").toString() + " ms earlier · " +
+                                        window.optString("source") + " · " + window.optString("phrase", "") + " " +
+                                        detail.optString("decision").replace('_', ' ') + " · " +
+                                        detail.optString("sourceContinuity", "source untested").replace('_', ' ') +
+                                        " · dip " + detail.optString("dipStatus", "unavailable").replace('_', ' ') +
+                                        (if (detail.has("dipBands")) " · " + detail.optInt("dipBands") + " bands" else ""))
+                                }
+                            }
+                        }
+                    }
                     if (trials != null && trials.length() > 0) {
-                        val selected = (0 until trials.length()).map { trials.getJSONObject(it) }
+                        val selected = trials.optJSONObject(replay.optInt("selectedWindowIndex", -1))
+                                ?: (0 until trials.length()).map { trials.getJSONObject(it) }
                             .firstOrNull { it.optInt("windowStartSample") == replay.optInt("selectedWindowStartSample", -1) }
                         if (selected != null) {
                             val db = selected.optDouble("preVadGainDb", 0.0)
@@ -552,6 +581,34 @@ private fun WakeDetail(entry: WakeEntry, onDismiss: () -> Unit, onRemove: () -> 
                                 (if (score.isFinite()) String.format(Locale.ROOT, " · Timing match %.3f", score) else "") +
                                 (if (selected.optBoolean("personalMask")) " · Selective gain" else ""))
                             if (selected.has("speakerCheck")) Small(selected.optString("speakerCheck"))
+                            val motion = selected.optJSONObject("motion")
+                            if (motion != null) {
+                                Small("Before speech detection · " + motion.optString("status").replace('_', ' ') +
+                                    (if (selected.optBoolean("motionRescue")) " · rescued for decoding" else ""))
+                                if (motion.has("phrase")) {
+                                    Small(String.format(Locale.ROOT, "%s · name %.2f · ending %.2f · duration ×%.2f",
+                                        motion.optString("phrase"), motion.optJSONArray("scores")?.optJSONObject(0)?.optDouble("prefix"),
+                                        motion.optJSONArray("scores")?.optJSONObject(0)?.optDouble("suffix"), motion.optDouble("durationRatio")))
+                                }
+                            }
+                            selected.optJSONObject("gainPlan")?.let { plan ->
+                                val level = plan.optDouble("activeRmsDbfs")
+                                Small("Gain · " + plan.optString("reason").replace('_', ' ') +
+                                    (if (level.isFinite()) String.format(Locale.ROOT, " · active %.1f dBFS", level) else "") +
+                                    " · " + plan.optInt("activeMs") + " ms")
+                            }
+                            if (selected.has("rawCheck")) {
+                                Small("Original · " + selected.optString("rawCheck").replace('_', ' ') +
+                                    " · processed · " + selected.optString("processedCheck", "unchanged").replace('_', ' '))
+                                if (selected.has("shiftAgrees")) Small("Repeat at +80 ms · " +
+                                    (if (selected.optBoolean("shiftAgrees")) "agrees" else "no agreement") +
+                                    " · both paths · " + (if (selected.optBoolean("bothPaths")) "agree" else "no agreement"))
+                            }
+                            if (selected.has("sourceContinuity")) Small("Mono source check · " +
+                                selected.optString("sourceContinuity").replace('_', ' '))
+                            if (selected.has("score")) Small(String.format(Locale.ROOT,
+                                "Evidence %.2f · minimum %.2f · speaker and source checks still apply",
+                                selected.optDouble("score"), selected.optDouble("scoreFloor")))
                         }
                         if (replay.optInt("trajectoryPhrases") == 0) Small("No personalized timing patterns on this input. The regular voice profile is unchanged.")
                     }

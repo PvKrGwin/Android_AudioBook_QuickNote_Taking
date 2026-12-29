@@ -8,8 +8,9 @@ import kotlin.math.*
 
 /** Positions are sample offsets from the first real sample of this exact copy.
  * Decoder flush padding never counts as recorded audio. */
-internal data class WakeSpan(val name: VoiceWakeAddress, val start: Int, val end: Int) {
-    fun shifted(delta: Int) = copy(start = start + delta, end = end + delta)
+internal data class WakeSpan(val name: VoiceWakeAddress, val start: Int, val end: Int,
+                             val split: Int = (start + end) / 2, val exactSuffix: Boolean = true) {
+    fun shifted(delta: Int) = copy(start = start + delta, end = end + delta, split = split + delta)
 
     fun sameSound(other: WakeSpan): Boolean {
         val overlap = minOf(end, other.end) - maxOf(start, other.start)
@@ -32,10 +33,12 @@ internal data class WakeSpan(val name: VoiceWakeAddress, val start: Int, val end
 }
 
 internal data class ShadowSpeech(val peak: Float, val passed: Boolean)
-internal data class ShadowSpeaker(val passed: Boolean, val detail: String)
+internal data class ShadowSpeaker(val passed: Boolean, val detail: String, val verified: Boolean = passed)
 internal interface ComparisonModels {
     fun speech(pcm: FloatArray): ShadowSpeech?
     fun keyword(pcm: FloatArray): WakeSpan?
+    fun keywordDetail(): String = "model"
+    fun checkOpening(name: VoiceWakeAddress, pcm: FloatArray): Boolean? = null
     fun templates(): Map<VoiceWakeAddress, List<WakeTrajectory>>
     fun speaker(address: VoiceWakeAddress, pcm: FloatArray): ShadowSpeaker
 }
@@ -56,28 +59,7 @@ internal object WakeComparisonCore {
         return starts
     }
 
-    /** Broad, bounded pre-VAD trial. Preserve the actual level for all gates.
-     * Permit quiet, modulated sounds with six active frames even when the
-     * production ten-frame test wouldn't launch a retry. */
-    fun gainDb(pcm: FloatArray): Double {
-        if (pcm.size !in 3_200..64_000 || pcm.any { !it.isFinite() || abs(it) >= .95f }) return 0.0
-        val frames = DoubleArray(pcm.size / 320) { j ->
-            var sum = .0
-            var power = .0
-            for (i in j * 320 until (j + 1) * 320) {
-                val x = pcm[i].toDouble()
-                sum += x
-                power += x * x
-            }
-            10.0 * log10((power / 320 - (sum / 320).pow(2)).coerceAtLeast(1e-12))
-        }
-        frames.sort()
-        val peak = frames.last()
-        val floor = frames[frames.lastIndex / 10]
-        if (peak < -66 || peak >= -40 || peak - floor < 8 ||
-            frames.count { it >= maxOf(-70.0, floor + 6, peak - 18) } < 6) return .0
-        return minOf(18.0, -32 - peak, 20 * log10(.95 / pcm.maxOf { abs(it) })).coerceAtLeast(.0)
-    }
+    fun gainDb(pcm: FloatArray): Double = WakeActiveLevel.plan(pcm).gain
 
     private fun boosted(pcm: FloatArray, db: Double): FloatArray {
         val factor = 10.0.pow(db / 20).toFloat()
@@ -85,8 +67,8 @@ internal object WakeComparisonCore {
     }
 
     private data class Alignment(val name: VoiceWakeAddress, val match: WakeTrajectoryDsp.Match)
-    private fun align(pcm: FloatArray, models: ComparisonModels, log: JSONObject): Alignment? {
-        val templates = models.templates()
+    private fun align(pcm: FloatArray, templates: Map<VoiceWakeAddress, List<WakeTrajectory>>,
+                      log: JSONObject): Alignment? {
         if (templates.isEmpty()) return null
         val query = WakeTrajectoryDsp.extract(pcm) ?: return null
         val ranked = templates.mapNotNull { (name, refs) ->
@@ -113,61 +95,147 @@ internal object WakeComparisonCore {
         }
     }
 
-    fun trial(audio: FloatArray, models: ComparisonModels, filter: Boolean): Result {
+    fun trial(audio: FloatArray, models: ComparisonModels, filter: Boolean,
+              dip: WakeDip? = null, stereo: WakeEnhancementWindow.Clip? = null): Result {
         require(audio.size in 3_200..64_000)
-        val log = JSONObject()
+        val log = JSONObject().put("filter", filter)
         fun result(reason: String, span: WakeSpan? = null) =
             Result(reason, span, log.put("decision", reason))
-        val gain = gainDb(audio)
-        log.put("preVadGainDb", gain).put("filter", filter)
+        if (audio.any { !it.isFinite() || abs(it) > 1f }) return result("invalid_audio")
+        // The unfiltered, unamplified track is always available to the speaker
+        // verifier. Template search precedes BOTH activity detector calls.
+        val templates = models.templates()
+        val motion = WakeMotion.analyze(audio, templates, log)
+        val anchor = motion?.takeIf { it.strong }
+        val plan = WakeActiveLevel.plan(audio, anchor?.start ?: 0, anchor?.end ?: audio.size)
+        val gain = plan.gain
+        log.put("gainPlan", plan.json()).put("preVadGainDb", gain)
+        clipPeak20Dbfs(audio)?.let { log.put("rawPeakDbfs", it) }
         val rawVad = models.speech(audio)
         val raised = if (gain > 0) boosted(audio, gain) else null
         val vad = try { raised?.let { models.speech(it) } ?: rawVad } finally { raised?.fill(0f) }
         rawVad?.let { log.put("originalSpeechPeak", it.peak.toDouble()).put("originalSpeech", it.passed) }
         vad?.let { log.put("speechPeak", it.peak.toDouble()).put("speech", it.passed) }
-        if (vad == null) return result("vad_unavailable")
-        if (!vad.passed && rawVad?.passed != true) return result("no_speech")
-
-        val raw = models.keyword(audio)
-        val filtered = if (filter) WakeSpectralFilter.enhance(audio) else audio
-        val alignment = try { align(filtered, models, log) } catch (error: Exception) {
-            if (filtered !== audio) filtered.fill(0f)
-            throw error
-        }
-        val processed = when {
-            alignment != null -> WakeTrajectoryDsp.enhance(filtered, alignment.match, maxOf(6.0, gain))
-            gain > 0 -> boosted(filtered, gainDb(filtered))
-            else -> filtered
-        }
+        val clean = WakeSourceCheck.suppress(audio, dip, log)
+        var filtered = clean
+        var processed = clean
         try {
-            log.put("personalMask", alignment != null)
-            clipPeak20Dbfs(audio)?.let { log.put("rawPeakDbfs", it) }
-            clipPeak20Dbfs(processed)?.let { log.put("processedPeakDbfs", it) }
-            val enhanced = if (!audio.contentEquals(processed)) models.keyword(processed) else null
-            raw?.let { log.put("rawPhrase", it.name.displayName) }
-            enhanced?.let { log.put("processedPhrase", it.name.displayName) }
-            val hit = raw ?: enhanced ?: return result("no_keyword")
-            if (enhanced != null && !hit.sameSound(enhanced)) return result("conflicting_keywords")
-            if (hit.start < 0 || hit.end > audio.size || hit.start >= hit.end) return result("invalid_timing")
-            if (alignment != null && !hit.sameSound(WakeSpan(alignment.name, alignment.match.start,
-                    alignment.match.endExclusive))) return result("alignment_conflict", hit)
+            val rescued = if (clean !== audio && rawVad?.passed != true && vad?.passed != true)
+                models.speech(clean) else null
+            rescued?.let { log.put("dipSpeech", it.passed).put("dipSpeechPeak", it.peak.toDouble()) }
+            val speech = rawVad?.passed == true || vad?.passed == true || rescued?.passed == true
+            log.put("motionRescue", !speech && anchor != null)
+            if (!speech && anchor == null) return result(if (vad == null && rawVad == null && rescued == null)
+                "vad_unavailable" else "no_speech")
 
-            // Require a repeat on a new stream for a sound-alike or single-path hit.
-            // A filtered-only spelling can't authorize a wake by itself.
+            filtered = if (filter) WakeSpectralFilter.enhance(clean) else clean
+            val alignment = align(filtered, templates, log)
+            // Filtering can alter headroom. It cannot turn a loud original into
+            // an eligible quiet clip. Use one bounded gain, never stack two.
+            val safe = minOf(gain, gainDb(filtered))
+            val mask = alignment != null && safe > 0.0 &&
+                (anchor == null || anchor.name == alignment.name)
+            processed = when {
+                mask -> WakeTrajectoryDsp.enhance(filtered, requireNotNull(alignment).match, safe)
+                safe > 0 -> boosted(filtered, safe)
+                else -> filtered
+            }
+            log.put("personalMask", mask).put("decodeGainDb", safe)
+            clipPeak20Dbfs(processed)?.let { log.put("processedPeakDbfs", it) }
+
+            fun decode(input: FloatArray, tag: String): WakeSpan? {
+                val span = models.keyword(input)
+                log.put(tag + "Check", models.keywordDetail())
+                if (span != null) log.put(tag + "Phrase", span.name.displayName)
+                return span
+            }
+            val raw = decode(audio, "raw")
+            val enhanced = if (!audio.contentEquals(processed)) decode(processed, "processed") else null
+            if (raw != null && enhanced != null && !raw.sameSound(enhanced)) return result("conflicting_keywords")
+            // On a miss use a different time origin. Always map token times
+            // back to the original audio, and discard tokens placed in padding.
+            fun retry(source: FloatArray, first: Int, last: Int, lead: Int, tag: String): WakeSpan? {
+                val buffer = FloatArray(last - first + lead)
+                source.copyInto(buffer, lead, first, last)
+                try {
+                    val hit = decode(buffer, tag)?.shifted(first - lead) ?: return null
+                    if (hit.start < first || hit.end > last) {
+                        log.put(tag + "Check", "outside_real_audio")
+                        return null
+                    }
+                    return hit
+                } finally { buffer.fill(0f) }
+            }
+            var candidate = raw ?: enhanced
+            var second: WakeSpan? = null
+            var first = 0
+            var last = audio.size
+            var shiftedFirst = false
             val both = raw != null && enhanced != null
-            val shiftedInput = FloatArray(processed.size + SHIFT)
-            (if (raw != null) audio else processed).copyInto(shiftedInput, SHIFT)
-            val repeat = try { models.keyword(shiftedInput)?.shifted(-SHIFT) }
-                finally { shiftedInput.fill(0f) }
-            val repeated = repeat != null && repeat.start >= 0 && repeat.end <= audio.size && hit.sameSound(repeat)
+            val input = if (raw == null) processed else audio
+            if (candidate == null && anchor != null) {
+                val a = maxOf(0, anchor.start - 3200)
+                val b = minOf(audio.size, anchor.end + 3200)
+                if (b - a in 3200 until audio.size) {
+                    log.put("retryStartSample", a).put("retryEndSample", b)
+                    candidate = retry(input, a, b, 0, "centered")
+                    if (candidate != null) { first = a; last = b }
+                }
+            }
+            if (candidate == null && motion != null && (motion.prefixClear || motion.score >= .60)) {
+                candidate = retry(input, 0, audio.size, SHIFT, "shiftedSearch")
+                if (candidate != null) {
+                    shiftedFirst = true
+                    // A second pass must use genuinely different audio or timing.
+                    second = if (!processed.contentEquals(audio))
+                        retry(audio, 0, audio.size, SHIFT, "shiftedOriginal")
+                    else retry(input, 0, audio.size, SHIFT / 2, "halfShift")
+                }
+            }
+            val hit = candidate ?: return result("no_keyword")
+            if (hit.start < first || hit.end > last || hit.split <= hit.start || hit.split >= hit.end)
+                return result("invalid_timing")
+            log.put("openingVerified", true).put("tokenSplitSample", hit.split).put("literalNotes", hit.exactSuffix)
+            val matching = motion?.takeIf { hit.sameSound(WakeSpan(it.name, it.start, it.end)) }
+            // A clear moving pattern and the direct keyword may agree even
+            // when the older static spectrum matcher favours another name.
+            if (alignment != null && !hit.sameSound(WakeSpan(alignment.name, alignment.match.start,
+                    alignment.match.endExclusive)) && matching?.strong != true)
+                return result("alignment_conflict", hit)
+            if (anchor != null && matching == null) return result("motion_conflict", hit)
+            if (!shiftedFirst) second = retry(input, first, last, SHIFT, "shift")
+            val repeat = second
+            val repeated = repeat != null && hit.sameSound(repeat)
             log.put("bothPaths", both).put("shiftAgrees", repeated)
             if (repeat != null && repeat.name != hit.name) return result("conflicting_keywords")
-            if (!repeated && !both) return result("unconfirmed", hit)
+            val stable = repeated || both
+            if (!stable && matching?.strong != true) return result("unconfirmed", hit)
+            log.put("confirmationPath", if (stable) "repeated_keyword" else "motion_and_speaker_required")
 
-            // Verify on the isolated ORIGINAL source. Soft pre-gain can unblock
-            // the normal model quality screen, but no mask may imitate the speaker.
+            // "Nuts", "nudes", etc. are weak endings. The same grammar on two
+            // copies cannot independently authorize an ambiguous sound-alike.
+            val exact = hit.exactSuffix || (both && enhanced?.exactSuffix == true) ||
+                (repeated && repeat?.exactSuffix == true)
+            val prefix = matching?.prefixClear == true
+            log.put("prefixCorroborated", prefix).put("hasExactEnding", exact)
             val start = maxOf(0, hit.start - 1_920)
             val end = minOf(audio.size, hit.end + 1_920)
+            val split = anchor?.split?.takeIf { it in (start + 1) until end } ?: hit.split
+            log.put("sourceSplitSample", split)
+            if (!WakeSourceCheck.continuous(audio, start, split, end, stereo, log))
+                return result("source_conflict", hit)
+            if (!exact && !prefix) {
+                // A text check is used solely to test the first word of the
+                // localized utterance. This decoder shares the Sherpa weights.
+                // Its output cannot supply a missing keyword or a repeat.
+                val original = audio.copyOfRange(start, end)
+                val named = try { models.checkOpening(hit.name, original) }
+                    finally { original.fill(0f) }
+                log.put("freeNameCheck", named?.toString() ?: "unavailable")
+                if (named != true) return result("weak_opening_for_alias", hit)
+            }
+            if (!speech && !prefix) return result("motion_unconfirmed", hit)
+
             val speakerPcm = audio.copyOfRange(start, end)
             val decision = try {
                 val levelDb = gainDb(speakerPcm)
@@ -178,11 +246,19 @@ internal object WakeComparisonCore {
                 }
                 models.speaker(hit.name, speakerPcm)
             } finally { speakerPcm.fill(0f) }
-            log.put("speakerCheck", decision.detail.take(320))
-            return result(if (decision.passed) "confirmed" else "speaker_declined", hit)
+            log.put("speakerCheck", decision.detail.take(320)).put("speakerVerified", decision.verified)
+            val score = WakeConfidence.score(matching, speech, repeated || both, exact,
+                log.optString("sourceContinuity"), decision, log)
+            return result(when {
+                !decision.passed -> "speaker_declined"
+                !stable && !decision.verified -> "speaker_required"
+                score < WakeConfidence.MIN_SCORE -> "low_confidence"
+                else -> "confirmed"
+            }, hit)
         } finally {
-            if (processed !== filtered) processed.fill(0f)
-            if (filtered !== audio) filtered.fill(0f)
+            if (processed !== filtered && processed !== clean && processed !== audio) processed.fill(0f)
+            if (filtered !== clean && filtered !== audio) filtered.fill(0f)
+            if (clean !== audio) clean.fill(0f)
         }
     }
 }
