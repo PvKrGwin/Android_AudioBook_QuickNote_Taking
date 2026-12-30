@@ -55,4 +55,12 @@ For a matched A/B test repeat the same phrase with beamforming on and off, holdi
 
 ## Installing build 9 without removing an existing app
 
-For an in-place upgrade, use the same signing key as the installed copy. If the previous APK came from a different temporary CI runner, keep the old app installed. With a connected device, run `gradle -PriderComparisonInstall=true :app:installDebug` using Gradle 9.4.1 to install **Rider Notes M17.4 Test** under a separate ID. Its local data, microphone permission and enrollment start empty. Keep sync unconfigured in this test copy and run hands-free in only one app at a time. Running the usual Android Studio app configuration without that property retains the original package name.
+For an in-place upgrade, use the same signing key as the installed copy. If the previous APK came from a different temporary CI runner, keep the old app installed. To install **Rider Notes M17.4 Test** under a separate ID, connect one phone with USB debugging authorized. In the Android Studio PowerShell terminal, run this from the repository root.
+
+```powershell
+.\gradlew.bat -PriderComparisonInstall=true :app:installDebug
+```
+
+The wrapper downloads Gradle 9.4.1 on first use. If the terminal cannot find Java, set `$env:JAVA_HOME = "$env:ProgramFiles\Android\Android Studio\jbr"` for a default Android Studio installation, then rerun the command. On macOS or Linux, use `./gradlew` in place of `.\gradlew.bat`.
+
+The test app starts with separate local data, permissions and enrollment. Keep sync unconfigured in this test copy and run hands-free in only one app at a time. Running the usual Android Studio app configuration without that property retains the original package name.
